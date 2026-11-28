@@ -17,6 +17,9 @@ glib2                   # gdbus : disques amovibles, mise en veille du système 
 # --- Compositeurs et sorties ---
 sway                    # compositeur principal
 hyprland                # compositeur secondaire
+xdg-desktop-portal-wlr  # portail sous Sway : partage d'écran, capture (dotfiles/xdg-desktop-portal/sway-portals.conf)
+xdg-desktop-portal-gtk  # portail par défaut sous Sway : sélecteur de fichiers, réglages (thème sombre)
+xdg-desktop-portal-hyprland  # portail sous Hyprland : partage d'écran, capture, raccourcis globaux
 # (fond d'écran, veille, verrouillage : natifs Quickshell — swaybg, swayidle, hypridle, swaylock ne sont plus requis)
 
 # --- Panneau de réglages ---

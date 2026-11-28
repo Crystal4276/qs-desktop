@@ -227,7 +227,8 @@ Autres constats pour un nouveau PC :
 - `logind` (bouton power = extinction ; capot = mise en veille sur batterie, sauf écran externe actif : verrou
   `handle-lid-switch` d'`Idle.qml` ; rien sur secteur : `dotfiles/logind/60-qs-desktop-lid.conf`) ; dalle éteinte capot fermé par le compositeur (`dotfiles/*/hosts/<laptop>`) ;
 - polices de repli : `noto-fonts-cjk` (japonais, chinois, coréen ; ici les polices Microsoft le font), `noto-fonts-emoji` ;
-- partage d'écran sous Sway : `xdg-desktop-portal-wlr` choisit l'écran avec `slurp` ;
+- partage d'écran sous Sway : `xdg-desktop-portal-wlr` choisit l'écran avec `slurp` ; portails de Sway fixés par
+  `~/.config/xdg-desktop-portal/sway-portals.conf` (`dotfiles/xdg-desktop-portal/`) : `wlr` et `gtk`, jamais celui de Hyprland ;
 - **secrets jamais versionnés** : jetons (NordVPN…), adresses de montage (`gio mount ssh://…`) → `~/.config/qs-desktop.local/`.
 
 Commandes dont `install.sh` vérifiera la présence après installation :

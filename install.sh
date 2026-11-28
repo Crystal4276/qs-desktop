@@ -477,6 +477,7 @@ step_configs() {
     link dotfiles/hypr "$config/hypr"
     link dotfiles/fastfetch "$config/fastfetch"
     link dotfiles/starship/starship.toml "$config/starship.toml"
+    link dotfiles/xdg-desktop-portal/sway-portals.conf "$config/xdg-desktop-portal/sway-portals.conf"
     # Lanceur : entrée « Gammastep Indicator » masquée (veilleuse réglée par la barre).
     link dotfiles/applications/gammastep-indicator.desktop "$data/applications/gammastep-indicator.desktop"
     step_windows11

@@ -10,6 +10,24 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Journal de démarrage : portails sous Sway, entrées SteamVR (2026-11-28)
+
+- Revue de `journalctl -b` et du journal Quickshell de terrier : aucune unité en échec.
+- Portails : sous Sway, `GlobalShortcuts` et `InputCapture` absents de `sway-portals.conf` (paquet sway) faisaient choisir
+  `hyprland.portal` (`UseIn=sway`) et lançaient `xdg-desktop-portal-hyprland`. Corrigé nativement par
+  `dotfiles/xdg-desktop-portal/sway-portals.conf` (fichier système repris, ces deux interfaces à `none`), lié par `install.sh`
+  (`test-install.py` : 0 échec). Portails `-wlr`, `-gtk`, `-hyprland` ajoutés à `deps/arch-pacman.txt`. Sur terrier : lien créé à la
+  main (un `install.sh` complet remplacerait d'autres configs locales), service relancé ; sélecteur de fichiers, partage d'écran,
+  capture et thème sombre servis, plus d'avertissement `UseIn`, xdph arrêté. Hyprland inchangé (`hyprland-portals.conf` système).
+- Journal Quickshell : 60 avertissements `desktopentry` dus à une tabulation finale dans trois entrées SteamVR du compte
+  (`~/.local/share/applications/valve-*`), hors dépôt ; octet retiré. Instance jetable : 226 entrées, aucun avertissement.
+  SteamVR peut les réécrire.
+- Reportés (ton choix) : Quickshell compilé contre Qt 6.12.0, Qt en 6.12.1 (attendre la recompilation d'Arch) ;
+  `wireless-regdb` absent ; câble USB de l'onduleur débranché (`apcupsd` en `COMMLOST`, port `1-10` en `error -71`) ;
+  mDNS en double (avahi et systemd-resolved).
+- À tester à la main : un partage d'écran et une boîte « Ouvrir » (Chromium) sous Sway ; une session Hyprland, pour confirmer que
+  rien n'a bougé.
+
 ## GRUB : noyau standard par défaut (2026-11-22)
 
 - Choix explicite de l’utilisateur : démarrer par défaut sur le noyau standard. Surcharge native de GRUB

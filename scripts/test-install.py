@@ -346,6 +346,8 @@ def main():
                  for k in ("user.name", "user.email")]
         check(ident == ["test-login", "42+test-login@users.noreply.github.com"], f"identité Git prise du compte gh {ident}")
         check(os.readlink(cfg / "mpv") == str(repo / "dotfiles/mpv"), "lien mpv")
+        check(os.readlink(cfg / "xdg-desktop-portal/sway-portals.conf")
+              == str(repo / "dotfiles/xdg-desktop-portal/sway-portals.conf"), "lien portails de Sway")
         check(any(p.name.startswith("mpv.bak-") for p in cfg.iterdir()), "ancien ~/.config/mpv sauvegardé")
         check(os.readlink(repo / "dotfiles/mpv/host.conf").startswith("hosts/"), "mpv : host.conf choisi")
         gtk3 = (cfg / "gtk-3.0/settings.ini").read_text()
