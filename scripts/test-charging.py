@@ -181,7 +181,7 @@ QtObject {
  readonly property int percent: Math.round(Charging.details.Percentage ?? 72)
  readonly property bool charging: Charging.details.State === 1
  readonly property bool plugged: !Charging.onBattery
- readonly property bool warning: percent <= 30
+ readonly property bool warning: percent <= 30 && Charging.details.State === 2
  readonly property var device: ({state: Charging.details.State ?? UPowerDeviceState.Discharging})
 }
 '''

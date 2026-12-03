@@ -28,6 +28,7 @@ ShellRoot {
  IpcHandler {
   target: "test"
   function set(percent: int, charge: bool): void { Battery.testOnBattery = !charge; Battery.testDevice.state = charge ? UPowerDeviceState.Charging : UPowerDeviceState.Discharging; Battery.testDevice.percentage = percent / 100; }
+  function weak(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.Discharging; Battery.testDevice.percentage = percent / 100; }
   function hold(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.PendingCharge; Battery.testDevice.percentage = percent / 100; }
   function state(): string { return JSON.stringify({percent: Battery.percent, warning: Battery.warning, alerted: Battery.alerted, charging: Battery.charging, plugged: Battery.plugged, color: module.children[0].color.toString()}); }
  }
@@ -50,7 +51,13 @@ ShellRoot {
   ipc('set',15,'false');time.sleep(.15)
   assert len((r/'notifications').read_text().splitlines())==3
   ipc('hold',66);time.sleep(.1);st=state();assert not st['charging'] and st['plugged'] and st['alerted']==101,st
-  print('PASS real Battery logic: teal/red, 30% normal, 15% critical, no duplicates, recharge rearm, charge held by the limit is not charging')
+  ipc('hold',25);time.sleep(.15);st=state();assert st['color']=='#94e2d5' and st['alerted']==101,st
+  assert len((r/'notifications').read_text().splitlines())==3
+  # Chargeur trop faible : sur secteur mais en décharge, alertes et rouge comme sur batterie.
+  for n in (30,14):ipc('weak',n);time.sleep(.15)
+  st=state();assert st['color']=='#f38ba8' and st['plugged'],st
+  assert len((r/'notifications').read_text().splitlines())==5
+  print('PASS real Battery logic: teal/red, 30% normal, 15% critical, no duplicates, recharge rearm, charge held by the limit is not charging nor red, weak charger alerts')
  finally:
   os.killpg(q.pid,signal.SIGTERM);q.wait(timeout=5)
   print((r/'log').read_text())

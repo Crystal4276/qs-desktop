@@ -13,25 +13,26 @@ Singleton {
     readonly property UPowerDevice device: UPower.displayDevice
     readonly property int percent: Math.round((device?.percentage ?? 0) * 100)   // percentage : fraction 0–1
     readonly property bool charging: device?.state === UPowerDeviceState.Charging   // charge en cours, pas seulement le secteur
-    // Sur secteur (en charge, retenue par le seuil de charge ou pleine) : prise dans l'icône, pas d'alerte de batterie faible.
-    readonly property bool plugged: !UPower.onBattery
+    readonly property bool plugged: !UPower.onBattery   // sur secteur, même sans charge : prise dans l'icône
+    // En décharge, sur batterie ou sur un chargeur trop faible : seul cas d'alerte et de rouge.
+    readonly property bool discharging: device?.state === UPowerDeviceState.Discharging
     // Seuils de la config Waybar : warning 30 %, critical 15 %.
     readonly property int warningLevel: 30
     readonly property int criticalLevel: 15
     // Appareils Bluetooth (sans état de charge) : alerte réarmée quand la batterie remonte au-dessus de warningLevel + 10, soit
     // 40 % (ton choix du 2026-10-27 : absorbe les paliers de 10 % des casques).
     readonly property int rearmMargin: 10
-    readonly property bool warning: percent <= warningLevel
+    readonly property bool warning: discharging && percent <= warningLevel
 
-    // Alerte (ajout du 2026-10-16) : une notification par seuil franchi pendant la décharge, réarmée dès que le secteur est branché.
+    // Alerte (ajout du 2026-10-16) : une notification par seuil franchi pendant la décharge, réarmée dès que la décharge cesse.
     property int alerted: 101   // plus bas seuil déjà signalé pendant cette décharge
     onPercentChanged: check()
-    onPluggedChanged: check()
+    onDischargingChanged: check()
 
     function check(): void {
         if (!available || device === null)
             return;
-        if (plugged) {
+        if (!discharging) {
             alerted = 101;
             return;
         }

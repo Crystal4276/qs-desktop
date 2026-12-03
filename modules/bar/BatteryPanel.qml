@@ -31,7 +31,7 @@ Panel {
                 percent: Battery.percent
                 charging: Battery.charging
                 plugged: Battery.plugged
-                warning: Battery.warning && Charging.onBattery
+                warning: Battery.warning
             }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -56,7 +56,7 @@ Panel {
                 width: parent.width * Math.max(0, Math.min(100, Battery.percent)) / 100
                 height: parent.height
                 radius: parent.radius
-                color: Battery.warning && Charging.onBattery ? Theme.module.batteryWarning : Theme.module.battery
+                color: Battery.warning ? Theme.module.batteryWarning : Theme.module.battery
             }
             Rectangle {
                 visible: Charging.limit > 0 && Charging.limit < 100
