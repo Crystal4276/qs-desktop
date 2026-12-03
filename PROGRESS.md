@@ -2958,8 +2958,8 @@ de Material Design en badge (2/3, en bas à droite), entaillée de 1,5/20 comme 
   avertissements échoue, comme sur le dépôt non modifié (Quickshell construit pour Qt 6.12.0, système en 6.12.1 ; portail).
   Banc Sway headless : démarrage complet sans avertissement QML. Rendu GPU, logiciel et à l'échelle 2 vérifiés hors bureau.
   Bureau réel rechargé (même PID) ; captures `.shots/battery-plug*.png`.
-- **À vérifier à la main** : débrancher → glyphe de niveau seul ; mode Full charge branché → éclair pendant la charge, prise une
-  fois pleine.
+- Validé à la main (2026-12-03) : débrancher → glyphe de niveau seul ; mode Full charge branché → éclair pendant la charge, prise
+  une fois pleine.
 
 ## Batterie : revue en boucle (2026-12-03)
 
