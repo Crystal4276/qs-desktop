@@ -301,7 +301,9 @@ def main():
               f"simulation système : tunnel OpenConnect {'prévu' if has_oc else 'absent'} (code {r.returncode})")
         if has_oc:
             for action in ("install", "uninstall"):
-                r = subprocess.run([str(REPO / "scripts/openconnect-setup.sh"), "--dry-run", action], capture_output=True, text=True)
+                # HOME du test : jamais les profils VPN privés du compte.
+                r = subprocess.run([str(REPO / "scripts/openconnect-setup.sh"), "--dry-run", action], capture_output=True, text=True,
+                                   env=env)
                 check(r.returncode == 0 and "openconnect-tunnel" in r.stdout,
                       f"openconnect-setup.sh --dry-run {action} (code {r.returncode}) {r.stderr.strip()[-300:]}")
 

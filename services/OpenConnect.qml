@@ -29,7 +29,8 @@ Singleton {
     property bool available: false   // commande `openconnect` présente
     property bool ready: false       // outil root installé (sinon lecture seule)
     property bool keyring: false     // `secret-tool` présent (sinon mot de passe demandé à chaque connexion)
-    // Profils valides : { name, server, protocol, user, group, formEntries } (formEntries : « FORM:CHAMP=VALEUR »).
+    // Profils valides : { name, server, protocol, user, group, formEntries, gateways } (formEntries : « FORM:CHAMP=VALEUR » ;
+    // gateways : hôtes des passerelles où le portail renvoie, autorisés avec le serveur par scripts/openconnect-setup.sh).
     property var profiles: []
     property var allowedHosts: []    // serveurs autorisés par l'outil root (liste écrite à l'installation)
 
@@ -41,8 +42,8 @@ Singleton {
     readonly property var activeProfile: {
         if (!connected)
             return null;
-        const launched = profiles.find(p => p.name === started.profile);
-        if (launched && (server === "" || server === started.url))
+        const launched = profiles.find(p => p.name === remembered.profile);
+        if (launched && (server === "" || server === remembered.url))
             return launched;
         return profiles.find(p => hostOf(p.server) === hostOf(server)) ?? null;
     }
@@ -55,8 +56,6 @@ Singleton {
     // Mot de passe à demander dans la carte du profil : "" (premier), "changed" (celui du trousseau refusé), "wrong" (saisi refusé).
     property string askProfile: ""
     property string askReason: ""
-    // Profil dont le mot de passe enregistré a été refusé : plus renvoyé (verrouillage du compte) avant un nouveau accepté.
-    property string refusedSaved: ""
 
     // Hôte d'une adresse (« https://vpn.example.org:443/groupe » → « vpn.example.org »).
     function hostOf(url: string): string {
@@ -84,12 +83,14 @@ Singleton {
                 protocol: p?.protocol ?? "anyconnect",
                 user: p?.user ?? "",
                 group: p?.group ?? "",
-                formEntries: p?.formEntries ?? []
+                formEntries: p?.formEntries ?? [],
+                gateways: p?.gateways ?? []
             };
             if (typeof profile.name !== "string" || profile.name === "" || typeof profile.server !== "string"
                     || !/^(https:\/\/)?[A-Za-z0-9.-]+(:[0-9]+)?(\/\S*)?$/.test(profile.server) || !protocols.includes(profile.protocol)
                     || typeof profile.user !== "string" || typeof profile.group !== "string" || !Array.isArray(profile.formEntries)
                     || !profile.formEntries.every(e => typeof e === "string" && /^[^:=\s]+:[^:=\s]+(=.*)?$/.test(e))
+                    || !Array.isArray(profile.gateways) || !profile.gateways.every(g => typeof g === "string" && /^[A-Za-z0-9.-]+$/.test(g))
                     || valid.some(v => v.name === profile.name)) {
                 console.warn(`OpenConnect: profil ignoré dans ${profilesPath} : ${JSON.stringify(p?.name ?? p)}`);
                 continue;
@@ -114,8 +115,9 @@ Singleton {
         error = "";
         if (!allowed(profile))
             return;
-        if (!keyring || refusedSaved === profile.name) {
-            ask(profile.name, refusedSaved === profile.name ? "changed" : "");
+        const refused = remembered.refused.includes(secretKey(profile));
+        if (!keyring || refused) {
+            ask(profile.name, refused ? "changed" : "");
             return;
         }
         dismissAsk();   // formulaire d'un autre profil : sa saisie serait ignorée
@@ -128,6 +130,18 @@ Singleton {
     // Entrée du trousseau : par serveur et utilisateur (un profil renommé garde son mot de passe).
     function secretAttributes(profile: var): var {
         return ["service", "qs-desktop-openconnect", "server", hostOf(profile.server), "user", profile.user];
+    }
+
+    // Même entrée du trousseau ; mot de passe enregistré refusé : plus relu (un ancien renvoyé à chaque essai peut verrouiller
+    // le compte) avant qu'un nouveau soit accepté, aussi après un rechargement et pour un autre profil du même compte.
+    function secretKey(profile: var): string {
+        return `${hostOf(profile.server)} ${profile.user}`;
+    }
+
+    function setRefused(profile: var, refused: bool): void {
+        const key = secretKey(profile);
+        if (remembered.refused.includes(key) !== refused)
+            remembered.refused = refused ? [...remembered.refused, key] : remembered.refused.filter(k => k !== key);
     }
 
     function ask(name: string, reason: string): void {
@@ -183,7 +197,13 @@ Singleton {
     // (services/CliRunner.qml) ; sans ce rattrapage, l'étape resterait en cours jusqu'au rechargement.
     function startFailed(program: string): void {
         cancelling = false;
-        fail(`${program}: could not start`);
+        if (phase === "stop") {   // déconnexion : pas d'échec de connexion annoncé
+            error = `${program}: could not start`;
+            phase = "";
+            workingProfile = "";
+        } else {
+            fail(`${program}: could not start`);
+        }
     }
 
     // Fin du processus d'une connexion annulée : vrai si c'était le cas.
@@ -248,6 +268,7 @@ Singleton {
             if (Network.vpnPanelOpen) {
                 root.probe();
                 root.readStatus();
+                allowedFile.reload();   // liste créée depuis le démarrage dans un dossier absent : non surveillée
             } else if (root.phase === "") {
                 root.error = "";
             }
@@ -265,6 +286,7 @@ Singleton {
     }
 
     FileView {
+        id: allowedFile
         path: root.allowedPath
         printErrors: false   // outil root pas installé : aucun serveur
         watchChanges: true
@@ -335,16 +357,18 @@ Singleton {
         storer.running = true;
     }
 
-    // Dernier tunnel lancé d'ici : profil et adresse (celle de sa ligne de commande), gardés au rechargement (état local).
+    // État local, gardé au rechargement : dernier tunnel lancé d'ici (profil, adresse de sa ligne de commande) ; entrées du
+    // trousseau dont le mot de passe a été refusé (secretKey).
     FileView {
         path: Quickshell.statePath("openconnect.json")
         printErrors: false   // pas encore de tunnel lancé
         onAdapterUpdated: writeAdapter()
 
         JsonAdapter {
-            id: started
+            id: remembered
             property string profile: ""
             property string url: ""
+            property list<string> refused: []
         }
     }
 
@@ -397,8 +421,8 @@ Singleton {
             if (code === 0 && root.session.COOKIE && root.session.CONNECT_URL) {
                 if (typed !== "" && profile)
                     root.store(profile, typed);
-                if (root.refusedSaved === root.workingProfile)
-                    root.refusedSaved = "";
+                if (profile)
+                    root.setRefused(profile, false);
                 root.startTunnel();
                 return;
             }
@@ -418,7 +442,7 @@ Singleton {
             root.workingProfile = "";
             root.ask(profile.name, saved ? "changed" : "wrong");
             if (saved)
-                root.refusedSaved = profile.name;
+                root.setRefused(profile, true);
             if (!Network.vpnPanelOpen)
                 Quickshell.execDetached(["notify-send", "--app-name=VPN", "--icon=network-vpn", `${profile.name}: password refused`,
                     saved ? "It may have changed: enter the new one in the VPN panel." : "Enter it again in the VPN panel."]);
@@ -432,9 +456,15 @@ Singleton {
             fail("Profile removed during sign-in");
             return;
         }
+        // Passerelle où le portail a renvoyé : refusée par l'outil root si absente de la liste ; dit ici, avant pkexec.
+        const gateway = hostOf(session.CONNECT_URL);
+        if (!allowedHosts.includes(gateway)) {
+            fail(`Gateway ${gateway} is not allowed: add it to "gateways" in the profile, then run scripts/openconnect-setup.sh install once`);
+            return;
+        }
         phase = "tunnel";
-        started.profile = profile.name;
-        started.url = session.CONNECT_URL;
+        remembered.profile = profile.name;
+        remembered.url = session.CONNECT_URL;
         tunnel.command = ["pkexec", helper, "connect", profile.protocol, session.CONNECT_URL,
             ...(session.RESOLVE ? [session.RESOLVE] : [])];
         tunnel.cookie = session.COOKIE;

@@ -126,8 +126,9 @@ Onglet Profiles du panneau VPN (Cisco AnyConnect, GlobalProtect, Pulse, Fortinet
 ```
 
 `name` et `server` obligatoires ; `protocol` (`anyconnect` par défaut, `gp`, `nc`, `pulse`, `f5`, `fortinet`, `array`),
-`user`, `group` (groupe d'authentification) et `formEntries` (champs du formulaire, syntaxe de `openconnect --form-entry` : ici
-la validation Duo par notification) facultatifs ;
+`user`, `group` (groupe d'authentification), `formEntries` (champs du formulaire, syntaxe de `openconnect --form-entry` : ici
+la validation Duo par notification) et `gateways` (hôtes des passerelles vers lesquelles le portail renvoie, si ce n'est pas
+le serveur lui-même ; le panneau les nomme) facultatifs ;
 3. outil du tunnel, actions polkit et liste des serveurs autorisés (ceux des profils) : étape système d'`install.sh`, ou
    `scripts/openconnect-setup.sh install` (retrait : `uninstall`) ; **à relancer après l'ajout d'un profil sur un autre
    serveur** (mot de passe administrateur), le panneau refuse sinon ce serveur.

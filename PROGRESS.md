@@ -49,6 +49,15 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     clavier) ; test d'annulation qui n'attendait pas la fin du processus. Le banc appelle désormais le faux `secret-tool`
     par son chemin : une version intermédiaire du test a lancé une fois le vrai (recherche d'une entrée fictive, rien lu
     ni écrit).
+  - passe 3 : passerelle différente du serveur (portail GlobalProtect, redirection) refusée après le mot de passe et la
+    MFA (champ `gateways` du profil, ajouté à la liste ; vérifié avant pkexec) ; liste créée après le démarrage jamais
+    relue (relue à l'ouverture du panneau) ; mot de passe refusé renvoyé après un rechargement ou par un autre profil du
+    même compte (refus par entrée du trousseau, dans l'état local) ; liste tirée aussi des profils que le panneau ignore
+    (même validation par `jq`) ; installation en root sans sudo ni pkexec qui vidait la liste (refusée) ; `jq` vérifié
+    avant toute copie ; déconnexion impossible annoncée comme échec de connexion ; `test-install.py` lisait tes vrais
+    profils (`$HOME` du test désormais ; l'hôte n'est apparu que dans une sortie capturée, rien envoyé ni écrit). Le
+    « rechargement » du banc ne rechargeait rien (date du fichier seule) : attendu désormais dans le journal, et ce
+    scénario passé à tort en passe 1 est maintenant réel.
 - À tester à la main : connexion après la liste des serveurs (certificat vérifié par le système, sans empreinte) ;
   rechargement du bureau tunnel ouvert (tunnel et profil conservés) ; sur terrier : onglets inchangés
   tant qu'`openconnect` n'y est pas installé.

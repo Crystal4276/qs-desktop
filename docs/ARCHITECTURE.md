@@ -443,18 +443,20 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
   NetworkManager ; affiché si `openconnect` est installé ou si NetworkManager a des profils VPN.
 - OpenConnect (`services/OpenConnect.qml`), **indépendant de NetworkManager** (ni `networkmanager-openconnect`, ni profil NM) :
   - Profils privés : `~/.config/qs-desktop.local/openconnect.json` (liste ; `name`, `server`, `protocol`, `user`, `group`,
-    `formEntries` au format de `--form-entry` ; README.md), relus à chaud, entrées invalides ignorées avec un avertissement.
+    `formEntries` au format de `--form-entry`, `gateways` : passerelles où le portail renvoie ; README.md), relus à chaud,
+    entrées invalides ignorées avec un avertissement.
   - Mot de passe (ta demande du 2026-12-03) : demandé une fois dans la carte du profil, enregistré dans le trousseau (Secret
     Service par `secret-tool` : gnome-keyring, déverrouillé à la connexion par PAM ; entrée par serveur et utilisateur) dès
     que le serveur l'accepte, relu aux connexions suivantes. Refusé (« Login failed » ou autre message de mot de passe) : la
     carte le redemande, « mot de passe enregistré refusé : peut-être changé » ou « mauvais mot de passe » (notification
     panneau fermé) ; le trousseau garde l'ancien jusqu'à ce qu'un nouveau soit accepté. Sans `secret-tool` : demandé à chaque
     connexion. Jamais dans un fichier en clair ni en argument (`secret-tool store` le lit sur l'entrée standard ; `lookup` lu
-    par `SplitParser` sans séparateur, rien de retenu). Refusé une fois : plus relu du trousseau pour ce profil avant qu'un
-    nouveau soit accepté (un ancien mot de passe renvoyé à chaque essai peut verrouiller le compte).
+    par `SplitParser` sans séparateur, rien de retenu). Refusé une fois : plus relu du trousseau pour cette entrée (serveur et
+    utilisateur, donc aussi pour un autre profil du même compte) avant qu'un nouveau soit accepté, même après un
+    rechargement (état local) : un ancien mot de passe renvoyé à chaque essai peut verrouiller le compte.
   - Authentification **sans droits** : `openconnect --authenticate --non-inter --passwd-on-stdin` ; mot de passe par l'entrée
     standard ; autres champs (groupe, Duo `push`…) par le profil. Sortie
-    (cookie, adresse, empreinte, résolution) lue ligne à ligne (`SplitParser`, rien de retenu), en mémoire jusqu'au tunnel.
+    (cookie, adresse, résolution) lue ligne à ligne (`SplitParser`, rien de retenu), en mémoire jusqu'au tunnel.
     Bornée à 180 s (attente de la validation MFA), annulable (lecture du trousseau aussi) : l'étape reste en cours jusqu'à la fin
     du processus (`running` reste vrai jusque-là, mesuré sur 0.3.2), aucune connexion ne part avant et sa réponse n'est
     jamais reprise par un autre profil. Commande qui ne démarre pas (`secret-tool`, `openconnect`, `pkexec` retirés) :
@@ -469,9 +471,10 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
   - Polkit (`dotfiles/polkit/org.qs-desktop.openconnect.policy`, `exec.argv1`) : connexion et déconnexion autorisées à la
     session locale active, sans mot de passe (ta demande du 2026-12-03 ; comme NetworkManager pour ses VPN) ; session inactive
     ou distante : refusé. pkexec ne vérifie pas les arguments, et l'action vaut pour tout programme de la session : l'outil
-    vérifie chaque argument, n'accepte que les serveurs de la liste root `/etc/qs-desktop/openconnect-servers` (hôtes des
-    profils, écrite par `openconnect-setup.sh` : relancée après l'ajout d'un profil, mot de passe administrateur ; le
-    panneau refuse un serveur absent avant le mot de passe) et laisse OpenConnect vérifier le certificat par les autorités
+    vérifie chaque argument, n'accepte que les serveurs de la liste root `/etc/qs-desktop/openconnect-servers` (hôtes et
+    passerelles des profils que le panneau accepte, ceux de ton compte même par sudo ou pkexec ; écrite par
+    `openconnect-setup.sh`, relancé après l'ajout d'un profil, mot de passe administrateur ; relue à l'ouverture du panneau ;
+    le panneau refuse un serveur absent avant le mot de passe, une passerelle absente avant pkexec) et laisse OpenConnect vérifier le certificat par les autorités
     du système : pas d'empreinte venue de l'appelant (`--servercert` désactive cette vérification : un faux serveur
     derrière `hôte:IP`, avec son empreinte, serait accepté ; ta décision du 2026-12-03). Reste possible pour un programme de
     la session : te connecter à ton propre VPN (cookie valide : ton mot de passe et ta validation MFA) ou te déconnecter.

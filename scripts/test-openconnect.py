@@ -66,8 +66,9 @@ if [[ " $* " == *" --authenticate "* ]]; then
     read -r password; echo "$password" > "$W/oc-password"
     case "$password" in
         good) echo "This banner mentions an error but is not one" >&2
-              echo "COOKIE='{COOKIE}'"; echo "HOST='192.0.2.1'"; echo "CONNECT_URL='https://vpn.example.org/'"
-              echo "FINGERPRINT='{CERT}'"; echo "RESOLVE='vpn.example.org:192.0.2.1'"; exit 0 ;;
+              gw=vpn; [[ -e $W/oc-gateway ]] && gw=gw1   # portail qui renvoie vers une autre passerelle
+              echo "COOKIE='{COOKIE}'"; echo "HOST='192.0.2.1'"; echo "CONNECT_URL='https://$gw.example.org/'"
+              echo "FINGERPRINT='{CERT}'"; echo "RESOLVE='$gw.example.org:192.0.2.1'"; exit 0 ;;
         slow) sleep 30; exit 1 ;;
         *) echo "Login failed." >&2; echo "User input required in non-interactive mode" >&2; exit 1 ;;
     esac
@@ -197,8 +198,14 @@ def setup_test(work):
     root = work / 'system'
     setup = REPO / 'scripts/openconnect-setup.sh'
     profiles = work / 'setup-profiles.json'
-    profiles.write_text(json.dumps([{'server': 'https://VPN.Example.org/admin'}, {'server': 'vpn.example.org'},
-                                    {'server': 'lab.example.net:8443'}, {'server': 'x;y'}, {'name': 'no server'}]))
+    # Seuls les profils que le panneau accepte (nom, protocole, adresse https, passerelles valides).
+    profiles.write_text(json.dumps([
+        {'name': 'A', 'server': 'https://VPN.Example.org/admin'}, {'name': 'B', 'server': 'vpn.example.org'},
+        {'name': 'C', 'server': 'lab.example.net:8443'}, {'name': 'D', 'server': 'x;y'}, {'name': 'no server'},
+        {'server': 'noname.example'}, {'name': 'E', 'server': 'http://evil.example'},
+        {'name': 'F', 'server': 'evil2.example', 'protocol': 'ssh'},
+        {'name': 'G', 'server': 'portal.example.com', 'protocol': 'gp', 'gateways': ['GW1.example.com']},
+        {'name': 'H', 'server': 'badgw.example', 'gateways': ['bad host']}]))
     def call(*args):
         return subprocess.run([str(setup), '--root', str(root), '--profiles', str(profiles), *args],
                               capture_output=True, text=True, timeout=10)
@@ -209,11 +216,12 @@ def setup_test(work):
     assert helper.read_bytes() == (REPO / 'scripts/openconnect-tunnel.sh').read_bytes() and helper.stat().st_mode & 0o777 == 0o755
     assert policy.stat().st_mode & 0o777 == 0o644
     servers = root / 'etc/qs-desktop/openconnect-servers'
-    assert servers.read_text() == 'lab.example.net\nvpn.example.org\n' and servers.stat().st_mode & 0o777 == 0o644, servers.read_text()
+    assert servers.read_text() == 'gw1.example.com\nlab.example.net\nportal.example.com\nvpn.example.org\n' \
+        and servers.stat().st_mode & 0o777 == 0o644, servers.read_text()
     again = call('install')
     assert again.returncode == 0 and '+' not in again.stdout, 'second install changed something'
     # Profil ajouté : liste mise à jour à la relance ; profils illisibles : aucun serveur.
-    profiles.write_text(json.dumps([{'server': 'vpn.example.org'}, {'server': 'new.example.com'}]))
+    profiles.write_text(json.dumps([{'name': 'A', 'server': 'vpn.example.org'}, {'name': 'B', 'server': 'new.example.com'}]))
     assert call('install').returncode == 0 and servers.read_text() == 'new.example.com\nvpn.example.org\n'
     profiles.write_text('{bad')
     result = call('install')
@@ -231,6 +239,13 @@ def setup_test(work):
         assert defaults.findtext('allow_active') == active
     service = (REPO / 'services/OpenConnect.qml').read_text()
     assert f'"{HELPER_PATH}"' in service, 'service and policy disagree on the helper path'
+    # Sans --profiles, hors sudo et pkexec : profils de $HOME (dossier de test respecté).
+    home = work / 'setup-home'
+    (home / '.config/qs-desktop.local').mkdir(parents=True)
+    (home / '.config/qs-desktop.local/openconnect.json').write_text(json.dumps([{'name': 'H', 'server': 'home.example'}]))
+    result = subprocess.run([str(setup), '--root', str(root), 'install'], capture_output=True, text=True, timeout=10,
+                            env={k: v for k, v in dict(os.environ, HOME=str(home)).items() if k not in ('SUDO_UID', 'PKEXEC_UID')})
+    assert result.returncode == 0 and servers.read_text() == 'home.example\n', result
     assert call('uninstall').returncode == 0 and not helper.exists() and not policy.exists() and not servers.parent.exists()
     assert '= rien à retirer' in call('uninstall').stdout
     print('PASS setup: dry-run, idempotence, modes, polkit actions, allowed servers, uninstall')
@@ -249,13 +264,14 @@ def qml_test(work, keep_shot):
     run.mkdir()
     fake_helper = bindir / 'openconnect-tunnel'
     service = (stage / 'services/OpenConnect.qml').read_text()
-    servers = work / 'servers'
-    servers.write_text('vpn.example.org\nlab.example.net\n')
+    servers = work / 'etc/servers'   # dossier créé plus tard, comme /etc/qs-desktop par une installation après le démarrage
     for old, new in [(f'"{HELPER_PATH}"', json.dumps(str(fake_helper))), ('/run/qs-openconnect', str(run)),
                      ('"/etc/qs-desktop/openconnect-servers"', json.dumps(str(servers))),
                      # Faux trousseau par son chemin : jamais le vrai secret-tool (plus loin dans PATH), même retiré.
                      ('["secret-tool", "lookup"', f'[{json.dumps(str(bindir / "secret-tool"))}, "lookup"'),
                      ('["secret-tool", "store"', f'[{json.dumps(str(bindir / "secret-tool"))}, "store"')]:
+        # pkexec factice par son chemin : jamais le vrai (fenêtre polkit), même retiré.
+        service = service.replace('["pkexec", ', f'[{json.dumps(str(bindir / "pkexec"))}, ', 2)
         assert old in service, old
         service = service.replace(old, new)
     (stage / 'services/OpenConnect.qml').write_text(service)
@@ -308,6 +324,7 @@ exit 0
         {'name': 'Lab', 'server': 'https://lab.example.net/group', 'protocol': 'gp'},
         {'name': 'Admin', 'server': 'https://vpn.example.org/admin'},
         {'name': 'Outside', 'server': 'other.example.com'},
+        {'name': 'Campus2', 'server': 'https://vpn.example.org/staff', 'user': 'alice'},   # même entrée du trousseau
         {'name': 'Bad protocol', 'server': 'x.example.org', 'protocol': 'ssh'},
         {'name': 'Bad entry', 'server': 'y.example.org', 'formEntries': ['--script=/tmp/x']},
     ]))
@@ -322,6 +339,15 @@ exit 0
                                       check=True, capture_output=True, text=True, timeout=10).stdout.strip()
             def snap(): return json.loads(ipc('snapshot'))
             def texts(): return json.loads(ipc('texts'))
+            # Rechargement du bureau (fichier QML modifié) : attendu dans le journal, puis service prêt.
+            def reload_desktop():
+                loaded = log.read_text().count('Configuration Loaded')
+                with (stage / 'services/OpenConnect.qml').open('a') as f: f.write('// reload\n')   # contenu modifié
+                wait_for(lambda: log.read_text().count('Configuration Loaded') > loaded, timeout=10, what='desktop reloaded')
+                def ready():   # réponse vide pendant la recréation du service
+                    try: return snap()['ready']
+                    except (json.JSONDecodeError, subprocess.CalledProcessError): return False
+                wait_for(ready, what='ready after reload')
             for _ in range(100):
                 if proc.poll() is not None: raise AssertionError(log.read_text())
                 try:
@@ -330,11 +356,19 @@ exit 0
                 time.sleep(0.1)
             s = snap()
             assert s['available'] and s['ready']
-            assert [p['name'] for p in s['profiles']] == ['Campus', 'Lab', 'Admin', 'Outside'], s['profiles']
+            assert [p['name'] for p in s['profiles']] == ['Campus', 'Lab', 'Admin', 'Outside', 'Campus2'], s['profiles']
             assert s['profiles'][1]['protocol'] == 'gp' and s['profiles'][0]['protocol'] == 'anyconnect'
             assert any('profil ignoré' in l for l in log.read_text().splitlines())
 
-            assert s['keyring'] and s['allowed'] == ['vpn.example.org', 'lab.example.net'], s
+            # Liste root créée après le démarrage, dans un dossier absent jusque-là (écrite comme `install` : nouveau fichier) :
+            # lue à l'ouverture du panneau.
+            assert s['keyring'] and s['allowed'] == [], s
+            servers.parent.mkdir()
+            (work / 'servers.new').write_text('vpn.example.org\nlab.example.net\n')
+            os.replace(work / 'servers.new', servers)
+            ipc('setPanel', 'true', 'profiles')
+            wait_for(lambda: snap()['allowed'] == ['vpn.example.org', 'lab.example.net'], what='allowed servers read on panel open')
+            ipc('setPanel', 'false', '')
             secret = work / 'secret-vpn.example.org_alice'
 
             # Serveur hors de la liste root : refusé avant le trousseau et le mot de passe ; liste relue à chaud.
@@ -461,9 +495,21 @@ exit 0
             ipc('start', 'Campus')
             s = wait_for(lambda: (x := snap())['askProfile'] == 'Campus' and x, what='refused password not resent')
             assert s['askReason'] == 'changed' and (work / 'secret.log').read_text().count('lookup ') == lookups, s
+            # Même entrée du trousseau (serveur et utilisateur) par un autre profil, puis après un rechargement : pas renvoyé.
+            ipc('dismissAsk')
+            ipc('start', 'Campus2')
+            s = wait_for(lambda: (x := snap())['askProfile'] == 'Campus2' and x, what='refused password, same keyring entry')
+            assert s['askReason'] == 'changed' and (work / 'secret.log').read_text().count('lookup ') == lookups, s
+            ipc('dismissAsk')
+            reload_desktop()
+            ipc('start', 'Campus')
+            s = wait_for(lambda: (x := snap())['askProfile'] == 'Campus' and x, what='refused password after reload')
+            assert s['askReason'] == 'changed' and (work / 'secret.log').read_text().count('lookup ') == lookups, s
             ipc('connect', 'Campus', 'good')
             wait_for(lambda: snap()['phase'] == 'tunnel', what='tunnel with new password')
             wait_for(lambda: secret.read_text() == 'good', what='new password saved')
+            state = next((work / 'state').rglob('openconnect.json'))
+            wait_for(lambda: json.loads(state.read_text())['refused'] == [], what='refusal forgotten once accepted')
             assert snap()['askProfile'] == ''
             ipc('setInterfaces', 'lo eth0 openconnect0')
             wait_for(lambda: snap()['active'] == 'Campus', what='connected with new password')
@@ -497,6 +543,36 @@ exit 0
             wait_for(lambda: snap()['phase'] == 'stop', what='stopping')
             ipc('setInterfaces', 'lo eth0')
             wait_for(lambda: snap()['phase'] == '' and not snap()['connected'], what='disconnected')
+
+            # Portail qui renvoie vers une passerelle hors de la liste : refus clair avant pkexec (l'outil root refuserait après
+            # la validation MFA) ; passerelle ajoutée à la liste : tunnel vers elle.
+            (work / 'oc-gateway').touch()
+            pkexec_calls = (work / 'pkexec.log').read_text().count('\n')
+            ipc('start', 'Campus')
+            s = wait_for(lambda: (x := snap())['phase'] == '' and x['error'] and x, what='gateway refused')
+            assert s['error'].startswith('Gateway gw1.example.org is not allowed'), s['error']
+            assert (work / 'pkexec.log').read_text().count('\n') == pkexec_calls
+            servers.write_text('vpn.example.org\nlab.example.net\ngw1.example.org\n')
+            wait_for(lambda: 'gw1.example.org' in snap()['allowed'], what='gateway allowed')
+            ipc('start', 'Campus')
+            wait_for(lambda: snap()['phase'] == 'tunnel', what='tunnel to the gateway')
+            assert (work / 'helper-args').read_text().splitlines()[2] == 'https://gw1.example.org/'
+            ipc('setInterfaces', 'lo eth0 openconnect0')
+            wait_for(lambda: snap()['active'] == 'Campus' and snap()['phase'] == '', what='connected through the gateway')
+            # Déconnexion qui ne démarre pas (pkexec retiré), panneau fermé : erreur, pas d'échec de connexion annoncé.
+            ipc('setPanel', 'false', '')
+            notes = (work / 'notify.log').read_text()
+            (bindir / 'pkexec').rename(bindir / 'pkexec.off')
+            ipc('disconnect')
+            s = wait_for(lambda: (x := snap())['phase'] == '' and x['error'] and x, what='disconnect could not start')
+            assert s['error'] == 'pkexec: could not start' and (work / 'notify.log').read_text() == notes, s
+            (bindir / 'pkexec.off').rename(bindir / 'pkexec')
+            ipc('disconnect')
+            wait_for(lambda: snap()['phase'] == 'stop', what='stopping')
+            ipc('setInterfaces', 'lo eth0')
+            wait_for(lambda: snap()['phase'] == '' and not snap()['connected'], what='disconnected')
+            (work / 'oc-gateway').unlink()
+            servers.write_text('vpn.example.org\nlab.example.net\n')
 
             # Interrupteur de la carte sans mot de passe enregistré : champ de la carte ouvert, sans raison.
             secret.unlink()
@@ -538,9 +614,7 @@ exit 0
             wait_for(lambda: snap()['connected'] and snap()['server'] != '', what='Admin found again')
             assert snap()['active'] == 'Admin', snap()['active']
             # Rechargement du bureau, tunnel monté : profil retrouvé (état local), pas l'autre profil du même hôte.
-            os.utime(stage / 'services/OpenConnect.qml')
-            time.sleep(2)
-            wait_for(lambda: snap()['ready'], what='reloaded')
+            reload_desktop()
             ipc('setInterfaces', 'lo eth0 openconnect0')
             wait_for(lambda: snap()['connected'] and snap()['server'] != '', what='Admin after reload')
             assert snap()['active'] == 'Admin', snap()['active']
@@ -598,10 +672,12 @@ exit 0
             # secret-tool retiré exprès.
             issues = [l for l in log.read_text().splitlines() if ('WARN' in l or 'ERROR' in l)
                       and 'profil ignoré' not in l and 'without rebuilding the package' not in l
-                      and not ('Process failed to start' in l and f'"{bindir}/secret-tool", "lookup"' in l)]
+                      and not ('Process failed to start' in l and (f'"{bindir}/secret-tool", "lookup"' in l
+                                                                   or f'"{bindir}/pkexec", ' in l))]
             assert not issues, '\n'.join(issues)
-            print('PASS qml: profiles, allowed servers, keyring (ask, save, reuse, changed password not resent), command missing, '
-                  'auth failure, cancel, polkit denial, tunnel failure, connect, slow helper, reload, disconnect, form, NetworkManager')
+            print('PASS qml: profiles, allowed servers (read on panel open, gateway), keyring (ask, save, reuse, changed password '
+                  'not resent, also after reload and for the same entry), command missing, auth failure, cancel, polkit denial, '
+                  'tunnel failure, connect, slow helper, reload, disconnect (also when it cannot start), form, NetworkManager')
         finally:
             stop_group(proc)
             subprocess.run(['pkill', '-f', "import time; time.sleep(300)"], capture_output=True)

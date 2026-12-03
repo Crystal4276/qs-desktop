@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tunnel OpenConnect du panneau VPN (ARCHITECTURE § 7.9) : outil root et actions polkit, copiés hors du dépôt (un fichier que
 # ton compte peut modifier ne doit jamais être lancé en root), et liste root des serveurs autorisés sans mot de passe : hôtes
-# des profils (~/.config/qs-desktop.local/openconnect.json du compte qui lance l'installation par sudo ou pkexec, ou
-# --profiles FICHIER), à relancer après l'ajout d'un profil. Ni connexion, ni NetworkManager.
+# et passerelles des profils valides (~/.config/qs-desktop.local/openconnect.json de ton compte, même lancé par sudo ou
+# pkexec, ou --profiles FICHIER), à relancer après l'ajout d'un profil. Ni connexion, ni NetworkManager.
 # Idempotent. --root DIR installe dans une arborescence de préparation, sans sudo.
 set -euo pipefail
 repo="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -38,19 +38,34 @@ place() {    # source cible mode
 case "$1" in
     install)
         [[ -n $root ]] || command -v openconnect >/dev/null || { echo 'openconnect est requis (deps/optional.txt).' >&2; exit 1; }
-        place "$repo/scripts/openconnect-tunnel.sh" "$helper" 755
-        place "$repo/dotfiles/polkit/org.qs-desktop.openconnect.policy" "$policy" 644
         command -v jq >/dev/null || { echo 'jq est requis (deps/arch-pacman.txt).' >&2; exit 1; }
         if [[ -z $profiles ]]; then
-            home=$(getent passwd "${PKEXEC_UID:-${SUDO_UID:-$(id -u)}}" | cut -d: -f6)
+            # Profils de ton compte : celui qui a lancé sudo ou pkexec, sinon le compte courant ($HOME : dossier de test
+            # respecté). Root sans sudo ni pkexec (su, console) : aucun compte à lire, la liste serait vidée.
+            uid=${PKEXEC_UID:-${SUDO_UID:-}}
+            if [[ -n $uid ]]; then
+                home=$(getent passwd "$uid" | cut -d: -f6) || true
+                [[ -n $home ]] || { echo "Compte $uid introuvable : préciser --profiles FICHIER." >&2; exit 1; }
+            elif (( EUID == 0 )); then
+                echo 'Lancé en root sans sudo ni pkexec : préciser --profiles FICHIER.' >&2; exit 1
+            else
+                home=$HOME
+            fi
             profiles="$home/.config/qs-desktop.local/openconnect.json"
         fi
-        # Hôtes comme OpenConnect.hostOf (services/OpenConnect.qml) ; nom invalide ignoré.
+        place "$repo/scripts/openconnect-tunnel.sh" "$helper" 755
+        place "$repo/dotfiles/polkit/org.qs-desktop.openconnect.policy" "$policy" 644
+        # Hôtes (et passerelles) des seuls profils que le panneau accepte (OpenConnect.parseProfiles, hostOf).
         list=$(mktemp)
         trap 'rm -f "$list"' EXIT
-        { [[ ! -f $profiles ]] || jq -r '.[]? | .server? | strings' "$profiles" 2>/dev/null \
+        valid='.[]? | select(type == "object" and (.name | type) == "string" and .name != ""
+            and ((.protocol // "anyconnect") | IN("anyconnect", "nc", "gp", "pulse", "f5", "fortinet", "array"))
+            and (.server | type) == "string" and (.server | test("^(https://)?[A-Za-z0-9.-]+(:[0-9]+)?(/\\S*)?$"))
+            and ((.gateways // []) | type == "array" and all(type == "string" and test("^[A-Za-z0-9.-]+$"))))
+            | .server, (.gateways // [])[]'
+        { [[ ! -f $profiles ]] || jq -r "$valid" "$profiles" 2>/dev/null \
               || echo "Profils illisibles ($profiles) : aucun serveur autorisé." >&2; } \
-            | sed -E 's#^[A-Za-z]+://##; s#[/:].*##' | tr 'A-Z' 'a-z' | { grep -xE '[a-z0-9.-]+' || true; } | sort -u >"$list"
+            | sed -E 's#^https://##; s#[/:].*##' | tr 'A-Z' 'a-z' | { grep -xE '[a-z0-9.-]+' || true; } | sort -u >"$list"
         echo "Serveurs autorisés sans mot de passe : $(paste -sd' ' "$list" | sed 's/^$/aucun/')"
         place "$list" "$servers" 644
         ;;

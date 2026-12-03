@@ -98,7 +98,8 @@ verrouillage).
   `pkexec`, `ip`, `nmcli`, `notify-send`, `secret-tool` (trousseau dans un fichier du test) et `nordvpn` factices et `Network`
   factice, appelé par son chemin (trousseau : demande, enregistrement, réutilisation, mot de passe changé, plus renvoyé ;
   serveur hors liste ; commande introuvable ; tunnel tombé seul puis reconnexion lente ; mot de passe refusé, annulation, aussi pendant la lecture du trousseau, refus
-  polkit, échec du tunnel, connexion, profil lancé retenu (même hôte, redirection, rechargement), déconnexion, formulaire, profils relus à chaud, VPN NetworkManager). La
+  polkit, échec du tunnel, connexion, profil lancé retenu (même hôte, redirection, rechargement réel),
+  passerelle hors liste, liste lue à l'ouverture du panneau, déconnexion qui ne démarre pas, déconnexion, formulaire, profils relus à chaud, VPN NetworkManager). La
   partie QML demande un compositeur de banc (Sway headless : `SWAYSOCK`, `I3SOCK`, `WAYLAND_DISPLAY` du banc). Aucun VPN réel.
 
 - `python3 scripts/test-notifications.py [--compositor sway|hyprland] [--scale 1.5] [--height 720] [--shots .shots]` :
@@ -245,6 +246,9 @@ Construite sur le laptop (2026-11-11) pour `plymouth-setup.sh` en mode UKI, dans
 - Bogue de Qt 6.12 au coin des menus (raison parmi d'autres de l'abandon du menu copié de GTK).
 - Composant en ligne (`component X: …`) ajouté à un fichier déjà chargé : refusé au **rechargement** à chaud (« X is not a
   type »), accepté au démarrage. Le bureau garde l'ancienne génération, mais un nouveau composant va dans son propre fichier.
+- Banc lancé par `qs -p <copie>` : changer la date d'un fichier QML (`touch`, `os.utime`) ne le recharge pas, il faut en
+  changer le contenu ; un test attend le rechargement dans le journal (« Configuration Loaded »), sinon il croit l'avoir
+  testé. Juste après, `qs ipc` peut répondre vide le temps que les singletons soient recréés.
 
 **Plymouth 26 (plugin `script`)**
 - Pas de littéraux hexadécimaux (`0x11`) : l'analyse du script se bloque sans message, écran noir. Décimal seulement, sans
