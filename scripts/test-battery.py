@@ -27,7 +27,8 @@ ShellRoot {
  IpcHandler {
   target: "test"
   function set(percent: int, charge: bool): void { Battery.testDevice.state = charge ? UPowerDeviceState.Charging : UPowerDeviceState.Discharging; Battery.testDevice.percentage = percent / 100; }
-  function state(): string { return JSON.stringify({percent: Battery.percent, warning: Battery.warning, alerted: Battery.alerted, color: module.children[0].color.toString()}); }
+  function hold(percent: int): void { Battery.testDevice.state = UPowerDeviceState.PendingCharge; Battery.testDevice.percentage = percent / 100; }
+  function state(): string { return JSON.stringify({percent: Battery.percent, warning: Battery.warning, alerted: Battery.alerted, charging: Battery.charging, color: module.children[0].color.toString()}); }
  }
 }''')
  p=r/'bin/notify-send';p.write_text('#!/usr/bin/python3\nimport json,sys\nwith open('+repr(str(r/'notifications'))+',"a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\n');p.chmod(0o755)
@@ -47,7 +48,8 @@ ShellRoot {
   ipc('set',50,'true');time.sleep(.1);assert state()['alerted']==101,state()
   ipc('set',15,'false');time.sleep(.15)
   assert len((r/'notifications').read_text().splitlines())==3
-  print('PASS real Battery logic: teal/red, 30% normal, 15% critical, no duplicates, recharge rearm')
+  ipc('hold',66);time.sleep(.1);st=state();assert not st['charging'] and st['alerted']==101,st
+  print('PASS real Battery logic: teal/red, 30% normal, 15% critical, no duplicates, recharge rearm, charge held by the limit is not charging')
  finally:
   os.killpg(q.pid,signal.SIGTERM);q.wait(timeout=5)
   print((r/'log').read_text())

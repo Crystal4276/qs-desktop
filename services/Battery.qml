@@ -12,7 +12,9 @@ Singleton {
     readonly property bool available: UPower.devices.values.some(d => d.isLaptopBattery)
     readonly property UPowerDevice device: UPower.displayDevice
     readonly property int percent: Math.round((device?.percentage ?? 0) * 100)   // percentage : fraction 0–1
-    readonly property bool charging: device?.state === UPowerDeviceState.Charging || device?.state === UPowerDeviceState.PendingCharge
+    readonly property bool charging: device?.state === UPowerDeviceState.Charging   // charge en cours, pas seulement le secteur
+    // Secteur branché, en charge ou retenu par le seuil de charge (PendingCharge) : pas d'alerte de batterie faible.
+    readonly property bool plugged: charging || device?.state === UPowerDeviceState.PendingCharge
     // Seuils de la config Waybar : warning 30 %, critical 15 %.
     readonly property int warningLevel: 30
     readonly property int criticalLevel: 15
@@ -21,15 +23,15 @@ Singleton {
     readonly property int rearmMargin: 10
     readonly property bool warning: percent <= warningLevel
 
-    // Alerte (ajout du 2026-10-16) : une notification par seuil franchi pendant la décharge, réarmée dès que le laptop charge.
+    // Alerte (ajout du 2026-10-16) : une notification par seuil franchi pendant la décharge, réarmée dès que le secteur est branché.
     property int alerted: 101   // plus bas seuil déjà signalé pendant cette décharge
     onPercentChanged: check()
-    onChargingChanged: check()
+    onPluggedChanged: check()
 
     function check(): void {
         if (!available || device === null)
             return;
-        if (charging) {
+        if (plugged) {
             alerted = 101;
             return;
         }

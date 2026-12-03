@@ -2938,3 +2938,11 @@ destiné à une fenêtre sous l'aperçu) : un clic sur verrouiller, se déconnec
 - Banc Sway headless : démarrage complet sans avertissement QML. Clic non simulé (pas de `pywayland`) ; bureau réel rechargé sans erreur.
 - **À vérifier à la main** : survol de l'engrenage, puis un seul clic sur un bouton (capture, profil d'énergie, bascule) → action
   immédiate.
+
+## Batterie : « Charging » seulement pendant une vraie charge (2026-12-03)
+
+À ta demande : sur secteur, entre les seuils 50 % et 80 % du mode Préserver, le noyau ne charge pas (`Not charging`, UPower
+`PendingCharge`), mais le panneau affichait « Connected · Charging » et l'éclair. `Battery.charging` ne retient plus que
+`Charging` ; le nouvel état `plugged` (`Charging` ou `PendingCharge`) garde le réarmement des alertes de batterie faible sur secteur.
+- `test-battery.py` : cas « charge retenue par le seuil » ajouté, PASS. Bureau réel rechargé sans erreur ; capture
+  `.shots/battery-held.png` : « Connected · Not charging », icône de niveau dans la barre et le panneau.
