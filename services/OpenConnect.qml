@@ -34,11 +34,20 @@ Singleton {
     property string server: ""       // adresse du tunnel en cours (ligne de commande d'OpenConnect)
     property string address: ""      // IPv4 du tunnel
     property var since: null         // début (Date)
-    readonly property var activeProfile: connected ? profiles.find(p => hostOf(p.server) === hostOf(server)) ?? null : null
+    // Profil du tunnel : celui qui l'a lancé d'ici (deux profils sur un même hôte, passerelle qui redirige), sinon par l'hôte.
+    readonly property var activeProfile: {
+        if (!connected)
+            return null;
+        const launched = profiles.find(p => p.name === started.profile);
+        if (launched && (server === "" || server === started.url))
+            return launched;
+        return profiles.find(p => hostOf(p.server) === hostOf(server)) ?? null;
+    }
 
     // Étape en cours : "auth" (mot de passe, MFA), "tunnel" (polkit, mise en place), "stop" (déconnexion) ou "".
     property string phase: ""
     property string workingProfile: ""   // nom du profil de la connexion ou de la déconnexion en cours
+    property bool cancelling: false      // annulation demandée : étape "auth" gardée jusqu'à la fin du processus (SIGTERM)
     property string error: ""
     // Mot de passe à demander dans la carte du profil : "" (premier), "changed" (celui du trousseau refusé), "wrong" (saisi refusé).
     property string askProfile: ""
@@ -94,9 +103,10 @@ Singleton {
             ask(profile.name, "");
             return;
         }
+        dismissAsk();   // formulaire d'un autre profil : sa saisie serait ignorée
         workingProfile = profile.name;
         phase = "auth";
-        lookup.command = ["sh", "-c", 'secret-tool lookup "$@" && echo', "sh", ...secretAttributes(profile)];
+        lookup.command = ["secret-tool", "lookup", ...secretAttributes(profile)];
         lookup.running = true;
     }
 
@@ -114,7 +124,8 @@ Singleton {
         ask("", "");
     }
 
-    // Connexion avec un mot de passe saisi : enregistré dans le trousseau si le serveur l'accepte.
+    // Connexion avec un mot de passe saisi : enregistré dans le trousseau si le serveur l'accepte. Formulaire refermé
+    // (champ vidé, modules/bar/OpenConnectView.qml) seulement si la connexion part.
     function connect(profile: var, password: string): void {
         if (!ready || phase !== "" || connected || password === "")
             return;
@@ -139,14 +150,27 @@ Singleton {
         auth.running = true;
     }
 
-    // Abandon pendant l'authentification (attente d'une validation MFA) ; le tunnel, lui, se coupe par disconnect().
+    // Abandon pendant l'authentification (trousseau verrouillé, attente d'une validation MFA) ; le tunnel, lui, se coupe par
+    // disconnect(). Étape gardée jusqu'à la fin du processus (`running` reste vrai jusque-là) : aucune connexion ne part avant,
+    // et sa réponse (mot de passe, cookie) n'est jamais reprise par un autre profil.
     function cancel(): void {
         if (phase !== "auth")
             return;
-        phase = "";   // fin du processus ignorée (onExited)
-        workingProfile = "";
+        cancelling = true;
         session = ({});
+        lookup.running = false;
         auth.running = false;
+    }
+
+    // Fin du processus d'une connexion annulée : vrai si c'était le cas.
+    function cancelled(): bool {
+        if (!cancelling)
+            return false;
+        cancelling = false;
+        session = ({});
+        phase = "";
+        workingProfile = "";
+        return true;
     }
 
     function disconnect(): void {
@@ -216,20 +240,18 @@ Singleton {
         onLoadFailed: root.profiles = []
     }
 
-    // --- Trousseau : lecture (ligne complétée par `echo` pour SplitParser : rien de retenu) et enregistrement ---
+    // --- Trousseau : lecture (sortie brute, sans fin de ligne : SplitParser sans séparateur, rien de retenu) et enregistrement ---
     Process {
         id: lookup
         property string found: ""
         stdout: SplitParser {
-            onRead: line => {
-                if (lookup.found === "")
-                    lookup.found = line;
-            }
+            splitMarker: ""
+            onRead: data => lookup.found += data
         }
         onExited: code => {
             const password = found;
             found = "";
-            if (root.phase !== "auth" || auth.running)   // annulé entre-temps
+            if (root.cancelled())
                 return;
             const profile = root.profiles.find(p => p.name === root.workingProfile);
             if (profile && code === 0 && password !== "") {
@@ -272,6 +294,19 @@ Singleton {
         storer.running = true;
     }
 
+    // Dernier tunnel lancé d'ici : profil et adresse (celle de sa ligne de commande), gardés au rechargement (état local).
+    FileView {
+        path: Quickshell.statePath("openconnect.json")
+        printErrors: false   // pas encore de tunnel lancé
+        onAdapterUpdated: writeAdapter()
+
+        JsonAdapter {
+            id: started
+            property string profile: ""
+            property string url: ""
+        }
+    }
+
     // --- Étape 1 : authentification ---
     property var session: ({})       // sortie de --authenticate : COOKIE, CONNECT_URL, FINGERPRINT, RESOLVE…
     property var authErrors: []
@@ -307,7 +342,7 @@ Singleton {
         onExited: code => {
             const typed = toStore;
             toStore = "";
-            if (root.phase !== "auth")
+            if (root.cancelled())
                 return;
             const profile = root.profiles.find(p => p.name === root.workingProfile);
             if (code === 0 && root.session.COOKIE && root.session.CONNECT_URL && root.session.FINGERPRINT) {
@@ -345,6 +380,8 @@ Singleton {
             return;
         }
         phase = "tunnel";
+        started.profile = profile.name;
+        started.url = session.CONNECT_URL;
         tunnel.command = ["pkexec", helper, "connect", profile.protocol, session.CONNECT_URL, session.FINGERPRINT,
             ...(session.RESOLVE ? [session.RESOLVE] : [])];
         tunnel.cookie = session.COOKIE;

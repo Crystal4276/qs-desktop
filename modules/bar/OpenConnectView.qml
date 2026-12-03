@@ -14,13 +14,6 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: Theme.panel.spacing
 
-    function submit(profile: var, field: Item): void {
-        if (field.text === "")
-            return;
-        OpenConnect.connect(profile, field.text);
-        field.text = "";
-    }
-
     PanelSection {
         text: "OpenConnect"
     }
@@ -134,9 +127,10 @@ ColumnLayout {
                 visible: card.asked
                 password: true
                 error: OpenConnect.askReason !== ""
-                onVisibleChanged: if (visible) Qt.callLater(focusInput)   // demandé par l'interrupteur ou après un refus
+                // Demandé par l'interrupteur ou après un refus ; refermé (connexion partie, annulation) : vidé.
+                onVisibleChanged: visible ? Qt.callLater(focusInput) : text = ""
                 placeholder: card.modelData.user ? `Password for ${card.modelData.user}` : "Password"
-                onAccepted: root.submit(card.modelData, password)
+                onAccepted: OpenConnect.connect(card.modelData, text)
             }
 
             RowLayout {
@@ -149,16 +143,13 @@ ColumnLayout {
 
                 PanelButton {
                     text: "Cancel"
-                    onClicked: {
-                        password.text = "";
-                        OpenConnect.dismissAsk();
-                    }
+                    onClicked: OpenConnect.dismissAsk()
                 }
 
                 PanelButton {
                     text: "Connect"
-                    enabled: password.text !== ""
-                    onClicked: root.submit(card.modelData, password)
+                    enabled: password.text !== "" && OpenConnect.phase === "" && !OpenConnect.connected
+                    onClicked: OpenConnect.connect(card.modelData, password.text)
                 }
             }
         }

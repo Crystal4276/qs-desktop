@@ -18,10 +18,11 @@ fail() { echo "$1" >&2; exit "${2:-1}"; }
 
 # PID du tunnel lancé par cet outil, s'il tourne encore (fichier écrit par OpenConnect à sa mise en arrière-plan).
 tunnel_pid() {
-    local pid
+    local pid exe
     pid=$(cat "$run/pid" 2>/dev/null) || return 1
     [[ $pid =~ ^[0-9]+$ ]] || return 1
-    [[ $(readlink "/proc/$pid/exe" 2>/dev/null) == "$(command -v openconnect)" ]] || return 1
+    exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
+    [[ ${exe% (deleted)} == "$(command -v openconnect)" ]] || return 1   # « (deleted) » : paquet mis à jour, tunnel en cours
     tr '\0' '\n' < "/proc/$pid/cmdline" | grep -qx -- "--pid-file=$run/pid" || return 1
     echo "$pid"
 }
@@ -45,16 +46,20 @@ case "${1:-}" in
         # Sortie dans un fichier effacé aussitôt : le tunnel en arrière-plan garde son descripteur sans écrire dans le tube de
         # Quickshell (un tube fermé, au rechargement du bureau, le tuerait sans remettre routes et DNS).
         log=$(mktemp "$run/connect.XXXXXX")
+        trap 'rm -f "$log"' EXIT   # aussi si `cat` meurt sur un tube fermé (set -e)
         rc=0
         timeout 120 openconnect --protocol="$protocol" --cookie-on-stdin --servercert="$cert" ${resolve:+--resolve="$resolve"} \
             --interface="$iface" --background --syslog --pid-file="$run/pid" --non-inter -- "$url" > "$log" 2>&1 || rc=$?
         cat "$log"
-        rm -f "$log"
         exit "$rc"
         ;;
     disconnect)
         [[ $# -eq 1 ]] || fail 'Usage: openconnect-tunnel disconnect' 2
-        pid=$(tunnel_pid) || { rm -f "$run/pid"; echo 'Not connected'; exit 0; }
+        if ! pid=$(tunnel_pid); then
+            # Interface présente sans tunnel reconnu (lancé ailleurs) : échec visible, fichier PID gardé.
+            [[ -e /sys/class/net/$iface ]] && fail 'Tunnel not started from the panel: stop it where it was started' 4
+            rm -f "$run/pid"; echo 'Not connected'; exit 0
+        fi
         kill -INT "$pid"
         # Fin de session et vpnc-script : quelques secondes au plus ; au-delà, SIGTERM (même nettoyage, sans attendre le serveur).
         for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done

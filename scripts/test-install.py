@@ -294,6 +294,16 @@ def main():
                   f"plymouth-setup.sh --dry-run install (code {r.returncode}) {r.stderr.strip()[-300:]}")
             r = subprocess.run([str(REPO / "scripts/plymouth-setup.sh"), "--dry-run", "uninstall"], capture_output=True, text=True)
             check(r.returncode == 0, f"plymouth-setup.sh --dry-run uninstall (code {r.returncode}) {r.stderr.strip()[-300:]}")
+        # Tunnel OpenConnect du panneau VPN (étape système, simulée) : prévu si openconnect est installé, sinon rien.
+        has_oc = shutil.which("openconnect") is not None
+        r = install("--dry-run", "--yes", system=True)
+        check(r.returncode == 0 and ("Tunnel OpenConnect du panneau VPN" in r.stdout) == has_oc,
+              f"simulation système : tunnel OpenConnect {'prévu' if has_oc else 'absent'} (code {r.returncode})")
+        if has_oc:
+            for action in ("install", "uninstall"):
+                r = subprocess.run([str(REPO / "scripts/openconnect-setup.sh"), "--dry-run", action], capture_output=True, text=True)
+                check(r.returncode == 0 and "openconnect-tunnel" in r.stdout,
+                      f"openconnect-setup.sh --dry-run {action} (code {r.returncode}) {r.stderr.strip()[-300:]}")
 
         r = install("--dry-run")
         check(r.returncode == 0, f"simulation : code {r.returncode} {r.stderr.strip()[-300:]}")

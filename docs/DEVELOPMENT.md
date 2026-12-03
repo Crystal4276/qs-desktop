@@ -93,11 +93,11 @@ verrouillage).
 ## Tests ciblés de robustesse
 
 - `python3 scripts/test-openconnect.py [--setup-only] [--shots <dossier>]` : outil root du tunnel (arguments refusés, cookie
-  sur l'entrée standard seulement, arrière-plan, déconnexion propre, PID étranger jamais tué), `openconnect-setup.sh` en
+  sur l'entrée standard seulement, arrière-plan, déconnexion propre, PID étranger jamais tué, interface sans tunnel reconnu, tube fermé), `openconnect-setup.sh` en
   arborescence jetable (idempotence, droits, actions polkit), puis services OpenConnect et NmVpn réels avec `openconnect`,
   `pkexec`, `ip`, `nmcli`, `notify-send`, `secret-tool` (trousseau dans un fichier du test) et `nordvpn` factices et `Network`
-  factice (trousseau : demande, enregistrement, réutilisation, mot de passe changé ; mot de passe refusé, annulation, refus
-  polkit, échec du tunnel, connexion, rechargement, déconnexion, formulaire, profils relus à chaud, VPN NetworkManager). La
+  factice (trousseau : demande, enregistrement, réutilisation, mot de passe changé ; mot de passe refusé, annulation, aussi pendant la lecture du trousseau, refus
+  polkit, échec du tunnel, connexion, profil lancé retenu (même hôte, redirection, rechargement), déconnexion, formulaire, profils relus à chaud, VPN NetworkManager). La
   partie QML demande un compositeur de banc (Sway headless : `SWAYSOCK`, `I3SOCK`, `WAYLAND_DISPLAY` du banc). Aucun VPN réel.
 
 - `python3 scripts/test-notifications.py [--compositor sway|hyprland] [--scale 1.5] [--height 720] [--shots .shots]` :

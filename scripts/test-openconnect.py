@@ -92,7 +92,7 @@ def helper_test(work):
     source = (REPO / 'scripts/openconnect-tunnel.sh').read_text()
     # Chemins système vers le dossier de test ; contrôle du binaire remplacé (le faux openconnect est un script bash) ;
     # celui de la ligne de commande (--pid-file) est gardé.
-    exe_check = '[[ $(readlink "/proc/$pid/exe" 2>/dev/null) == "$(command -v openconnect)" ]] || return 1'
+    exe_check = '[[ ${exe% (deleted)} == "$(command -v openconnect)" ]] || return 1'
     assert exe_check in source
     for old, new in [('PATH=/usr/local/sbin:/usr/local/bin:/usr/bin', f'PATH={bindir}:/usr/local/sbin:/usr/local/bin:/usr/bin'),
                      ('run=/run/qs-openconnect', f'run={run}'), ('/sys/class/net/$iface', f'{work}/net/$iface'),
@@ -141,6 +141,26 @@ def helper_test(work):
         assert other.poll() is None, 'unrelated process killed'
     finally:
         other.kill()
+    # Interface du tunnel présente sans tunnel reconnu (lancé ailleurs, exécutable remplacé…) : échec visible, rien supprimé
+    # (sinon le panneau attendrait la fin d'un tunnel qui ne s'arrête pas).
+    other = subprocess.Popen(['sleep', '30'])
+    try:
+        (work / 'net/openconnect0').mkdir(parents=True)
+        (run / 'pid').write_text(f'{other.pid}\n')
+        result = call('disconnect', stdin='')
+        assert result.returncode == 4 and (run / 'pid').exists() and other.poll() is None, result
+    finally:
+        other.kill()
+        shutil.rmtree(work / 'net/openconnect0')
+        (run / 'pid').unlink(missing_ok=True)
+    # Sortie fermée pendant la mise en place (rechargement du bureau) : aucun message laissé sur disque.
+    proc = subprocess.Popen([str(helper), *good], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    proc.stdout.close()
+    proc.stdin.write(COOKIE + '\n')
+    proc.stdin.close()
+    proc.wait(timeout=20)
+    assert not list(run.glob('connect.*')), 'connection log left on disk after a closed pipe'
+    assert (run / 'pid').exists() and call('disconnect', stdin='').returncode == 0
     (work / 'oc-fail').touch()
     (work / 'oc-args').unlink()
     result = call(*good, 'vpn.example.org:192.0.2.1')
@@ -220,7 +240,7 @@ esac
 key={W}/secret-$(printf '%s' "$*" | sed -E 's/.*server ([^ ]+) user ?([^ ]*).*/\\1_\\2/')
 case "$1" in
 store) cat > "$key" ;;
-lookup) [[ -e $key ]] || exit 1; cat "$key" ;;
+lookup) [[ -e {W}/secret-slow ]] && sleep 1; [[ -e $key ]] || exit 1; cat "$key" ;;
 esac
 ''')
     # nmcli : liste lue dans nm-list ; « up » d'un profil sans secret échoue comme NetworkManager.
@@ -244,6 +264,7 @@ exit 0
         {'name': 'Campus', 'server': 'vpn.example.org', 'user': 'alice', 'group': 'Staff',
          'formEntries': ['main:secondary_password=push']},
         {'name': 'Lab', 'server': 'https://lab.example.net/group', 'protocol': 'gp'},
+        {'name': 'Admin', 'server': 'https://vpn.example.org/admin'},
         {'name': 'Bad protocol', 'server': 'x.example.org', 'protocol': 'ssh'},
         {'name': 'Bad entry', 'server': 'y.example.org', 'formEntries': ['--script=/tmp/x']},
     ]))
@@ -266,7 +287,7 @@ exit 0
                 time.sleep(0.1)
             s = snap()
             assert s['available'] and s['ready']
-            assert [p['name'] for p in s['profiles']] == ['Campus', 'Lab'], s['profiles']
+            assert [p['name'] for p in s['profiles']] == ['Campus', 'Lab', 'Admin'], s['profiles']
             assert s['profiles'][1]['protocol'] == 'gp' and s['profiles'][0]['protocol'] == 'anyconnect'
             assert any('profil ignoré' in l for l in log.read_text().splitlines())
 
@@ -390,6 +411,67 @@ exit 0
             wait_for(lambda: snap()['askProfile'] == 'Campus', what='form from switch')
             shown = texts()
             assert 'Password for alice' in shown and 'Connect' in shown and snap()['askReason'] == '', shown
+
+            # Formulaire refermé : texte effacé (pas de mot de passe resté dans un champ masqué).
+            ipc('setField', 'typed-secret')
+            ipc('toggle', '0')
+            wait_for(lambda: snap()['askProfile'] == '', what='form closed by switch')
+            ipc('toggle', '0')
+            wait_for(lambda: snap()['askProfile'] == 'Campus', what='form reopened')
+            assert ipc('fieldText') == '', ipc('fieldText')
+
+            # Un autre profil lancé par le trousseau : le formulaire ouvert se ferme (sa saisie serait ignorée).
+            lab_secret = work / 'secret-lab.example.net_'
+            lab_secret.write_text('good')
+            ipc('start', 'Lab')
+            wait_for(lambda: snap()['phase'] == 'tunnel', what='Lab tunnel')
+            assert snap()['askProfile'] == '', snap()
+
+            # Deux profils sur le même hôte : le profil lancé est celui marqué connecté, même après un rechargement.
+            ipc('setInterfaces', 'lo eth0 openconnect0')
+            wait_for(lambda: snap()['active'] == 'Lab', what='Lab connected (gateway redirect: other host)')
+            ipc('disconnect')
+            wait_for(lambda: snap()['phase'] == 'stop', what='stopping Lab')
+            ipc('setInterfaces', 'lo eth0')
+            wait_for(lambda: snap()['phase'] == '' and not snap()['connected'], what='Lab disconnected')
+            ipc('connect', 'Admin', 'good')
+            wait_for(lambda: snap()['phase'] == 'tunnel', what='Admin tunnel')
+            ipc('setInterfaces', 'lo eth0 openconnect0')
+            wait_for(lambda: snap()['connected'] and snap()['server'] != '', what='Admin connected')
+            assert snap()['active'] == 'Admin', snap()['active']
+            ipc('setInterfaces', 'lo eth0')
+            wait_for(lambda: not snap()['connected'], what='interface gone')
+            ipc('setInterfaces', 'lo eth0 openconnect0')
+            wait_for(lambda: snap()['connected'] and snap()['server'] != '', what='Admin found again')
+            assert snap()['active'] == 'Admin', snap()['active']
+            # Rechargement du bureau, tunnel monté : profil retrouvé (état local), pas l'autre profil du même hôte.
+            os.utime(stage / 'services/OpenConnect.qml')
+            time.sleep(2)
+            wait_for(lambda: snap()['ready'], what='reloaded')
+            ipc('setInterfaces', 'lo eth0 openconnect0')
+            wait_for(lambda: snap()['connected'] and snap()['server'] != '', what='Admin after reload')
+            assert snap()['active'] == 'Admin', snap()['active']
+            ipc('disconnect')
+            wait_for(lambda: snap()['phase'] == 'stop', what='stopping Admin')
+            ipc('setInterfaces', 'lo eth0')
+            wait_for(lambda: snap()['phase'] == '' and not snap()['connected'], what='Admin disconnected')
+
+            # Annulation pendant la lecture du trousseau, puis un autre profil : jamais le mot de passe du premier ailleurs.
+            lab_secret.unlink()
+            secret.write_text('good')
+            (work / 'oc-password').unlink(missing_ok=True)
+            (work / 'secret-slow').touch()
+            ipc('start', 'Campus')
+            wait_for(lambda: snap()['phase'] == 'auth', what='keyring lookup')
+            ipc('cancel')
+            ipc('start', 'Lab')
+            time.sleep(1.5)
+            (work / 'secret-slow').unlink()
+            assert not (work / 'oc-password').exists(), 'saved password of Campus sent for Lab'
+            if snap()['askProfile'] != 'Lab':
+                ipc('start', 'Lab')   # clic ignoré tant que l'ancienne lecture finissait
+            wait_for(lambda: snap()['askProfile'] == 'Lab' and snap()['phase'] == '', what='Lab asks its own password')
+            ipc('dismissAsk')
 
             # Profils relus à chaud.
             profiles.write_text(json.dumps([{'name': 'Other', 'server': 'other.example.org'}]))

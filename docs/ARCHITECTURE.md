@@ -449,26 +449,32 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
     que le serveur l'accepte, relu aux connexions suivantes. Refusé (« Login failed » ou autre message de mot de passe) : la
     carte le redemande, « mot de passe enregistré refusé : peut-être changé » ou « mauvais mot de passe » (notification
     panneau fermé) ; le trousseau garde l'ancien jusqu'à ce qu'un nouveau soit accepté. Sans `secret-tool` : demandé à chaque
-    connexion. Jamais dans un fichier en clair ni en argument (`secret-tool store` le lit sur l'entrée standard).
+    connexion. Jamais dans un fichier en clair ni en argument (`secret-tool store` le lit sur l'entrée standard ; `lookup` lu
+    par `SplitParser` sans séparateur, rien de retenu).
   - Authentification **sans droits** : `openconnect --authenticate --non-inter --passwd-on-stdin` ; mot de passe par l'entrée
     standard ; autres champs (groupe, Duo `push`…) par le profil. Sortie
     (cookie, adresse, empreinte, résolution) lue ligne à ligne (`SplitParser`, rien de retenu), en mémoire jusqu'au tunnel.
-    Bornée à 180 s (attente de la validation MFA), annulable.
+    Bornée à 180 s (attente de la validation MFA), annulable (lecture du trousseau aussi) : l'étape reste en cours jusqu'à la fin
+    du processus (`running` reste vrai jusque-là, mesuré sur 0.3.2), aucune connexion ne part avant et sa réponse n'est
+    jamais reprise par un autre profil.
   - Tunnel : `pkexec /usr/local/lib/qs-desktop/openconnect-tunnel connect <protocole> <adresse> <empreinte> [hôte:IP]`, cookie sur
     l'entrée standard. Outil root copié par `scripts/openconnect-setup.sh` (étape système d'`install.sh`) : un fichier modifiable
     par ton compte ne doit jamais être lancé en root. Il vérifie chaque argument puis lance `openconnect --cookie-on-stdin
     --servercert … --interface=openconnect0 --background --syslog --pid-file=/run/qs-openconnect/pid` ; ses messages jusqu'au
-    tunnel monté (fichier effacé aussitôt, renvoyés à Quickshell), le journal ensuite (`journalctl -t openconnect`). En
+    tunnel monté (fichier effacé à la sortie de l'outil, même interrompue, renvoyés à Quickshell), le journal ensuite (`journalctl -t openconnect`). En
     arrière-plan, le tunnel ne dépend plus de Quickshell : un rechargement du bureau ne le coupe pas (un tube fermé le
     tuerait sans remettre routes et DNS). Routes et DNS : `vpnc-script` (paquet `vpnc`).
   - Polkit (`dotfiles/polkit/org.qs-desktop.openconnect.policy`, `exec.argv1`) : connexion et déconnexion autorisées à la
     session locale active, sans mot de passe (ta demande du 2026-12-03 ; comme NetworkManager pour ses VPN) ; session inactive
-    ou distante : refusé. pkexec ne vérifie pas les arguments : l'outil les vérifie un par un. Déconnexion : SIGINT au seul
-    tunnel lancé par l'outil (PID vérifié par sa ligne de commande et son exécutable ; fin de session, `vpnc-script` remet
-    routes et DNS).
+    ou distante : refusé. pkexec ne vérifie pas les arguments : l'outil les vérifie un par un. Contrepartie acceptée : un
+    programme de ta session peut lancer, sans mot de passe, un tunnel vers un serveur de son choix (liste de serveurs
+    autorisés : `BACKLOG.md`). Déconnexion : SIGINT au seul tunnel lancé par l'outil (PID vérifié par sa ligne de commande et
+    son exécutable, même remplacé par une mise à jour ; fin de session, `vpnc-script` remet routes et DNS) ; interface
+    présente sans tunnel reconnu (lancé ailleurs) : échec affiché, rien supprimé.
   - État : présence de l'interface `openconnect0` (`Network.interfaceNames`, relue toutes les 2,5 s) ; serveur (ligne de
     commande d'OpenConnect), adresse (`ip`) et début (fichier PID) lus à son apparition et à l'ouverture du panneau ; un seul
-    tunnel à la fois. Échec panneau fermé (validation attendue sur le téléphone) : notification.
+    tunnel à la fois. Profil du tunnel : celui qui l'a lancé d'ici, avec son adresse (état local de Quickshell,
+    `openconnect.json` : retrouvé au rechargement ; deux profils sur un même hôte, passerelle qui redirige), sinon par l'hôte. Échec panneau fermé (validation attendue sur le téléphone) : notification.
 - VPN de NetworkManager (`services/NmVpn.qml`) : profils `vpn` et `wireguard` de `nmcli -t … connection show` (Quickshell.Networking
   0.3.2 n'expose pas les VPN), relus toutes les 5 s onglet affiché, 60 s sinon et à chaque changement d'interfaces ;
   `nmcli --wait 60 connection up|down`. Sans agent de secrets dans Quickshell, un profil dont le secret n'est pas enregistré

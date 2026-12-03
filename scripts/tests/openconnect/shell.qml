@@ -42,6 +42,14 @@ ShellRoot {
             OpenConnect.start(OpenConnect.profiles.find(p => p.name === name));
         }
         function cancel(): void { OpenConnect.cancel(); }
+        function dismissAsk(): void { OpenConnect.dismissAsk(); }
+        // Champ de mot de passe visible (carte qui le demande).
+        function setField(text: string): void {
+            root.findAll(column, i => i.password === true && i.visible, [])[0].text = text;
+        }
+        function fieldText(): string {
+            return root.findAll(column, i => i.password === true && i.visible, [])[0]?.text ?? "<none>";
+        }
         function disconnect(): void { OpenConnect.disconnect(); }
         function setInterfaces(names: string): void { Network.interfaceNames = names; }
         function setPanel(open: bool, tab: string): void { Network.vpnTab = tab; Network.vpnPanelOpen = open; }
@@ -80,7 +88,7 @@ ShellRoot {
             id: column
             anchors { left: parent.left; right: parent.right; top: parent.top; margins: Theme.panel.padding }
 
-            // Onglets du panneau VPN quand les cinq services sont présents (largeur du panneau).
+            // Onglets du panneau VPN avec les quatre onglets possibles (largeur du panneau ; cinq déborderaient).
             PanelTabs {
                 model: ["NordVPN", "Tailscale", "ZeroTier", "Profiles"].map(t => ({ key: t, text: t }))
                 current: "Profiles"

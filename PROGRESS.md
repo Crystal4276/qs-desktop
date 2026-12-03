@@ -28,12 +28,20 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   changé » s'il est refusé ; connexion sans mot de passe système (polkit : session locale active). Profil réel créé à ta
   demande dans `~/.config/qs-desktop.local/openconnect.json` (600). Tests : `test-openconnect.py` PASS (scénarios du trousseau
   ajoutés), démarrage complet du banc sans nouvel avertissement.
-- Bureau relancé à 13:06 par une demande IPC (« Exiting due to IPC request », sans plantage ni action de ma part), session
-  verrouillée depuis : les derniers fichiers se chargeront au déverrouillage.
-- À tester à la main : connexion depuis le panneau (mot de passe une fois, Duo, plus de polkit), puis une seconde sans mot de
-  passe ; routes et
-  DNS pendant, rechargement du bureau tunnel ouvert (tunnel conservé), déconnexion par l'interrupteur (routes et DNS remis) ;
-  sur terrier : onglets inchangés tant qu'`openconnect` n'y est pas installé.
+- Bureau relancé à 13:06 par une demande IPC (« Exiting due to IPC request », sans plantage ni action de ma part).
+- Vérifié à la main (toi, 2026-12-03) : connexion depuis le panneau (mot de passe une fois, Duo, plus de polkit), tunnel
+  complet IPv4, DNS du VPN, trafic par le tunnel, rien sur disque ; déconnexion par l'interrupteur (routes et DNS remis) ;
+  reconnexion avec le seul Duo (mot de passe du trousseau).
+- Revue de code en boucle (`/code-review high`, fichiers entiers), chaque constat reproduit sur banc avant correction :
+  - passe 1 : annulation pendant la lecture du trousseau puis autre profil → mot de passe du premier envoyé au serveur du
+    second (étape gardée jusqu'à la fin du processus, `secret-tool` sans `sh`) ; déconnexion bloquée sur « Disconnecting… »
+    si l'outil ne reconnaît plus le tunnel (`openconnect` mis à jour : exécutable « (deleted) » toléré ; interface sans
+    tunnel reconnu : échec) ; profil connecté reconnu par l'hôte seul (deux profils d'un hôte, passerelle qui redirige :
+    profil lancé retenu dans l'état local) ; champ du formulaire prérempli ou saisie perdue ; messages de connexion laissés
+    dans `/run` si le tube est fermé (`trap`) ; étape d'`install.sh` ajoutée à `test-install.py`. Connexion sans mot de
+    passe pour toute la session : contrepartie documentée (`ARCHITECTURE.md` § 7.9), liste de serveurs dans `BACKLOG.md`.
+- À tester à la main : rechargement du bureau tunnel ouvert (tunnel et profil conservés) ; sur terrier : onglets inchangés
+  tant qu'`openconnect` n'y est pas installé.
 
 ## Batterie : note sur la charge en cours (2026-12-03)
 
