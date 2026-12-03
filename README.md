@@ -116,9 +116,7 @@ Les réglages conservés directement dans le BIOS sont documentés dans les note
 Onglet Profiles du panneau VPN (Cisco AnyConnect, GlobalProtect, Pulse, Fortinet…), sans NetworkManager :
 
 1. `sudo pacman -S openconnect` (tire `vpnc`, dont `vpnc-script` règle routes et DNS) ;
-2. outil du tunnel et actions polkit : étape système d'`install.sh`, ou `scripts/openconnect-setup.sh install` (retrait :
-   `uninstall`) ;
-3. profils dans `~/.config/qs-desktop.local/openconnect.json` (privé, jamais dans le dépôt ; relu à chaud), par exemple :
+2. profils dans `~/.config/qs-desktop.local/openconnect.json` (privé, jamais dans le dépôt ; relu à chaud), par exemple :
 
 ```json
 [
@@ -129,10 +127,17 @@ Onglet Profiles du panneau VPN (Cisco AnyConnect, GlobalProtect, Pulse, Fortinet
 
 `name` et `server` obligatoires ; `protocol` (`anyconnect` par défaut, `gp`, `nc`, `pulse`, `f5`, `fortinet`, `array`),
 `user`, `group` (groupe d'authentification) et `formEntries` (champs du formulaire, syntaxe de `openconnect --form-entry` : ici
-la validation Duo par notification) facultatifs. Champs d'un serveur : `openconnect --authenticate --non-inter <serveur>`
+la validation Duo par notification) facultatifs ;
+3. outil du tunnel, actions polkit et liste des serveurs autorisés (ceux des profils) : étape système d'`install.sh`, ou
+   `scripts/openconnect-setup.sh install` (retrait : `uninstall`) ; **à relancer après l'ajout d'un profil sur un autre
+   serveur** (mot de passe administrateur), le panneau refuse sinon ce serveur.
+
+Champs d'un serveur : `openconnect --authenticate --non-inter <serveur>`
 les liste sans rien envoyer. Le mot de passe est demandé une fois, puis gardé dans le trousseau GNOME (`secret-tool`) dès que
-le serveur l'accepte ; refusé (changé), il est redemandé. Connexion et déconnexion sans mot de passe système (polkit : session
-locale active). Les VPN de NetworkManager (`nmcli`) s'affichent dans le même onglet.
+le serveur l'accepte ; refusé (changé), il est redemandé, et l'ancien n'est plus envoyé. Connexion et déconnexion sans mot de
+passe système (polkit : session locale active), seulement vers les serveurs de la liste et avec un certificat reconnu par le
+système (un serveur à certificat auto-signé n'est pas pris en charge). Les VPN de NetworkManager (`nmcli`) s'affichent dans
+le même onglet.
 
 ## Documentation
 

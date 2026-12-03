@@ -7,11 +7,12 @@ import Quickshell.Io
 // OpenConnect (onglet Profiles du panneau VPN, ARCHITECTURE § 7.9), indépendant de NetworkManager. Profils dans un fichier privé, hors
 // du dépôt et relu à chaud : ~/.config/qs-desktop.local/openconnect.json. Connexion en deux temps :
 // 1. authentification sans droits : `openconnect --authenticate --non-inter --passwd-on-stdin` ; mot de passe par l'entrée
-//    standard, autres champs du formulaire par le profil (ex. Duo « push ») ; sa sortie (cookie de session, adresse,
-//    empreinte du certificat) est lue ligne à ligne et gardée en mémoire jusqu'à l'étape 2 seulement ;
+//    standard, autres champs du formulaire par le profil (ex. Duo « push ») ; sa sortie (cookie de session, adresse) est lue
+//    ligne à ligne et gardée en mémoire jusqu'à l'étape 2 seulement ;
 // 2. tunnel : `pkexec openconnect-tunnel connect …` (outil root de scripts/openconnect-setup.sh ; polkit : session locale
-//    active, sans mot de passe, ta demande du 2026-12-03), cookie par l'entrée standard ; OpenConnect passe en arrière-plan :
-//    le tunnel survit à un rechargement du bureau.
+//    active, sans mot de passe, ta demande du 2026-12-03 ; serveurs de la liste root, certificat vérifié par le système),
+//    cookie par l'entrée standard ; OpenConnect passe en arrière-plan : le tunnel survit à un rechargement du bureau.
+// Serveur absent de la liste root (profil ajouté depuis l'installation) : refusé avant le mot de passe.
 // Mot de passe (ta demande du 2026-12-03) : demandé une fois, enregistré dans le trousseau (Secret Service, `secret-tool` ;
 // gnome-keyring, déverrouillé à la connexion) quand le serveur l'accepte, relu aux connexions suivantes ; refusé (changé),
 // redemandé avec la raison. Ni mot de passe ni cookie dans un fichier en clair ou en argument. État : présence de l'interface du tunnel (Network.interfaceNames, relue
@@ -22,6 +23,7 @@ Singleton {
     readonly property string iface: "openconnect0"
     readonly property string helper: "/usr/local/lib/qs-desktop/openconnect-tunnel"
     readonly property string profilesPath: `${Quickshell.env("HOME")}/.config/qs-desktop.local/openconnect.json`
+    readonly property string allowedPath: "/etc/qs-desktop/openconnect-servers"   // scripts/openconnect-setup.sh
     readonly property var protocols: ["anyconnect", "nc", "gp", "pulse", "f5", "fortinet", "array"]
 
     property bool available: false   // commande `openconnect` présente
@@ -29,6 +31,7 @@ Singleton {
     property bool keyring: false     // `secret-tool` présent (sinon mot de passe demandé à chaque connexion)
     // Profils valides : { name, server, protocol, user, group, formEntries } (formEntries : « FORM:CHAMP=VALEUR »).
     property var profiles: []
+    property var allowedHosts: []    // serveurs autorisés par l'outil root (liste écrite à l'installation)
 
     readonly property bool connected: available && new RegExp(`\\b${iface}\\b`).test(Network.interfaceNames)
     property string server: ""       // adresse du tunnel en cours (ligne de commande d'OpenConnect)
@@ -52,6 +55,8 @@ Singleton {
     // Mot de passe à demander dans la carte du profil : "" (premier), "changed" (celui du trousseau refusé), "wrong" (saisi refusé).
     property string askProfile: ""
     property string askReason: ""
+    // Profil dont le mot de passe enregistré a été refusé : plus renvoyé (verrouillage du compte) avant un nouveau accepté.
+    property string refusedSaved: ""
 
     // Hôte d'une adresse (« https://vpn.example.org:443/groupe » → « vpn.example.org »).
     function hostOf(url: string): string {
@@ -94,13 +99,23 @@ Singleton {
         return valid;
     }
 
+    // Serveur hors de la liste root : erreur, aucune connexion (ni mot de passe ni MFA pour rien).
+    function allowed(profile: var): bool {
+        if (allowedHosts.includes(hostOf(profile.server)))
+            return true;
+        error = `${hostOf(profile.server)} is not allowed yet: run scripts/openconnect-setup.sh install once (admin password)`;
+        return false;
+    }
+
     // Interrupteur : mot de passe du trousseau, sinon demandé dans la carte (askProfile).
     function start(profile: var): void {
         if (!ready || phase !== "" || connected)
             return;
         error = "";
-        if (!keyring) {
-            ask(profile.name, "");
+        if (!allowed(profile))
+            return;
+        if (!keyring || refusedSaved === profile.name) {
+            ask(profile.name, refusedSaved === profile.name ? "changed" : "");
             return;
         }
         dismissAsk();   // formulaire d'un autre profil : sa saisie serait ignorée
@@ -130,6 +145,8 @@ Singleton {
         if (!ready || phase !== "" || connected || password === "")
             return;
         error = "";
+        if (!allowed(profile))
+            return;
         dismissAsk();
         workingProfile = profile.name;
         phase = "auth";
@@ -160,6 +177,13 @@ Singleton {
         session = ({});
         lookup.running = false;
         auth.running = false;
+    }
+
+    // Commande qui ne démarre pas (programme retiré) : Quickshell n'émet pas `exited`, seulement `running` faux
+    // (services/CliRunner.qml) ; sans ce rattrapage, l'étape resterait en cours jusqu'au rechargement.
+    function startFailed(program: string): void {
+        cancelling = false;
+        fail(`${program}: could not start`);
     }
 
     // Fin du processus d'une connexion annulée : vrai si c'était le cas.
@@ -240,15 +264,32 @@ Singleton {
         onLoadFailed: root.profiles = []
     }
 
+    FileView {
+        path: root.allowedPath
+        printErrors: false   // outil root pas installé : aucun serveur
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: root.allowedHosts = text().split("\n").filter(h => h !== "")
+        onLoadFailed: root.allowedHosts = []
+    }
+
     // --- Trousseau : lecture (sortie brute, sans fin de ligne : SplitParser sans séparateur, rien de retenu) et enregistrement ---
     Process {
         id: lookup
         property string found: ""
+        property bool ended: false   // `exited` reçu (sinon : commande pas démarrée)
+        function settle(): void {
+            if (!ended)
+                root.startFailed("secret-tool");
+            ended = false;
+        }
+        onRunningChanged: if (!running) Qt.callLater(settle)
         stdout: SplitParser {
             splitMarker: ""
             onRead: data => lookup.found += data
         }
         onExited: code => {
+            ended = true;
             const password = found;
             found = "";
             if (root.cancelled())
@@ -308,7 +349,7 @@ Singleton {
     }
 
     // --- Étape 1 : authentification ---
-    property var session: ({})       // sortie de --authenticate : COOKIE, CONNECT_URL, FINGERPRINT, RESOLVE…
+    property var session: ({})       // sortie de --authenticate : COOKIE, CONNECT_URL, RESOLVE…
     property var authErrors: []
 
     Process {
@@ -316,6 +357,12 @@ Singleton {
         property string password: ""
         property string toStore: ""   // mot de passe saisi, enregistré si le serveur l'accepte
         property bool saved: false    // mot de passe venu du trousseau
+        property bool ended: false
+        function settle(): void {
+            if (!ended)
+                root.startFailed("openconnect");
+            ended = false;
+        }
         stdinEnabled: true
         onStarted: {
             write(password + "\n");
@@ -326,6 +373,7 @@ Singleton {
             if (!running) {
                 password = "";
                 stdinEnabled = true;
+                Qt.callLater(settle);
             }
         }
         // VARIABLE='valeur' (guillemets du shell : ' écrit '\'').
@@ -340,14 +388,17 @@ Singleton {
             onRead: line => root.authErrors = [...root.authErrors.slice(-30), line]
         }
         onExited: code => {
+            ended = true;
             const typed = toStore;
             toStore = "";
             if (root.cancelled())
                 return;
             const profile = root.profiles.find(p => p.name === root.workingProfile);
-            if (code === 0 && root.session.COOKIE && root.session.CONNECT_URL && root.session.FINGERPRINT) {
+            if (code === 0 && root.session.COOKIE && root.session.CONNECT_URL) {
                 if (typed !== "" && profile)
                     root.store(profile, typed);
+                if (root.refusedSaved === root.workingProfile)
+                    root.refusedSaved = "";
                 root.startTunnel();
                 return;
             }
@@ -366,6 +417,8 @@ Singleton {
             root.phase = "";
             root.workingProfile = "";
             root.ask(profile.name, saved ? "changed" : "wrong");
+            if (saved)
+                root.refusedSaved = profile.name;
             if (!Network.vpnPanelOpen)
                 Quickshell.execDetached(["notify-send", "--app-name=VPN", "--icon=network-vpn", `${profile.name}: password refused`,
                     saved ? "It may have changed: enter the new one in the VPN panel." : "Enter it again in the VPN panel."]);
@@ -382,7 +435,7 @@ Singleton {
         phase = "tunnel";
         started.profile = profile.name;
         started.url = session.CONNECT_URL;
-        tunnel.command = ["pkexec", helper, "connect", profile.protocol, session.CONNECT_URL, session.FINGERPRINT,
+        tunnel.command = ["pkexec", helper, "connect", profile.protocol, session.CONNECT_URL,
             ...(session.RESOLVE ? [session.RESOLVE] : [])];
         tunnel.cookie = session.COOKIE;
         session = ({});
@@ -392,6 +445,12 @@ Singleton {
     Process {
         id: tunnel
         property string cookie: ""
+        property bool ended: false
+        function settle(): void {
+            if (!ended)
+                root.startFailed("pkexec");
+            ended = false;
+        }
         stdinEnabled: true
         onStarted: {
             write(cookie + "\n");
@@ -402,6 +461,7 @@ Singleton {
             if (!running) {
                 cookie = "";
                 stdinEnabled = true;
+                Qt.callLater(settle);
             }
         }
         stdout: StdioCollector {
@@ -411,9 +471,12 @@ Singleton {
             id: tunnelErr
         }
         onExited: code => {
+            ended = true;
             if (code === 0) {
-                // Tunnel monté : l'interface apparaît à la relecture suivante de Network (2,5 s au plus).
-                tunnelWait.restart();
+                // Tunnel monté : l'interface apparaît à la relecture suivante de Network (2,5 s au plus), si elle n'est pas
+                // déjà vue (connexion finie : rien à attendre, le délai ferait échouer une connexion suivante).
+                if (root.phase === "tunnel")
+                    tunnelWait.restart();
                 root.readStatus();
             } else {
                 root.fail(code === 126 ? "Authorization cancelled" : code === 127 ? "Not authorized to start the tunnel"
@@ -448,10 +511,18 @@ Singleton {
     Process {
         id: stopper
         command: ["pkexec", root.helper, "disconnect"]
+        property bool ended: false
+        function settle(): void {
+            if (!ended)
+                root.startFailed("pkexec");
+            ended = false;
+        }
+        onRunningChanged: if (!running) Qt.callLater(settle)
         stderr: StdioCollector {
             id: stopErr
         }
         onExited: code => {
+            ended = true;
             if (code !== 0) {
                 root.error = stopErr.text.trim().split("\n").pop() || `openconnect-tunnel: exit code ${code}`;
                 root.phase = "";

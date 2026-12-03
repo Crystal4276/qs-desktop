@@ -28,6 +28,7 @@ ShellRoot {
         function snapshot(): string {
             return JSON.stringify({
                 available: OpenConnect.available, ready: OpenConnect.ready, keyring: OpenConnect.keyring, profiles: OpenConnect.profiles,
+                allowed: OpenConnect.allowedHosts,
                 askProfile: OpenConnect.askProfile, askReason: OpenConnect.askReason,
                 connected: OpenConnect.connected, phase: OpenConnect.phase, working: OpenConnect.workingProfile,
                 error: OpenConnect.error, server: OpenConnect.server, address: OpenConnect.address,

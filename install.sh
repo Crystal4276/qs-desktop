@@ -274,7 +274,7 @@ ask_system() {
     echo "  cache d'écriture borné des clés USB et cartes SD (règle udev : la fin d'une copie suit l'écriture réelle),"
     echo "  ZeroTier (jonction si hosts/zerotier-network.local est fourni, jeton copié pour le panneau VPN),"
     echo "  extensions de Chromium, thème de Thunderbird, sonde de connectivité NetworkManager, mesures GPU Intel (s'il y en a un),"
-    echo "  outil root et actions polkit du tunnel OpenConnect du panneau VPN (si openconnect est installé)."
+    echo "  outil root, actions polkit et serveurs autorisés (ceux des profils) du tunnel OpenConnect du panneau VPN (si openconnect est installé)."
     [[ "$profile" == travail ]] && echo "  menu GRUB Horizon (UKI, délai 2 s) ; écran de démarrage Plymouth Core Lab (initramfs, ligne de commande du noyau, image de secours : docs/PLYMOUTH.md)."
     ask "Faire ces étapes système ?" oui || { system=""; echo "- étapes système non faites (relancer install.sh pour les faire)"; }
 }
@@ -1285,7 +1285,7 @@ step_system() {
     fi
     step_battery
     if command -v openconnect >/dev/null; then
-        echo "Tunnel OpenConnect du panneau VPN : outil root et actions polkit (aucun profil ni connexion)"
+        echo "Tunnel OpenConnect du panneau VPN : outil root, actions polkit et serveurs autorisés (ceux des profils ; aucune connexion)"
         sub "$repo/scripts/openconnect-setup.sh" ${dry:+--dry-run} install
     fi
     # Sonde de connectivité NetworkManager (portails captifs Wi-Fi). Déjà installée : le script rechargerait NetworkManager pour rien.

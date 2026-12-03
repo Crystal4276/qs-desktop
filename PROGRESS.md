@@ -38,9 +38,19 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     si l'outil ne reconnaît plus le tunnel (`openconnect` mis à jour : exécutable « (deleted) » toléré ; interface sans
     tunnel reconnu : échec) ; profil connecté reconnu par l'hôte seul (deux profils d'un hôte, passerelle qui redirige :
     profil lancé retenu dans l'état local) ; champ du formulaire prérempli ou saisie perdue ; messages de connexion laissés
-    dans `/run` si le tube est fermé (`trap`) ; étape d'`install.sh` ajoutée à `test-install.py`. Connexion sans mot de
-    passe pour toute la session : contrepartie documentée (`ARCHITECTURE.md` § 7.9), liste de serveurs dans `BACKLOG.md`.
-- À tester à la main : rechargement du bureau tunnel ouvert (tunnel et profil conservés) ; sur terrier : onglets inchangés
+    dans `/run` si le tube est fermé (`trap`) ; étape d'`install.sh` ajoutée à `test-install.py`.
+  - risque signalé par la passe 1, ta décision : connexion sans mot de passe limitée aux serveurs des profils (liste root
+    `/etc/qs-desktop/openconnect-servers`, écrite par `openconnect-setup.sh`), certificat vérifié par le système (plus
+    d'empreinte venue de l'appelant : `--servercert` coupait la vérification par les autorités ; certificat du serveur
+    réel vérifié par GnuTLS et par OpenConnect sans empreinte, poignée TLS seulement).
+  - passe 2 : délai d'attente du tunnel relancé à tort (tunnel tombé seul puis reconnexion lente : échec annoncé) ;
+    commande qui ne démarre pas (étape bloquée jusqu'au rechargement) ; mot de passe enregistré refusé renvoyé à chaque
+    essai (verrouillage du compte) ; codes 126/127 de `timeout` pris pour un refus polkit ; interrupteurs `locked` (focus
+    clavier) ; test d'annulation qui n'attendait pas la fin du processus. Le banc appelle désormais le faux `secret-tool`
+    par son chemin : une version intermédiaire du test a lancé une fois le vrai (recherche d'une entrée fictive, rien lu
+    ni écrit).
+- À tester à la main : connexion après la liste des serveurs (certificat vérifié par le système, sans empreinte) ;
+  rechargement du bureau tunnel ouvert (tunnel et profil conservés) ; sur terrier : onglets inchangés
   tant qu'`openconnect` n'y est pas installé.
 
 ## Batterie : note sur la charge en cours (2026-12-03)

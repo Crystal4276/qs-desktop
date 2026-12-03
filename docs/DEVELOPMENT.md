@@ -93,10 +93,11 @@ verrouillage).
 ## Tests ciblés de robustesse
 
 - `python3 scripts/test-openconnect.py [--setup-only] [--shots <dossier>]` : outil root du tunnel (arguments refusés, cookie
-  sur l'entrée standard seulement, arrière-plan, déconnexion propre, PID étranger jamais tué, interface sans tunnel reconnu, tube fermé), `openconnect-setup.sh` en
-  arborescence jetable (idempotence, droits, actions polkit), puis services OpenConnect et NmVpn réels avec `openconnect`,
+  sur l'entrée standard seulement, serveurs de la liste root seulement, sans empreinte imposée, arrière-plan, déconnexion propre, PID étranger jamais tué, interface sans tunnel reconnu, tube fermé), `openconnect-setup.sh` en
+  arborescence jetable (idempotence, droits, actions polkit, liste des serveurs tirée de profils de test), puis services OpenConnect et NmVpn réels avec `openconnect`,
   `pkexec`, `ip`, `nmcli`, `notify-send`, `secret-tool` (trousseau dans un fichier du test) et `nordvpn` factices et `Network`
-  factice (trousseau : demande, enregistrement, réutilisation, mot de passe changé ; mot de passe refusé, annulation, aussi pendant la lecture du trousseau, refus
+  factice, appelé par son chemin (trousseau : demande, enregistrement, réutilisation, mot de passe changé, plus renvoyé ;
+  serveur hors liste ; commande introuvable ; tunnel tombé seul puis reconnexion lente ; mot de passe refusé, annulation, aussi pendant la lecture du trousseau, refus
   polkit, échec du tunnel, connexion, profil lancé retenu (même hôte, redirection, rechargement), déconnexion, formulaire, profils relus à chaud, VPN NetworkManager). La
   partie QML demande un compositeur de banc (Sway headless : `SWAYSOCK`, `I3SOCK`, `WAYLAND_DISPLAY` du banc). Aucun VPN réel.
 

@@ -48,8 +48,7 @@ ColumnLayout {
             status: OpenConnect.phase === "stop" ? "Disconnecting…" : `Connected · ${OpenConnect.address}`
 
             PanelSwitch {
-                enabled: OpenConnect.ready && OpenConnect.phase === ""
-                opacity: enabled ? 1 : Theme.panel.disabledOpacity
+                locked: !OpenConnect.ready || OpenConnect.phase !== ""
                 checked: true
                 onToggled: OpenConnect.disconnect()
             }
@@ -89,8 +88,7 @@ ColumnLayout {
 
                 PanelSwitch {
                     visible: !(card.working && OpenConnect.phase === "auth")
-                    enabled: OpenConnect.ready && OpenConnect.phase === "" && (card.current || !OpenConnect.connected)
-                    opacity: enabled ? 1 : Theme.panel.disabledOpacity
+                    locked: !OpenConnect.ready || OpenConnect.phase !== "" || !card.current && OpenConnect.connected
                     checked: card.current || card.asked || card.working
                     onToggled: checked => {
                         if (card.current)

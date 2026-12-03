@@ -3,8 +3,10 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <!-- Tunnel OpenConnect du panneau VPN (scripts/openconnect-tunnel.sh, installé par scripts/openconnect-setup.sh).
      Connexion et déconnexion : session locale active, sans mot de passe (demande du 2026-12-03 ; modèle de NetworkManager,
-     qui laisse cette session activer un VPN). pkexec ne vérifie pas les arguments : l'outil les vérifie un par un. Session
-     inactive ou distante : refusé. Déconnexion : seulement le tunnel lancé par cet outil. -->
+     qui laisse cette session activer un VPN configuré). pkexec ne vérifie pas les arguments : l'outil les vérifie un par un,
+     n'accepte que les serveurs de la liste root (/etc/qs-desktop/openconnect-servers, hôtes des profils, écrite à
+     l'installation) et laisse le système vérifier leur certificat. Session inactive ou distante : refusé. Déconnexion :
+     seulement le tunnel lancé par cet outil. -->
 <policyconfig>
   <vendor>QS Desktop</vendor>
   <action id="org.qs-desktop.openconnect.connect">

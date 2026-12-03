@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[1]
 HELPER_PATH = '/usr/local/lib/qs-desktop/openconnect-tunnel'
-CERT = 'pin-sha256:' + 'A' * 43 + '='
+CERT = 'pin-sha256:' + 'A' * 43 + '='   # sortie de --authenticate : jamais transmise à l'outil root
 COOKIE = 'webvpn=0123456789ABCDEF'
 # Faux tunnel en arrière-plan : interface créée, SIGINT / SIGTERM notés comme fin propre.
 TUNNEL = '''
@@ -73,6 +73,7 @@ if [[ " $* " == *" --authenticate "* ]]; then
     esac
 fi
 read -r cookie; echo "$cookie" > "$W/oc-cookie"
+[[ -e $W/oc-127 ]] && exit 127
 [[ -e $W/oc-fail ]] && {{ echo "Got inappropriate HTTP CONNECT response: HTTP/1.1 401 Unauthorized" >&2; exit 1; }}
 echo "Configured as 10.0.0.2"
 for a in "$@"; do [[ $a == --pid-file=* ]] && pidfile=${{a#--pid-file=}}; done
@@ -96,6 +97,7 @@ def helper_test(work):
     assert exe_check in source
     for old, new in [('PATH=/usr/local/sbin:/usr/local/bin:/usr/bin', f'PATH={bindir}:/usr/local/sbin:/usr/local/bin:/usr/bin'),
                      ('run=/run/qs-openconnect', f'run={run}'), ('/sys/class/net/$iface', f'{work}/net/$iface'),
+                     ('allowed=/etc/qs-desktop/openconnect-servers', f'allowed={work}/servers'),
                      (exe_check, 'true')]:
         assert old in source, old
         source = source.replace(old, new)
@@ -105,22 +107,37 @@ def helper_test(work):
     def call(*args, stdin=COOKIE + '\n'):
         return subprocess.run([str(helper), *args], input=stdin, capture_output=True, text=True, timeout=20)
 
-    good = ['connect', 'anyconnect', 'https://vpn.example.org/', CERT]
-    for bad in (['connect'], ['connect', 'ssh', 'https://vpn.example.org/', CERT],
-                ['connect', 'anyconnect', 'http://vpn.example.org/', CERT],
-                ['connect', 'anyconnect', 'https://vpn.example.org/;reboot', CERT],
-                ['connect', 'anyconnect', '--script=/tmp/x', CERT],
-                ['connect', 'anyconnect', 'https://vpn.example.org/', 'pin-sha256:short'],
-                ['connect', 'anyconnect', 'https://vpn.example.org/', CERT, 'vpn.example.org 192.0.2.1'],
+    (work / 'servers').write_text('vpn.example.org\n')
+    good = ['connect', 'anyconnect', 'https://vpn.example.org/']
+    for bad in (['connect'], ['connect', 'ssh', 'https://vpn.example.org/'],
+                ['connect', 'anyconnect', 'http://vpn.example.org/'],
+                ['connect', 'anyconnect', 'https://vpn.example.org/;reboot'],
+                ['connect', 'anyconnect', '--script=/tmp/x'],
+                ['connect', 'anyconnect', 'https://vpn.example.org/', 'vpn.example.org 192.0.2.1'],
+                # Empreinte venue de l'appelant : refusée (certificat vérifié par le système).
+                ['connect', 'anyconnect', 'https://vpn.example.org/', CERT, 'vpn.example.org:192.0.2.1'],
+                # Résolution pour un autre hôte que le serveur.
+                ['connect', 'anyconnect', 'https://vpn.example.org/', 'evil.example.net:192.0.2.1'],
                 ['disconnect', 'extra'], ['status'], []):
         result = call(*bad)
         assert result.returncode == 2, (bad, result)
         assert not (work / 'oc-args').exists(), f'openconnect started with {bad}'
-    assert call(*good[:3], 'pin-sha256:' + 'A' * 43 + '=').returncode == 0
+    # Serveur hors de la liste root (aussi sans liste) : refusé.
+    result = call('connect', 'anyconnect', 'https://evil.example.net/')
+    assert result.returncode == 5 and 'Server not allowed: evil.example.net' in result.stderr, result
+    (work / 'servers').rename(work / 'servers.off')
+    assert call(*good).returncode == 5
+    (work / 'servers.off').rename(work / 'servers')
+    assert not (work / 'oc-args').exists()
+    assert call('connect', 'anyconnect', 'https://VPN.example.org/').returncode == 0   # hôte sans casse
+    call('disconnect', stdin='')
+    (work / 'oc-args').unlink()
+    assert call(*good).returncode == 0
     args = (work / 'oc-args').read_text().splitlines()
-    for expected in ('--protocol=anyconnect', '--cookie-on-stdin', f'--servercert={CERT}', '--interface=openconnect0',
+    for expected in ('--protocol=anyconnect', '--cookie-on-stdin', '--interface=openconnect0',
                      '--background', '--syslog', f'--pid-file={run}/pid', '--non-inter', '--', 'https://vpn.example.org/'):
         assert expected in args, expected
+    assert not any(a.startswith('--servercert') for a in args), 'certificate must be checked by the system'
     assert args[-2:] == ['--', 'https://vpn.example.org/'], 'server must follow --'
     assert COOKIE not in '\n'.join(args), 'cookie on the command line'
     assert (work / 'oc-cookie').read_text().strip() == COOKIE
@@ -161,28 +178,46 @@ def helper_test(work):
     proc.wait(timeout=20)
     assert not list(run.glob('connect.*')), 'connection log left on disk after a closed pipe'
     assert (run / 'pid').exists() and call('disconnect', stdin='').returncode == 0
+    # openconnect introuvable (code 127 de timeout) : échec ordinaire, pas un code de pkexec.
+    (work / 'oc-127').touch()
+    result = call(*good)
+    assert result.returncode == 1, result
+    (work / 'oc-127').unlink()
     (work / 'oc-fail').touch()
     (work / 'oc-args').unlink()
     result = call(*good, 'vpn.example.org:192.0.2.1')
     assert result.returncode == 1 and '401 Unauthorized' in result.stdout, result
     assert '--resolve=vpn.example.org:192.0.2.1' in (work / 'oc-args').read_text().splitlines()
     assert not list(run.glob('connect.*'))
-    print('PASS helper: argument checks, cookie on stdin only, background tunnel, clean disconnect, foreign PID, failure')
+    print('PASS helper: argument checks, allowed servers, system certificate check, cookie on stdin only, background tunnel, '
+          'clean disconnect, foreign PID, failure')
 
 
 def setup_test(work):
     root = work / 'system'
     setup = REPO / 'scripts/openconnect-setup.sh'
+    profiles = work / 'setup-profiles.json'
+    profiles.write_text(json.dumps([{'server': 'https://VPN.Example.org/admin'}, {'server': 'vpn.example.org'},
+                                    {'server': 'lab.example.net:8443'}, {'server': 'x;y'}, {'name': 'no server'}]))
     def call(*args):
-        return subprocess.run([str(setup), '--root', str(root), *args], capture_output=True, text=True, timeout=10)
+        return subprocess.run([str(setup), '--root', str(root), '--profiles', str(profiles), *args],
+                              capture_output=True, text=True, timeout=10)
     assert call('--dry-run', 'install').returncode == 0 and not root.exists(), 'dry-run wrote files'
     assert call('install').returncode == 0
     helper = root / HELPER_PATH.lstrip('/')
     policy = root / 'usr/share/polkit-1/actions/org.qs-desktop.openconnect.policy'
     assert helper.read_bytes() == (REPO / 'scripts/openconnect-tunnel.sh').read_bytes() and helper.stat().st_mode & 0o777 == 0o755
     assert policy.stat().st_mode & 0o777 == 0o644
+    servers = root / 'etc/qs-desktop/openconnect-servers'
+    assert servers.read_text() == 'lab.example.net\nvpn.example.org\n' and servers.stat().st_mode & 0o777 == 0o644, servers.read_text()
     again = call('install')
     assert again.returncode == 0 and '+' not in again.stdout, 'second install changed something'
+    # Profil ajouté : liste mise à jour à la relance ; profils illisibles : aucun serveur.
+    profiles.write_text(json.dumps([{'server': 'vpn.example.org'}, {'server': 'new.example.com'}]))
+    assert call('install').returncode == 0 and servers.read_text() == 'new.example.com\nvpn.example.org\n'
+    profiles.write_text('{bad')
+    result = call('install')
+    assert result.returncode == 0 and 'illisibles' in result.stderr and servers.read_text() == '', result
     actions = {a.get('id'): a for a in ET.parse(policy).getroot().iter('action')}
     expected = {'org.qs-desktop.openconnect.connect': ('connect', 'yes'),
                 'org.qs-desktop.openconnect.disconnect': ('disconnect', 'yes')}
@@ -196,9 +231,9 @@ def setup_test(work):
         assert defaults.findtext('allow_active') == active
     service = (REPO / 'services/OpenConnect.qml').read_text()
     assert f'"{HELPER_PATH}"' in service, 'service and policy disagree on the helper path'
-    assert call('uninstall').returncode == 0 and not helper.exists() and not policy.exists()
+    assert call('uninstall').returncode == 0 and not helper.exists() and not policy.exists() and not servers.parent.exists()
     assert '= rien à retirer' in call('uninstall').stdout
-    print('PASS setup: dry-run, idempotence, modes, polkit actions, uninstall')
+    print('PASS setup: dry-run, idempotence, modes, polkit actions, allowed servers, uninstall')
 
 
 def qml_test(work, keep_shot):
@@ -214,7 +249,13 @@ def qml_test(work, keep_shot):
     run.mkdir()
     fake_helper = bindir / 'openconnect-tunnel'
     service = (stage / 'services/OpenConnect.qml').read_text()
-    for old, new in [(f'"{HELPER_PATH}"', json.dumps(str(fake_helper))), ('/run/qs-openconnect', str(run))]:
+    servers = work / 'servers'
+    servers.write_text('vpn.example.org\nlab.example.net\n')
+    for old, new in [(f'"{HELPER_PATH}"', json.dumps(str(fake_helper))), ('/run/qs-openconnect', str(run)),
+                     ('"/etc/qs-desktop/openconnect-servers"', json.dumps(str(servers))),
+                     # Faux trousseau par son chemin : jamais le vrai secret-tool (plus loin dans PATH), même retiré.
+                     ('["secret-tool", "lookup"', f'[{json.dumps(str(bindir / "secret-tool"))}, "lookup"'),
+                     ('["secret-tool", "store"', f'[{json.dumps(str(bindir / "secret-tool"))}, "store"')]:
         assert old in service, old
         service = service.replace(old, new)
     (stage / 'services/OpenConnect.qml').write_text(service)
@@ -227,7 +268,8 @@ def qml_test(work, keep_shot):
 connect) read -r cookie; echo "$cookie" > {W}/helper-cookie; printf '%s\\n' "$@" > {W}/helper-args
          [[ -e {W}/tunnel-fail ]] && {{ echo "Banner line"; echo "Failed to connect to host vpn.example.org"; exit 1; }}
          setsid python3 -c 'import time; time.sleep(300)' "$3" </dev/null >/dev/null 2>&1 &
-         echo $! > {shlex.quote(str(run))}/pid; exit 0 ;;
+         echo $! > {shlex.quote(str(run))}/pid
+         [[ -e {W}/helper-slow ]] && sleep "$(cat {W}/helper-slow)"; exit 0 ;;
 disconnect) kill "$(cat {shlex.quote(str(run))}/pid)"; rm -f {shlex.quote(str(run))}/pid; touch {W}/disconnected ;;
 esac
 ''')
@@ -265,6 +307,7 @@ exit 0
          'formEntries': ['main:secondary_password=push']},
         {'name': 'Lab', 'server': 'https://lab.example.net/group', 'protocol': 'gp'},
         {'name': 'Admin', 'server': 'https://vpn.example.org/admin'},
+        {'name': 'Outside', 'server': 'other.example.com'},
         {'name': 'Bad protocol', 'server': 'x.example.org', 'protocol': 'ssh'},
         {'name': 'Bad entry', 'server': 'y.example.org', 'formEntries': ['--script=/tmp/x']},
     ]))
@@ -287,12 +330,30 @@ exit 0
                 time.sleep(0.1)
             s = snap()
             assert s['available'] and s['ready']
-            assert [p['name'] for p in s['profiles']] == ['Campus', 'Lab', 'Admin'], s['profiles']
+            assert [p['name'] for p in s['profiles']] == ['Campus', 'Lab', 'Admin', 'Outside'], s['profiles']
             assert s['profiles'][1]['protocol'] == 'gp' and s['profiles'][0]['protocol'] == 'anyconnect'
             assert any('profil ignoré' in l for l in log.read_text().splitlines())
 
-            assert s['keyring']
+            assert s['keyring'] and s['allowed'] == ['vpn.example.org', 'lab.example.net'], s
             secret = work / 'secret-vpn.example.org_alice'
+
+            # Serveur hors de la liste root : refusé avant le trousseau et le mot de passe ; liste relue à chaud.
+            for call in (('start', 'Outside'), ('connect', 'Outside', 'good')):
+                ipc(*call)
+                s = snap()
+                assert s['phase'] == '' and s['askProfile'] == '' and 'other.example.com is not allowed yet' in s['error'], s
+            assert not (work / 'secret.log').exists() and not (work / 'oc-args').exists()
+            servers.write_text('vpn.example.org\nlab.example.net\nother.example.com\n')
+            wait_for(lambda: 'other.example.com' in snap()['allowed'], what='allowed servers reloaded')
+            servers.write_text('vpn.example.org\nlab.example.net\n')
+            wait_for(lambda: 'other.example.com' not in snap()['allowed'], what='allowed servers reloaded again')
+
+            # Commande qui ne démarre pas (secret-tool retiré) : échec affiché, pas d'étape bloquée.
+            (bindir / 'secret-tool').rename(bindir / 'secret-tool.off')
+            ipc('start', 'Campus')
+            s = wait_for(lambda: (x := snap())['phase'] == '' and x['error'] and x, what='secret-tool missing')
+            assert s['error'] == 'secret-tool: could not start', s['error']
+            (bindir / 'secret-tool.off').rename(bindir / 'secret-tool')
             # Premier allumage, rien dans le trousseau : mot de passe demandé dans la carte, aucun openconnect lancé.
             ipc('start', 'Campus')
             s = wait_for(lambda: (x := snap())['askProfile'] == 'Campus' and x, what='password asked')
@@ -316,8 +377,8 @@ exit 0
             ipc('connect', 'Campus', 'slow')
             wait_for(lambda: snap()['phase'] == 'auth', what='auth phase')
             ipc('cancel')
-            s = snap()
-            assert s['phase'] == '' and s['error'] == '' and s['working'] == ''
+            s = wait_for(lambda: (x := snap())['phase'] == '' and x, what='auth cancelled')   # étape gardée jusqu'à la fin du processus
+            assert s['error'] == '' and s['working'] == '', s
             wait_for(lambda: subprocess.run(['pgrep', '-f', f'{bindir}/openconnect'], capture_output=True).returncode != 0,
                      what='auth process stopped')
 
@@ -339,7 +400,7 @@ exit 0
             ipc('connect', 'Campus', 'good')
             wait_for(lambda: (work / 'helper-args').exists() and snap()['phase'] == 'tunnel', what='tunnel phase')
             helper_args = (work / 'helper-args').read_text().splitlines()
-            assert helper_args == ['connect', 'anyconnect', 'https://vpn.example.org/', CERT, 'vpn.example.org:192.0.2.1'], helper_args
+            assert helper_args == ['connect', 'anyconnect', 'https://vpn.example.org/', 'vpn.example.org:192.0.2.1'], helper_args
             assert (work / 'helper-cookie').read_text().strip() == COOKIE
             assert COOKIE not in (work / 'pkexec.log').read_text()
             texts_before = texts()
@@ -394,12 +455,44 @@ exit 0
             shown = texts()
             assert any(t.startswith('The saved password was refused') for t in shown) and 'Password for alice' in shown, shown
             if keep_shot: shot(proc, work, 'openconnect-password', keep_shot)
+            # Refusé une fois : plus renvoyé au serveur (verrouillage du compte), formulaire rouvert avec la même raison.
+            lookups = (work / 'secret.log').read_text().count('lookup ')
+            ipc('dismissAsk')
+            ipc('start', 'Campus')
+            s = wait_for(lambda: (x := snap())['askProfile'] == 'Campus' and x, what='refused password not resent')
+            assert s['askReason'] == 'changed' and (work / 'secret.log').read_text().count('lookup ') == lookups, s
             ipc('connect', 'Campus', 'good')
             wait_for(lambda: snap()['phase'] == 'tunnel', what='tunnel with new password')
             wait_for(lambda: secret.read_text() == 'good', what='new password saved')
             assert snap()['askProfile'] == ''
             ipc('setInterfaces', 'lo eth0 openconnect0')
             wait_for(lambda: snap()['active'] == 'Campus', what='connected with new password')
+            ipc('disconnect')
+            wait_for(lambda: snap()['phase'] == 'stop', what='stopping')
+            ipc('setInterfaces', 'lo eth0')
+            wait_for(lambda: snap()['phase'] == '' and not snap()['connected'], what='disconnected')
+
+            # Interface vue avant la fin de l'outil : aucun délai d'attente relancé. Sinon, tunnel tombé seul peu après
+            # (réseau perdu) et reconnexion dont l'outil est plus lent (fenêtre polkit) : échec annoncé à tort.
+            (work / 'helper-slow').write_text('1')
+            ipc('start', 'Campus')
+            wait_for(lambda: snap()['phase'] == 'tunnel', what='slow helper')
+            ipc('setInterfaces', 'lo eth0 openconnect0')
+            wait_for(lambda: snap()['phase'] == '' and snap()['connected'], what='connected before the helper ends')
+            time.sleep(1.5)
+            ipc('setInterfaces', 'lo eth0')   # tunnel tombé seul
+            wait_for(lambda: not snap()['connected'], what='tunnel dropped')
+            (work / 'helper-slow').write_text('12')
+            ipc('start', 'Campus')
+            wait_for(lambda: snap()['phase'] == 'tunnel', what='slower helper')
+            time.sleep(10)
+            s = snap()
+            assert s['phase'] == 'tunnel' and s['error'] == '', s
+            ipc('setInterfaces', 'lo eth0 openconnect0')
+            wait_for(lambda: snap()['phase'] == '' and snap()['connected'], what='connected')
+            (work / 'helper-slow').unlink()
+            wait_for(lambda: subprocess.run(['pgrep', '-f', str(fake_helper)], capture_output=True).returncode != 0,
+                     timeout=15, what='slow helper ended')
             ipc('disconnect')
             wait_for(lambda: snap()['phase'] == 'stop', what='stopping')
             ipc('setInterfaces', 'lo eth0')
@@ -501,11 +594,14 @@ exit 0
             ipc('setPanel', 'false', '')
             wait_for(lambda: snap()['nmError'] == '', what='error cleared on close')
 
-            # Seul écart admis : Quickshell compilé contre une autre version de Qt (paquet à recompiler, hors du dépôt).
+            # Écarts admis : Quickshell compilé contre une autre version de Qt (paquet à recompiler, hors du dépôt) ; le faux
+            # secret-tool retiré exprès.
             issues = [l for l in log.read_text().splitlines() if ('WARN' in l or 'ERROR' in l)
-                      and 'profil ignoré' not in l and 'without rebuilding the package' not in l]
+                      and 'profil ignoré' not in l and 'without rebuilding the package' not in l
+                      and not ('Process failed to start' in l and f'"{bindir}/secret-tool", "lookup"' in l)]
             assert not issues, '\n'.join(issues)
-            print('PASS qml: profiles, keyring (ask, save, reuse, changed password), auth failure, cancel, polkit denial, tunnel failure, connect, reload, disconnect, form, NetworkManager')
+            print('PASS qml: profiles, allowed servers, keyring (ask, save, reuse, changed password not resent), command missing, '
+                  'auth failure, cancel, polkit denial, tunnel failure, connect, slow helper, reload, disconnect, form, NetworkManager')
         finally:
             stop_group(proc)
             subprocess.run(['pkill', '-f', "import time; time.sleep(300)"], capture_output=True)
