@@ -43,12 +43,13 @@ Panel {
             }
             spacing: Theme.panel.rowPadding
 
-            Text {
+            BatteryIcon {
                 anchors.verticalCenter: parent.verticalCenter
-                text: Battery.charging ? Theme.icon.batteryCharging : Theme.level(Theme.icon.battery, Battery.percent)
-                font.family: Theme.font.icons
-                font.pixelSize: Theme.quickSettings.glyphSize
-                color: Battery.warning && !Battery.charging ? Theme.module.batteryWarning : Theme.module.battery
+                pixelSize: Theme.quickSettings.glyphSize
+                percent: Battery.percent
+                charging: Battery.charging
+                plugged: Battery.plugged
+                warning: Battery.warning
             }
 
             Text {

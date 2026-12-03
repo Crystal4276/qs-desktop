@@ -22,6 +22,7 @@ Item {
         anchors.centerIn: parent
         percent: Battery.percent
         charging: Battery.charging
+        plugged: Battery.plugged
         warning: Battery.warning
     }
     PreviewArea {

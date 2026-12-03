@@ -2946,3 +2946,17 @@ destiné à une fenêtre sous l'aperçu) : un clic sur verrouiller, se déconnec
 `Charging` ; le nouvel état `plugged` (`Charging` ou `PendingCharge`) garde le réarmement des alertes de batterie faible sur secteur.
 - `test-battery.py` : cas « charge retenue par le seuil » ajouté, PASS. Bureau réel rechargé sans erreur ; capture
   `.shots/battery-held.png` : « Connected · Not charging », icône de niveau dans la barre et le panneau.
+
+## Batterie : prise en badge sur secteur sans charge (2026-12-03)
+
+À ta demande : sur secteur sans charge (seuil de préservation atteint, ou batterie pleine), l'icône montre la prise. Après plusieurs
+passes (prise à côté, pointée, découpée dans la batterie, badge), retenu : glyphe de niveau décalé de 2/20 et prise `power-plug`
+de Material Design en badge (2/3, en bas à droite), entaillée de 1,5/20 comme `battery-lock` (THEME.md, ARCHITECTURE.md § 7.18).
+`Battery.plugged` suit `UPower.onBattery` (secteur, y compris batterie pleine). Barre, carte et réglages passent tous par
+`BatteryIcon`. Dessin dans un `Canvas` : un `MultiEffect` (masque) faisait disparaître la batterie en rendu logiciel (banc pixman).
+- Tests : `test-battery.py` PASS ; `test-charging.py --no-native-keyboard` : tous les contrôles passent, seul l'arrêt final sur
+  avertissements échoue, comme sur le dépôt non modifié (Quickshell construit pour Qt 6.12.0, système en 6.12.1 ; portail).
+  Banc Sway headless : démarrage complet sans avertissement QML. Rendu GPU, logiciel et à l'échelle 2 vérifiés hors bureau.
+  Bureau réel rechargé (même PID) ; captures `.shots/battery-plug*.png`.
+- **À vérifier à la main** : débrancher → glyphe de niveau seul ; mode Full charge branché → éclair pendant la charge, prise une
+  fois pleine.

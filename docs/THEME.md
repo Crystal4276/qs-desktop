@@ -83,6 +83,9 @@ N premières couleurs pour ses N espaces, sans interpolation ni espacement dans 
 (ombre floue d'un `Canvas`), vide en `surface1` ; un glyphe par numéro selon le
 profil de la machine (`Theme.icon.workspaces.jeux` : 5 Discord, 6 Spotify, 7 goutte de Deluge, 9 Steam ; `.travail` :
 5 DigitalMicrograph (`nf-md-microscope`), 6 Windows 11 (`nf-dev-windows11`, U+E8E5), 7 Thunderbird, 8 Discord, 9 Spotify). Couleurs des modules : `Theme.module` ; luminosité `peach`, batterie `teal` (rouge à 30 % ou moins hors charge).
+Batterie : éclair seulement pendant une vraie charge ; sur secteur sans charge (seuil de préservation, pleine), glyphe de niveau décalé
+de 2/20 et prise `power-plug` de Material Design en badge (2/3, en bas à droite), entaillée de 1,5/20 comme `battery-lock`
+(`BatteryIcon.qml`, barre, carte et réglages).
 
 La musique se dimensionne sur la place restante par écran, texte « artiste - titre » plafonné à 600 px
 (`mediaTextMaxWidth`, ~ l'ancienne limite Waybar de 40 caractères) : s'il ne tient pas, artiste entier et titre abrégé
@@ -98,7 +101,8 @@ affichés. Luminosité et batterie partagent la dernière pilule avec le tray et
 et onglets par les composants partagés de `modules/bar/` (`Panel*`, `CardHeader`, `QuickToggle`…). Délais : aperçu 150 ms, passage
 icône ↔ carte 300 ms, fermeture automatique 2 s.
 
-Composants propres : calendrier (`Theme.calendar`), Wi-Fi (`Theme.wifi`, glyphe dessiné sur la géométrie Papirus), Bluetooth
+Composants propres : calendrier (`Theme.calendar`), Wi-Fi (`Theme.wifi`, glyphe dessiné sur la géométrie Papirus), batterie sur secteur
+(prise en badge, voir plus haut), Bluetooth
 (`Theme.bluetooth`), panneau réseau (`Theme.network`, graphe du trafic), curseurs (`Theme.slider`), niveau des entrées audio
 (`Theme.levelMeter`), panneau de réglages (`Theme.quickSettings`), croix d'effacement des champs de recherche.
 

@@ -13,8 +13,8 @@ Singleton {
     readonly property UPowerDevice device: UPower.displayDevice
     readonly property int percent: Math.round((device?.percentage ?? 0) * 100)   // percentage : fraction 0–1
     readonly property bool charging: device?.state === UPowerDeviceState.Charging   // charge en cours, pas seulement le secteur
-    // Secteur branché, en charge ou retenu par le seuil de charge (PendingCharge) : pas d'alerte de batterie faible.
-    readonly property bool plugged: charging || device?.state === UPowerDeviceState.PendingCharge
+    // Sur secteur (en charge, retenue par le seuil de charge ou pleine) : prise dans l'icône, pas d'alerte de batterie faible.
+    readonly property bool plugged: !UPower.onBattery
     // Seuils de la config Waybar : warning 30 %, critical 15 %.
     readonly property int warningLevel: 30
     readonly property int criticalLevel: 15

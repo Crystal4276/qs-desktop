@@ -770,6 +770,9 @@ Les web apps conservent leur hôte `open-link` et le focus de la fenêtre qui re
 
 - Une carte `BatteryPanel`, chargée à la demande par `Panels.qml`, partagée entre les barres. Icône batterie : aperçu / clic
   comme les autres panneaux ; pourcentage des réglages : même carte ; `qs ipc call battery toggle`.
+- Icône (barre, carte, réglages : `BatteryIcon`) : `Battery.charging` (état UPower `Charging`) donne l'éclair ; `Battery.plugged`
+  (`UPower.onBattery` faux) sans charge donne la prise en badge, dessinée dans un `Canvas` (découpe sans shaders, juste aussi
+  sur un rendu logiciel).
 - État d’alimentation distinct du choix de recharge. `Charging` sélectionne le préréglage UPower par `EnableChargeThreshold` :
   préservation 50–80 %, ou pleine charge en mode standard. Le client ponctuel `batteryctl.py` découvre la batterie réelle
   (`Type=Battery`, `PowerSupply`, `IsPresent`), lit les propriétés D-Bus, puis vérifie les seuils et le mode natif dans sysfs.

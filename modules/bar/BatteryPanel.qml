@@ -26,11 +26,12 @@ Panel {
             Layout.fillWidth: true
             spacing: Theme.panel.padding
 
-            Text {
-                text: Battery.charging ? Theme.icon.batteryCharging : Theme.level(Theme.icon.battery, Battery.percent)
-                font.family: Theme.font.icons
-                font.pixelSize: Theme.panel.cardIconSize
-                color: Battery.warning && Charging.onBattery ? Theme.module.batteryWarning : Theme.module.battery
+            BatteryIcon {
+                pixelSize: Theme.panel.cardIconSize
+                percent: Battery.percent
+                charging: Battery.charging
+                plugged: Battery.plugged
+                warning: Battery.warning && Charging.onBattery
             }
             ColumnLayout {
                 Layout.fillWidth: true
