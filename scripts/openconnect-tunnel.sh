@@ -8,7 +8,7 @@
 #   disconnect                                  fin de session propre (SIGINT : déconnexion, vpnc-script remet routes et DNS)
 #
 # L'authentification (mot de passe, MFA) se fait avant, sans droits : `openconnect --authenticate` dans Quickshell.
-# Arguments vérifiés un par un : la déconnexion ne demande pas de mot de passe et la connexion peut être autorisée 5 min.
+# Arguments vérifiés un par un : polkit autorise la session locale active sans mot de passe (pkexec ne vérifie rien).
 set -euo pipefail
 PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
 run=/run/qs-openconnect

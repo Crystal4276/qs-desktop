@@ -130,9 +130,9 @@ Onglet Profiles du panneau VPN (Cisco AnyConnect, GlobalProtect, Pulse, Fortinet
 `name` et `server` obligatoires ; `protocol` (`anyconnect` par défaut, `gp`, `nc`, `pulse`, `f5`, `fortinet`, `array`),
 `user`, `group` (groupe d'authentification) et `formEntries` (champs du formulaire, syntaxe de `openconnect --form-entry` : ici
 la validation Duo par notification) facultatifs. Champs d'un serveur : `openconnect --authenticate --non-inter <serveur>`
-les liste sans rien envoyer. Le mot de passe est demandé à chaque connexion et n'est jamais enregistré ; connexion : mot de
-passe administrateur (polkit, retenu 5 min) ; déconnexion : sans mot de passe. Les VPN de NetworkManager (`nmcli`) s'affichent
-dans le même onglet.
+les liste sans rien envoyer. Le mot de passe est demandé une fois, puis gardé dans le trousseau GNOME (`secret-tool`) dès que
+le serveur l'accepte ; refusé (changé), il est redemandé. Connexion et déconnexion sans mot de passe système (polkit : session
+locale active). Les VPN de NetworkManager (`nmcli`) s'affichent dans le même onglet.
 
 ## Documentation
 

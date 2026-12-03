@@ -444,8 +444,14 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
 - OpenConnect (`services/OpenConnect.qml`), **indépendant de NetworkManager** (ni `networkmanager-openconnect`, ni profil NM) :
   - Profils privés : `~/.config/qs-desktop.local/openconnect.json` (liste ; `name`, `server`, `protocol`, `user`, `group`,
     `formEntries` au format de `--form-entry` ; README.md), relus à chaud, entrées invalides ignorées avec un avertissement.
-  - Authentification **sans droits** : `openconnect --authenticate --non-inter --passwd-on-stdin` ; mot de passe tapé dans la
-    carte du profil, passé par l'entrée standard, jamais gardé ; autres champs (groupe, Duo `push`…) par le profil. Sortie
+  - Mot de passe (ta demande du 2026-12-03) : demandé une fois dans la carte du profil, enregistré dans le trousseau (Secret
+    Service par `secret-tool` : gnome-keyring, déverrouillé à la connexion par PAM ; entrée par serveur et utilisateur) dès
+    que le serveur l'accepte, relu aux connexions suivantes. Refusé (« Login failed » ou autre message de mot de passe) : la
+    carte le redemande, « mot de passe enregistré refusé : peut-être changé » ou « mauvais mot de passe » (notification
+    panneau fermé) ; le trousseau garde l'ancien jusqu'à ce qu'un nouveau soit accepté. Sans `secret-tool` : demandé à chaque
+    connexion. Jamais dans un fichier en clair ni en argument (`secret-tool store` le lit sur l'entrée standard).
+  - Authentification **sans droits** : `openconnect --authenticate --non-inter --passwd-on-stdin` ; mot de passe par l'entrée
+    standard ; autres champs (groupe, Duo `push`…) par le profil. Sortie
     (cookie, adresse, empreinte, résolution) lue ligne à ligne (`SplitParser`, rien de retenu), en mémoire jusqu'au tunnel.
     Bornée à 180 s (attente de la validation MFA), annulable.
   - Tunnel : `pkexec /usr/local/lib/qs-desktop/openconnect-tunnel connect <protocole> <adresse> <empreinte> [hôte:IP]`, cookie sur
@@ -455,9 +461,11 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
     tunnel monté (fichier effacé aussitôt, renvoyés à Quickshell), le journal ensuite (`journalctl -t openconnect`). En
     arrière-plan, le tunnel ne dépend plus de Quickshell : un rechargement du bureau ne le coupe pas (un tube fermé le
     tuerait sans remettre routes et DNS). Routes et DNS : `vpnc-script` (paquet `vpnc`).
-  - Polkit (`dotfiles/polkit/org.qs-desktop.openconnect.policy`, `exec.argv1`) : connexion = mot de passe administrateur retenu
-    5 min (le tunnel route tout le trafic) ; déconnexion = session locale active sans mot de passe (SIGINT au seul tunnel lancé
-    par l'outil : PID vérifié par sa ligne de commande et son exécutable ; fin de session, `vpnc-script` remet routes et DNS).
+  - Polkit (`dotfiles/polkit/org.qs-desktop.openconnect.policy`, `exec.argv1`) : connexion et déconnexion autorisées à la
+    session locale active, sans mot de passe (ta demande du 2026-12-03 ; comme NetworkManager pour ses VPN) ; session inactive
+    ou distante : refusé. pkexec ne vérifie pas les arguments : l'outil les vérifie un par un. Déconnexion : SIGINT au seul
+    tunnel lancé par l'outil (PID vérifié par sa ligne de commande et son exécutable ; fin de session, `vpnc-script` remet
+    routes et DNS).
   - État : présence de l'interface `openconnect0` (`Network.interfaceNames`, relue toutes les 2,5 s) ; serveur (ligne de
     commande d'OpenConnect), adresse (`ip`) et début (fichier PID) lus à son apparition et à l'ouverture du panneau ; un seul
     tunnel à la fois. Échec panneau fermé (validation attendue sur le téléphone) : notification.

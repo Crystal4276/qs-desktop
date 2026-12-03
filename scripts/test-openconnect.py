@@ -164,7 +164,7 @@ def setup_test(work):
     again = call('install')
     assert again.returncode == 0 and '+' not in again.stdout, 'second install changed something'
     actions = {a.get('id'): a for a in ET.parse(policy).getroot().iter('action')}
-    expected = {'org.qs-desktop.openconnect.connect': ('connect', 'auth_admin_keep'),
+    expected = {'org.qs-desktop.openconnect.connect': ('connect', 'yes'),
                 'org.qs-desktop.openconnect.disconnect': ('disconnect', 'yes')}
     assert set(actions) == set(expected)
     for name, (argv1, active) in expected.items():
@@ -215,6 +215,14 @@ esac
     write_exe(bindir / 'nordvpn', 'echo "You are not logged in." >&2\nexit 1\n')
     write_exe(bindir / 'ip', 'echo "7: openconnect0    inet 10.0.0.2/32 scope global openconnect0"\n')
     write_exe(bindir / 'notify-send', f"printf '%s\\n' \"$@\" >> {W}/notify.log\n")
+    # secret-tool : trousseau factice (un fichier par serveur et utilisateur) ; arguments notés (jamais de mot de passe).
+    write_exe(bindir / 'secret-tool', f'''echo "$*" >> {W}/secret.log
+key={W}/secret-$(printf '%s' "$*" | sed -E 's/.*server ([^ ]+) user ?([^ ]*).*/\\1_\\2/')
+case "$1" in
+store) cat > "$key" ;;
+lookup) [[ -e $key ]] || exit 1; cat "$key" ;;
+esac
+''')
     # nmcli : liste lue dans nm-list ; « up » d'un profil sans secret échoue comme NetworkManager.
     (work / 'nm-list').write_text('Wired connection 1:11111111-1111-1111-1111-111111111111:802-3-ethernet:activated\n'
                                  'Office\\: Paris:22222222-2222-2222-2222-222222222222:vpn:\n'
@@ -262,12 +270,19 @@ exit 0
             assert s['profiles'][1]['protocol'] == 'gp' and s['profiles'][0]['protocol'] == 'anyconnect'
             assert any('profil ignoré' in l for l in log.read_text().splitlines())
 
-            # Mot de passe refusé : message d'échec (pas la bannière), notification panneau fermé, rien passé à pkexec.
+            assert s['keyring']
+            secret = work / 'secret-vpn.example.org_alice'
+            # Premier allumage, rien dans le trousseau : mot de passe demandé dans la carte, aucun openconnect lancé.
+            ipc('start', 'Campus')
+            s = wait_for(lambda: (x := snap())['askProfile'] == 'Campus' and x, what='password asked')
+            assert s['askReason'] == '' and s['phase'] == '' and not (work / 'oc-args').exists()
+
+            # Mot de passe saisi refusé : redemandé (« wrong »), notification panneau fermé, rien enregistré ni passé à pkexec.
             ipc('connect', 'Campus', 'wrong')
-            s = wait_for(lambda: (x := snap())['phase'] == '' and x, what='auth failure')
-            assert s['error'] == 'Login failed.', s['error']
-            assert 'connection failed' in (work / 'notify.log').read_text()
-            assert not (work / 'pkexec.log').exists()
+            s = wait_for(lambda: (x := snap())['phase'] == '' and x['askReason'] and x, what='auth failure')
+            assert s['askProfile'] == 'Campus' and s['askReason'] == 'wrong' and s['error'] == '', s
+            assert 'password refused' in (work / 'notify.log').read_text()
+            assert not secret.exists() and not (work / 'pkexec.log').exists()
             args = (work / 'oc-args').read_text().splitlines()
             for expected in ('--authenticate', '--non-inter', '--passwd-on-stdin', '--protocol=anyconnect', '--user=alice',
                              '--authgroup=Staff', '--form-entry=main:secondary_password=push', '--', 'vpn.example.org'):
@@ -333,11 +348,48 @@ exit 0
             s = wait_for(lambda: (x := snap())['phase'] == '' and not x['connected'] and x, what='disconnected')
             assert s['server'] == '' and s['address'] == '' and s['error'] == ''
 
-            # Formulaire : l'interrupteur ouvre le champ de mot de passe de la carte.
-            ipc('toggle', '0')
+            # Mot de passe accepté plus haut : enregistré tel quel (sans fin de ligne), jamais en argument de secret-tool.
+            assert secret.read_text() == 'good', secret.read_text()
+            assert 'good' not in (work / 'secret.log').read_text()
+
+            # Connexion suivante : mot de passe du trousseau, sans formulaire.
+            (work / 'oc-password').unlink()
+            ipc('start', 'Campus')
+            wait_for(lambda: snap()['phase'] == 'tunnel', what='tunnel from keyring')
+            assert (work / 'oc-password').read_text().strip() == 'good' and snap()['askProfile'] == ''
+            ipc('setInterfaces', 'lo eth0 openconnect0')
+            wait_for(lambda: snap()['active'] == 'Campus', what='connected from keyring')
+            ipc('disconnect')
+            wait_for(lambda: snap()['phase'] == 'stop', what='stopping')
+            ipc('setInterfaces', 'lo eth0')
+            wait_for(lambda: snap()['phase'] == '' and not snap()['connected'], what='disconnected again')
+
+            # Mot de passe changé sur le serveur : celui du trousseau refusé, formulaire rouvert avec la raison ; le nouveau,
+            # accepté, remplace l'ancien.
+            secret.write_text('old')
+            ipc('start', 'Campus')
+            s = wait_for(lambda: (x := snap())['askReason'] and x, what='saved password refused')
+            assert s['askProfile'] == 'Campus' and s['askReason'] == 'changed' and s['phase'] == '' and s['error'] == '', s
             shown = texts()
-            assert 'Password for alice' in shown and 'Connect' in shown, shown
+            assert any(t.startswith('The saved password was refused') for t in shown) and 'Password for alice' in shown, shown
             if keep_shot: shot(proc, work, 'openconnect-password', keep_shot)
+            ipc('connect', 'Campus', 'good')
+            wait_for(lambda: snap()['phase'] == 'tunnel', what='tunnel with new password')
+            wait_for(lambda: secret.read_text() == 'good', what='new password saved')
+            assert snap()['askProfile'] == ''
+            ipc('setInterfaces', 'lo eth0 openconnect0')
+            wait_for(lambda: snap()['active'] == 'Campus', what='connected with new password')
+            ipc('disconnect')
+            wait_for(lambda: snap()['phase'] == 'stop', what='stopping')
+            ipc('setInterfaces', 'lo eth0')
+            wait_for(lambda: snap()['phase'] == '' and not snap()['connected'], what='disconnected')
+
+            # Interrupteur de la carte sans mot de passe enregistré : champ de la carte ouvert, sans raison.
+            secret.unlink()
+            ipc('toggle', '0')
+            wait_for(lambda: snap()['askProfile'] == 'Campus', what='form from switch')
+            shown = texts()
+            assert 'Password for alice' in shown and 'Connect' in shown and snap()['askReason'] == '', shown
 
             # Profils relus à chaud.
             profiles.write_text(json.dumps([{'name': 'Other', 'server': 'other.example.org'}]))
@@ -371,7 +423,7 @@ exit 0
             issues = [l for l in log.read_text().splitlines() if ('WARN' in l or 'ERROR' in l)
                       and 'profil ignoré' not in l and 'without rebuilding the package' not in l]
             assert not issues, '\n'.join(issues)
-            print('PASS qml: profiles, auth failure, cancel, polkit denial, tunnel failure, connect, reload, disconnect, form, NetworkManager')
+            print('PASS qml: profiles, keyring (ask, save, reuse, changed password), auth failure, cancel, polkit denial, tunnel failure, connect, reload, disconnect, form, NetworkManager')
         finally:
             stop_group(proc)
             subprocess.run(['pkill', '-f', "import time; time.sleep(300)"], capture_output=True)

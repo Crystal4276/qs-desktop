@@ -27,7 +27,8 @@ ShellRoot {
 
         function snapshot(): string {
             return JSON.stringify({
-                available: OpenConnect.available, ready: OpenConnect.ready, profiles: OpenConnect.profiles,
+                available: OpenConnect.available, ready: OpenConnect.ready, keyring: OpenConnect.keyring, profiles: OpenConnect.profiles,
+                askProfile: OpenConnect.askProfile, askReason: OpenConnect.askReason,
                 connected: OpenConnect.connected, phase: OpenConnect.phase, working: OpenConnect.workingProfile,
                 error: OpenConnect.error, server: OpenConnect.server, address: OpenConnect.address,
                 since: OpenConnect.since ? OpenConnect.since.getTime() : 0, active: OpenConnect.activeProfile?.name ?? "",
@@ -36,6 +37,9 @@ ShellRoot {
         }
         function connect(name: string, password: string): void {
             OpenConnect.connect(OpenConnect.profiles.find(p => p.name === name), password);
+        }
+        function start(name: string): void {
+            OpenConnect.start(OpenConnect.profiles.find(p => p.name === name));
         }
         function cancel(): void { OpenConnect.cancel(); }
         function disconnect(): void { OpenConnect.disconnect(); }

@@ -24,7 +24,14 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 - Tests : `test-openconnect.py` (outil, installation, services QML avec faux `openconnect` / `pkexec` / `nmcli` / `nordvpn`)
   PASS ; `test-install.py` 0 échec ; démarrage complet sur Sway headless sans nouvel avertissement (seul celui de Qt 6.12.0,
   déjà reporté) ; captures du vrai `VpnPanel` sur banc conformes à la charte. Bureau réel rechargé, vivant, sans avertissement.
-- À tester à la main : profil réel dans `openconnect.json`, connexion depuis le panneau (mot de passe, Duo, polkit), routes et
+- Ensuite (ta demande) : mot de passe gardé dans le trousseau GNOME (`secret-tool`) une fois accepté, redemandé avec « peut-être
+  changé » s'il est refusé ; connexion sans mot de passe système (polkit : session locale active). Profil réel créé à ta
+  demande dans `~/.config/qs-desktop.local/openconnect.json` (600). Tests : `test-openconnect.py` PASS (scénarios du trousseau
+  ajoutés), démarrage complet du banc sans nouvel avertissement.
+- Bureau relancé à 13:06 par une demande IPC (« Exiting due to IPC request », sans plantage ni action de ma part), session
+  verrouillée depuis : les derniers fichiers se chargeront au déverrouillage.
+- À tester à la main : connexion depuis le panneau (mot de passe une fois, Duo, plus de polkit), puis une seconde sans mot de
+  passe ; routes et
   DNS pendant, rechargement du bureau tunnel ouvert (tunnel conservé), déconnexion par l'interrupteur (routes et DNS remis) ;
   sur terrier : onglets inchangés tant qu'`openconnect` n'y est pas installé.
 

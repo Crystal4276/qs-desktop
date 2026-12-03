@@ -4,13 +4,12 @@ import Quickshell
 import qs.config
 import qs.services
 
-// OpenConnect dans l'onglet Profiles du panneau VPN (services/OpenConnect.qml) : une carte par profil (interrupteur, état, détails du tunnel) ;
-// à l'allumage, le mot de passe est demandé dans la carte, puis l'éventuelle validation MFA (téléphone) et l'autorisation
-// polkit. Un seul tunnel : les autres profils sont inactifs pendant qu'un tunnel est monté.
+// OpenConnect dans l'onglet Profiles du panneau VPN (services/OpenConnect.qml) : une carte par profil (interrupteur, état,
+// détails du tunnel) ; à l'allumage, le mot de passe du trousseau, sinon demandé dans la carte (premier, ou refusé : raison
+// affichée), puis l'éventuelle validation MFA (téléphone). Un seul tunnel : les autres profils sont inactifs pendant qu'un
+// tunnel est monté.
 ColumnLayout {
     id: root
-
-    property string asking: ""   // profil dont le mot de passe est demandé
 
     Layout.fillWidth: true
     spacing: Theme.panel.spacing
@@ -20,7 +19,6 @@ ColumnLayout {
             return;
         OpenConnect.connect(profile, field.text);
         field.text = "";
-        asking = "";
     }
 
     PanelSection {
@@ -77,7 +75,7 @@ ColumnLayout {
             required property var modelData
             readonly property bool current: OpenConnect.activeProfile?.name === modelData.name
             readonly property bool working: OpenConnect.workingProfile === modelData.name
-            readonly property bool asked: root.asking === modelData.name
+            readonly property bool asked: OpenConnect.askProfile === modelData.name
 
             CardHeader {
                 icon: "network-vpn"
@@ -104,11 +102,10 @@ ColumnLayout {
                     onToggled: checked => {
                         if (card.current)
                             OpenConnect.disconnect();
-                        else if (checked) {
-                            root.asking = card.modelData.name;
-                            Qt.callLater(password.focusInput);   // champ visible au tour suivant
-                        } else
-                            root.asking = "";
+                        else if (checked)
+                            OpenConnect.start(card.modelData);
+                        else
+                            OpenConnect.dismissAsk();
                     }
                 }
             }
@@ -124,10 +121,20 @@ ColumnLayout {
                 ]
             }
 
+            PanelSection {
+                visible: card.asked && OpenConnect.askReason !== ""
+                text: OpenConnect.askReason === "changed" ? "The saved password was refused: it may have changed. Enter the new one."
+                    : "Wrong password"
+                color: Theme.panel.warning
+                wrapMode: Text.Wrap
+            }
+
             PanelField {
                 id: password
                 visible: card.asked
                 password: true
+                error: OpenConnect.askReason !== ""
+                onVisibleChanged: if (visible) Qt.callLater(focusInput)   // demandé par l'interrupteur ou après un refus
                 placeholder: card.modelData.user ? `Password for ${card.modelData.user}` : "Password"
                 onAccepted: root.submit(card.modelData, password)
             }
@@ -144,7 +151,7 @@ ColumnLayout {
                     text: "Cancel"
                     onClicked: {
                         password.text = "";
-                        root.asking = "";
+                        OpenConnect.dismissAsk();
                     }
                 }
 

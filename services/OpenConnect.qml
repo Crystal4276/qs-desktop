@@ -9,10 +9,12 @@ import Quickshell.Io
 // 1. authentification sans droits : `openconnect --authenticate --non-inter --passwd-on-stdin` ; mot de passe par l'entrée
 //    standard, autres champs du formulaire par le profil (ex. Duo « push ») ; sa sortie (cookie de session, adresse,
 //    empreinte du certificat) est lue ligne à ligne et gardée en mémoire jusqu'à l'étape 2 seulement ;
-// 2. tunnel : `pkexec openconnect-tunnel connect …` (outil root de scripts/openconnect-setup.sh, actions polkit à part pour
-//    connexion et déconnexion), cookie par l'entrée standard ; OpenConnect passe en arrière-plan : le tunnel survit à un
-//    rechargement du bureau.
-// Ni mot de passe ni cookie sur disque ou en argument. État : présence de l'interface du tunnel (Network.interfaceNames, relue
+// 2. tunnel : `pkexec openconnect-tunnel connect …` (outil root de scripts/openconnect-setup.sh ; polkit : session locale
+//    active, sans mot de passe, ta demande du 2026-12-03), cookie par l'entrée standard ; OpenConnect passe en arrière-plan :
+//    le tunnel survit à un rechargement du bureau.
+// Mot de passe (ta demande du 2026-12-03) : demandé une fois, enregistré dans le trousseau (Secret Service, `secret-tool` ;
+// gnome-keyring, déverrouillé à la connexion) quand le serveur l'accepte, relu aux connexions suivantes ; refusé (changé),
+// redemandé avec la raison. Ni mot de passe ni cookie dans un fichier en clair ou en argument. État : présence de l'interface du tunnel (Network.interfaceNames, relue
 // toutes les 2,5 s) ; serveur, adresse et début lus à son apparition et à l'ouverture de l'onglet. Un seul tunnel à la fois.
 Singleton {
     id: root
@@ -24,6 +26,7 @@ Singleton {
 
     property bool available: false   // commande `openconnect` présente
     property bool ready: false       // outil root installé (sinon lecture seule)
+    property bool keyring: false     // `secret-tool` présent (sinon mot de passe demandé à chaque connexion)
     // Profils valides : { name, server, protocol, user, group, formEntries } (formEntries : « FORM:CHAMP=VALEUR »).
     property var profiles: []
 
@@ -37,6 +40,9 @@ Singleton {
     property string phase: ""
     property string workingProfile: ""   // nom du profil de la connexion ou de la déconnexion en cours
     property string error: ""
+    // Mot de passe à demander dans la carte du profil : "" (premier), "changed" (celui du trousseau refusé), "wrong" (saisi refusé).
+    property string askProfile: ""
+    property string askReason: ""
 
     // Hôte d'une adresse (« https://vpn.example.org:443/groupe » → « vpn.example.org »).
     function hostOf(url: string): string {
@@ -79,15 +85,52 @@ Singleton {
         return valid;
     }
 
-    // Connexion d'un profil avec ce mot de passe (gardé par le processus jusqu'à son démarrage, puis effacé).
+    // Interrupteur : mot de passe du trousseau, sinon demandé dans la carte (askProfile).
+    function start(profile: var): void {
+        if (!ready || phase !== "" || connected)
+            return;
+        error = "";
+        if (!keyring) {
+            ask(profile.name, "");
+            return;
+        }
+        workingProfile = profile.name;
+        phase = "auth";
+        lookup.command = ["sh", "-c", 'secret-tool lookup "$@" && echo', "sh", ...secretAttributes(profile)];
+        lookup.running = true;
+    }
+
+    // Entrée du trousseau : par serveur et utilisateur (un profil renommé garde son mot de passe).
+    function secretAttributes(profile: var): var {
+        return ["service", "qs-desktop-openconnect", "server", hostOf(profile.server), "user", profile.user];
+    }
+
+    function ask(name: string, reason: string): void {
+        askProfile = name;
+        askReason = reason;
+    }
+
+    function dismissAsk(): void {
+        ask("", "");
+    }
+
+    // Connexion avec un mot de passe saisi : enregistré dans le trousseau si le serveur l'accepte.
     function connect(profile: var, password: string): void {
         if (!ready || phase !== "" || connected || password === "")
             return;
         error = "";
+        dismissAsk();
         workingProfile = profile.name;
         phase = "auth";
+        authenticate(profile, password, false);
+    }
+
+    // Mot de passe gardé par le processus jusqu'à son démarrage ; saisi, gardé aussi jusqu'à la réponse (trousseau).
+    function authenticate(profile: var, password: string, saved: bool): void {
         session = ({});
         authErrors = [];
+        auth.saved = saved;
+        auth.toStore = saved || !keyring ? "" : password;
         auth.password = password;
         auth.command = ["timeout", "180", "openconnect", "--authenticate", "--non-inter", "--passwd-on-stdin",
             `--protocol=${profile.protocol}`, ...(profile.user ? [`--user=${profile.user}`] : []),
@@ -140,12 +183,13 @@ Singleton {
     Process {
         id: prober
         running: true
-        command: ["sh", "-c", 'command -v openconnect >/dev/null; a=$?; [ -x "$1" ]; echo "$a $?"', "sh", root.helper]
+        command: ["sh", "-c", 'command -v openconnect >/dev/null; a=$?; [ -x "$1" ]; r=$?; command -v secret-tool >/dev/null; echo "$a $r $?"', "sh", root.helper]
         stdout: StdioCollector {
             onStreamFinished: {
-                const [a, r] = text.trim().split(" ");
+                const [a, r, k] = text.trim().split(" ");
                 root.available = a === "0";
                 root.ready = root.available && r === "0";
+                root.keyring = k === "0";
             }
         }
     }
@@ -172,6 +216,62 @@ Singleton {
         onLoadFailed: root.profiles = []
     }
 
+    // --- Trousseau : lecture (ligne complétée par `echo` pour SplitParser : rien de retenu) et enregistrement ---
+    Process {
+        id: lookup
+        property string found: ""
+        stdout: SplitParser {
+            onRead: line => {
+                if (lookup.found === "")
+                    lookup.found = line;
+            }
+        }
+        onExited: code => {
+            const password = found;
+            found = "";
+            if (root.phase !== "auth" || auth.running)   // annulé entre-temps
+                return;
+            const profile = root.profiles.find(p => p.name === root.workingProfile);
+            if (profile && code === 0 && password !== "") {
+                root.authenticate(profile, password, true);
+                return;
+            }
+            root.phase = "";
+            root.workingProfile = "";
+            if (profile)
+                root.ask(profile.name, "");
+        }
+    }
+
+    Process {
+        id: storer
+        property string secret: ""
+        stdinEnabled: true
+        onStarted: {
+            write(secret);   // sans fin de ligne : secret-tool la garderait
+            secret = "";
+            stdinEnabled = false;
+        }
+        onRunningChanged: {
+            if (!running) {
+                secret = "";
+                stdinEnabled = true;
+            }
+        }
+        onExited: code => {
+            if (code !== 0)
+                console.warn(`OpenConnect: mot de passe non enregistré dans le trousseau (secret-tool : code ${code})`);
+        }
+    }
+
+    function store(profile: var, password: string): void {
+        if (storer.running)
+            return;
+        storer.secret = password;
+        storer.command = ["secret-tool", "store", `--label=VPN ${profile.name} (QS Desktop)`, ...secretAttributes(profile)];
+        storer.running = true;
+    }
+
     // --- Étape 1 : authentification ---
     property var session: ({})       // sortie de --authenticate : COOKIE, CONNECT_URL, FINGERPRINT, RESOLVE…
     property var authErrors: []
@@ -179,6 +279,8 @@ Singleton {
     Process {
         id: auth
         property string password: ""
+        property string toStore: ""   // mot de passe saisi, enregistré si le serveur l'accepte
+        property bool saved: false    // mot de passe venu du trousseau
         stdinEnabled: true
         onStarted: {
             write(password + "\n");
@@ -203,14 +305,35 @@ Singleton {
             onRead: line => root.authErrors = [...root.authErrors.slice(-30), line]
         }
         onExited: code => {
+            const typed = toStore;
+            toStore = "";
             if (root.phase !== "auth")
                 return;
-            if (code === 0 && root.session.COOKIE && root.session.CONNECT_URL && root.session.FINGERPRINT)
+            const profile = root.profiles.find(p => p.name === root.workingProfile);
+            if (code === 0 && root.session.COOKIE && root.session.CONNECT_URL && root.session.FINGERPRINT) {
+                if (typed !== "" && profile)
+                    root.store(profile, typed);
                 root.startTunnel();
-            else if (code === 124)
+                return;
+            }
+            if (code === 124) {
                 root.fail("No answer from the server: sign-in request not approved in time?");
-            else
-                root.fail(root.failureText(root.authErrors, `openconnect: exit code ${code}`));
+                return;
+            }
+            const message = root.failureText(root.authErrors, `openconnect: exit code ${code}`);
+            if (!profile || !/login failed|password|credential/i.test(message)) {
+                root.fail(message);
+                return;
+            }
+            // Mot de passe refusé : redemandé dans la carte, avec la raison ; le trousseau garde l'ancien jusqu'à ce qu'un
+            // nouveau soit accepté (une validation MFA refusée ressemble à un mot de passe refusé chez certains serveurs).
+            root.session = ({});
+            root.phase = "";
+            root.workingProfile = "";
+            root.ask(profile.name, saved ? "changed" : "wrong");
+            if (!Network.vpnPanelOpen)
+                Quickshell.execDetached(["notify-send", "--app-name=VPN", "--icon=network-vpn", `${profile.name}: password refused`,
+                    saved ? "It may have changed: enter the new one in the VPN panel." : "Enter it again in the VPN panel."]);
         }
     }
 
