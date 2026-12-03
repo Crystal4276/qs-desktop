@@ -15,7 +15,7 @@ Item {
     property alias pixelSize: glyph.font.pixelSize
     property alias color: glyph.color
 
-    readonly property bool badge: plugged && !charging && !horizontal
+    readonly property bool badge: plugged && !charging
     readonly property string plug: "M16,7V3H14V7H10V3H8V7C7,7 6,8 6,9V14.5L9.5,18V21H14.5V18L18,14.5V9C18,8 17,7 16,7Z"
 
     implicitWidth: horizontal ? glyph.implicitHeight : glyph.implicitWidth

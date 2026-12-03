@@ -24,18 +24,23 @@ Singleton {
     readonly property int rearmMargin: 10
     readonly property bool warning: discharging && percent <= warningLevel
 
-    // Alerte (ajout du 2026-10-16) : une notification par seuil franchi pendant la décharge, réarmée dès que la décharge cesse.
+    // Alerte (ajout du 2026-10-16) : une notification par seuil franchi pendant la décharge, réarmée par une vraie charge (pas par
+    // un état passager d'UPower, qui oscille sur un chargeur trop faible).
     property int alerted: 101   // plus bas seuil déjà signalé pendant cette décharge
+    onAvailableChanged: check()
     onPercentChanged: check()
+    onChargingChanged: check()
     onDischargingChanged: check()
 
     function check(): void {
         if (!available || device === null)
             return;
-        if (!discharging) {
+        if (charging) {
             alerted = 101;
             return;
         }
+        if (!discharging)
+            return;
         const level = levelOf(percent);
         if (level >= alerted || level === 101)
             return;

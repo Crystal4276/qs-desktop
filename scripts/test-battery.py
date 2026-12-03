@@ -28,6 +28,8 @@ ShellRoot {
  IpcHandler {
   target: "test"
   function set(percent: int, charge: bool): void { Battery.testOnBattery = !charge; Battery.testDevice.state = charge ? UPowerDeviceState.Charging : UPowerDeviceState.Discharging; Battery.testDevice.percentage = percent / 100; }
+  function avail(on: bool): void { Battery.testDevices = on ? [Battery.testDevice] : []; }
+  function flap(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.Unknown; Battery.testDevice.percentage = percent / 100; }
   function unknown(percent: int): void { Battery.testOnBattery = true; Battery.testDevice.state = UPowerDeviceState.Unknown; Battery.testDevice.percentage = percent / 100; }
   function weak(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.Discharging; Battery.testDevice.percentage = percent / 100; }
   function hold(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.PendingCharge; Battery.testDevice.percentage = percent / 100; }
@@ -44,6 +46,9 @@ ShellRoot {
   def ipc(f,*args):return subprocess.check_output(['qs','ipc','--pid',pid,'call','test',f,*map(str,args)],env=env,text=True).strip()
   def state():return json.loads(ipc('state'))
   assert state()['color']=='#94e2d5',state()
+  # Batterie déclarée après le pourcentage (ouverture de session) : alerte dès qu'elle apparaît.
+  ipc('avail','false');ipc('set',20,'false');time.sleep(.15);assert not (r/'notifications').exists()
+  ipc('avail','true');time.sleep(.15);assert len((r/'notifications').read_text().splitlines())==1
   for n in (30,29,15,14):ipc('set',n,'false');time.sleep(.15)
   assert state()['color']=='#f38ba8',state()
   notices=[json.loads(x) for x in (r/'notifications').read_text().splitlines()]
@@ -55,14 +60,18 @@ ShellRoot {
   ipc('set',50,'true');time.sleep(.1);st=state();assert st['alerted']==101 and not st['badge'],st
   ipc('set',15,'false');time.sleep(.15)
   assert len((r/'notifications').read_text().splitlines())==3
-  ipc('hold',66);time.sleep(.1);st=state();assert not st['charging'] and st['plugged'] and st['badge'] and st['alerted']==101,st
-  ipc('hold',25);time.sleep(.15);st=state();assert st['color']=='#94e2d5' and st['alerted']==101,st
+  ipc('hold',66);time.sleep(.1);st=state();assert not st['charging'] and st['plugged'] and st['badge'],st
+  ipc('hold',25);time.sleep(.15);st=state();assert st['color']=='#94e2d5',st
   assert len((r/'notifications').read_text().splitlines())==3
   # Chargeur trop faible : sur secteur mais en décharge, alertes et rouge comme sur batterie.
+  ipc('set',50,'true');time.sleep(.1)
   for n in (30,14):ipc('weak',n);time.sleep(.15)
   st=state();assert st['color']=='#f38ba8' and st['plugged'],st
   assert len((r/'notifications').read_text().splitlines())==5
-  print('PASS real Battery logic: teal/red, 30% normal, 15% critical, no duplicates, recharge rearm, charge held by the limit is not charging nor red, weak charger alerts')
+  # UPower qui oscille sur ce chargeur (Unknown ↔ Discharging) : pas d'alerte répétée.
+  ipc('flap',14);time.sleep(.15);ipc('weak',14);time.sleep(.15)
+  assert len((r/'notifications').read_text().splitlines())==5
+  print('PASS real Battery logic: teal/red, 30% normal, 15% critical, no duplicates, recharge rearm, charge held by the limit is not charging nor red, weak charger alerts without repeats, late battery')
  finally:
   os.killpg(q.pid,signal.SIGTERM);q.wait(timeout=5)
   print((r/'log').read_text())
