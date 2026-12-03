@@ -111,6 +111,29 @@ Ce qui ne se détecte pas va dans des fichiers par machine (nom : `cat /etc/host
 
 Les réglages conservés directement dans le BIOS sont documentés dans les notes de `hosts/` lorsqu'elles existent.
 
+## VPN OpenConnect (facultatif)
+
+Onglet Profiles du panneau VPN (Cisco AnyConnect, GlobalProtect, Pulse, Fortinet…), sans NetworkManager :
+
+1. `sudo pacman -S openconnect` (tire `vpnc`, dont `vpnc-script` règle routes et DNS) ;
+2. outil du tunnel et actions polkit : étape système d'`install.sh`, ou `scripts/openconnect-setup.sh install` (retrait :
+   `uninstall`) ;
+3. profils dans `~/.config/qs-desktop.local/openconnect.json` (privé, jamais dans le dépôt ; relu à chaud), par exemple :
+
+```json
+[
+  { "name": "Campus", "server": "vpn.example.edu", "user": "alice", "group": "Staff",
+    "formEntries": ["main:secondary_password=push"] }
+]
+```
+
+`name` et `server` obligatoires ; `protocol` (`anyconnect` par défaut, `gp`, `nc`, `pulse`, `f5`, `fortinet`, `array`),
+`user`, `group` (groupe d'authentification) et `formEntries` (champs du formulaire, syntaxe de `openconnect --form-entry` : ici
+la validation Duo par notification) facultatifs. Champs d'un serveur : `openconnect --authenticate --non-inter <serveur>`
+les liste sans rien envoyer. Le mot de passe est demandé à chaque connexion et n'est jamais enregistré ; connexion : mot de
+passe administrateur (polkit, retenu 5 min) ; déconnexion : sans mot de passe. Les VPN de NetworkManager (`nmcli`) s'affichent
+dans le même onglet.
+
 ## Documentation
 
 `docs/ARCHITECTURE.md` (fonctionnement), `docs/THEME.md` (charte), `docs/DEVELOPMENT.md` (développer sans casser son bureau),

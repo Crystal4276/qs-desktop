@@ -9,6 +9,7 @@ smartmontools   # smartctl : bilan de santé du SSD ; installé sur laptop (batt
 brightnessctl   # réglage du rétroéclairage (laptop), clavier éteint en veille ; installé par install.sh si /sys/class/backlight existe
 paru-bin        # (AUR) commande de mise à jour lancée par le module updates ; construit par install.sh (seule exception AUR) ; sinon yay ou pacman
 nordvpn-bin     # (AUR) module NordVPN (connexion, pays, pause) ; masqué si absent ; pas installé par install.sh (README.md)
+openconnect     # profils OpenConnect de l'onglet Profiles du panneau VPN (AnyConnect, GlobalProtect…) ; tire vpnc (vpnc-script : routes et DNS) ; outil root et actions polkit par scripts/openconnect-setup.sh (étape système d'install.sh) ; pas installé par install.sh, masqué si absent
 tailscale       # onglet Tailscale du panneau VPN (état, appareils, nœud de sortie, options) ; masqué si absent. Actions : `sudo tailscale set --operator=$USER` une fois (install.sh, phase 11)
 xorg-xinit      # startx : sessions X11 proposées par l'écran de connexion (scripts/greeter-session.sh) ; sans lui, elles sont masquées
 xorg-server     # serveur X des sessions X11 de l'écran de connexion (avec xorg-xinit)

@@ -18,6 +18,10 @@ Idées et défauts connus hors du programme des phases. Rien ici n'est implémen
 - **Autres distributions** (Fedora, Debian / Ubuntu) : correspondances de paquets et `install.sh` hors Arch, retirées de la
   phase 12 le 2026-11-09 (pas d'usage prévu). Point de départ : historique git de `deps/README.md`.
 
+- **OpenConnect** (panneau VPN, onglet Profiles) : code MFA à six chiffres saisi dans le panneau (aujourd'hui : champs fixes du
+  profil, ex. Duo `push`) ; notification quand le tunnel tombe tout seul (session expirée) ; trafic IPv6 hors tunnel quand le
+  serveur ne pousse qu'une route IPv4 par défaut (vu sur le VPN testé le 2026-12-03) ; DNS écrit par `vpnc-script` dans
+  `/etc/resolv.conf` quand `systemd-resolved` est inactif (NetworkManager peut le réécrire pendant la connexion).
 - Titre de la fenêtre active / mode Sway dans la barre (retirés de `Compositor` faute de widget : à rétablir avec lui).
 - Événements Thunderbird dans le calendrier : lecture seule de `calendar-data/cache.sqlite` et `local.sqlite` (3 CalDAV, 2 Owl, 1 local) ;
   difficultés : lecture sans gêner Thunderbird (WAL : `immutable` ou copie), récurrences, fuseaux, présence des calendriers Owl dans le cache.

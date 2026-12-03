@@ -10,6 +10,24 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## VPN : OpenConnect et VPN de NetworkManager (2026-12-03)
+
+- Validation préalable en ligne de commande (AnyConnect, MFA Duo `push`) : authentification sans droits, tunnel par `pkexec`
+  avec le cookie sur l'entrée standard, tunnel complet IPv4, DNS du VPN, résolution et trafic par le tunnel ; Ctrl+C :
+  routes et `resolv.conf` remis, aucun processus restant. `openconnect` installé sur le laptop (ton accord).
+- Onglet **Profiles** du panneau VPN (ton choix : cinq onglets débordaient) : profils OpenConnect (cartes, mot de passe
+  demandé à chaque connexion, état, détails), puis VPN de NetworkManager par `nmcli`. OpenConnect indépendant de
+  NetworkManager ; profils privés dans `~/.config/qs-desktop.local/openconnect.json` (README.md). Architecture :
+  `ARCHITECTURE.md` § 7.9 ; limites (IPv6 hors tunnel, DNS réécrit par NetworkManager, code MFA saisi) : `BACKLOG.md`.
+- Outil root `openconnect-tunnel` et actions polkit (`scripts/openconnect-setup.sh`, étape système d'`install.sh` si
+  `openconnect` est présent) ; installés sur le laptop par `pkexec`, déconnexion sans mot de passe vérifiée.
+- Tests : `test-openconnect.py` (outil, installation, services QML avec faux `openconnect` / `pkexec` / `nmcli` / `nordvpn`)
+  PASS ; `test-install.py` 0 échec ; démarrage complet sur Sway headless sans nouvel avertissement (seul celui de Qt 6.12.0,
+  déjà reporté) ; captures du vrai `VpnPanel` sur banc conformes à la charte. Bureau réel rechargé, vivant, sans avertissement.
+- À tester à la main : profil réel dans `openconnect.json`, connexion depuis le panneau (mot de passe, Duo, polkit), routes et
+  DNS pendant, rechargement du bureau tunnel ouvert (tunnel conservé), déconnexion par l'interrupteur (routes et DNS remis) ;
+  sur terrier : onglets inchangés tant qu'`openconnect` n'y est pas installé.
+
 ## Batterie : note sur la charge en cours (2026-12-03)
 
 - Signalé : en passant de « Full charge » à « Preserve » à 69 %, la recharge continue. Pas de défaut : préréglage UPower et

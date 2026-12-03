@@ -77,12 +77,13 @@ Item {
         }
 
         // Modules natifs, après les applications (remplacent l'icône NordVPN, nm-applet, udiskie, blueman ; phase 5).
-        // VPN (NordVPN, Tailscale, ZeroTier ; ta demande du 2026-11-17) : icône NordVPN (bleue connecté, grise en connexion ou
-        // en pause), sinon `network-vpn`, atténuée si aucun VPN n'est actif.
+        // VPN (NordVPN, Tailscale, ZeroTier ; ta demande du 2026-11-17 ; OpenConnect, NetworkManager : 2026-12-03) : icône
+        // NordVPN (bleue connecté, grise en connexion ou en pause), sinon `network-vpn`, atténuée si aucun VPN n'est actif.
         TrayButton {
-            visible: Vpn.available || Tailscale.installed || ZeroTier.present
+            visible: Vpn.available || Tailscale.installed || ZeroTier.present || OpenConnect.available || NmVpn.present
             icon: Vpn.active ? Vpn.icon : "network-vpn"
-            opacity: Vpn.active || Tailscale.running || ZeroTier.connectedCount > 0 ? 1 : Theme.panel.disabledOpacity
+            opacity: Vpn.active || Tailscale.running || ZeroTier.connectedCount > 0 || OpenConnect.connected || NmVpn.activeCount > 0
+                ? 1 : Theme.panel.disabledOpacity
             panel: vpnPanel
         }
 

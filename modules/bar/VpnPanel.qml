@@ -4,10 +4,11 @@ import Quickshell
 import qs.config
 import qs.services
 
-// Panneau VPN (ARCHITECTURE § 7.9 ; ta demande du 2026-11-17 : NordVPN, Tailscale et ZeroTier réunis) : onglets des services
-// présents (pas d'onglets s'il n'y en a qu'un), boutons cochés comme le sélecteur de fonds ; chaque onglet a sa vue
-// (NordVpnView, TailscaleView, ZeroTierView). À l'ouverture : l'onglet choisi à la main, sinon le premier VPN actif, sinon le
-// premier.
+// Panneau VPN (ARCHITECTURE § 7.9 ; ta demande du 2026-11-17 : NordVPN, Tailscale et ZeroTier réunis ; du 2026-12-03 :
+// OpenConnect et VPN de NetworkManager, réunis dans l'onglet Profiles : quatre onglets au plus, cinq déborderaient) : onglets
+// des services présents (pas d'onglets s'il n'y en a qu'un), boutons cochés comme le sélecteur de fonds ; chaque onglet a sa
+// vue (NordVpnView, TailscaleView, ZeroTierView ; Profiles : OpenConnectView puis NmVpnView).
+// À l'ouverture : l'onglet choisi à la main, sinon le premier VPN actif, sinon le premier.
 Panel {
     id: root
 
@@ -19,7 +20,8 @@ Panel {
     readonly property var tabs: [
         { key: "nordvpn", text: "NordVPN", shown: Vpn.available },
         { key: "tailscale", text: "Tailscale", shown: Tailscale.installed },
-        { key: "zerotier", text: "ZeroTier", shown: ZeroTier.present }
+        { key: "zerotier", text: "ZeroTier", shown: ZeroTier.present },
+        { key: "profiles", text: "Profiles", shown: OpenConnect.available || NmVpn.present }
     ].filter(t => t.shown)
     readonly property string current: tabs.some(t => t.key === tab) ? tab : (tabs[0]?.key ?? "")
 
@@ -29,7 +31,8 @@ Panel {
     onVisibleChanged: {
         // Onglet choisi à la main (Network.vpnPicked : le même pour toutes les barres), sinon le premier VPN actif.
         if (visible) {
-            const active = { nordvpn: Vpn.active, tailscale: Tailscale.running, zerotier: ZeroTier.connectedCount > 0 };
+            const active = { nordvpn: Vpn.active, tailscale: Tailscale.running, zerotier: ZeroTier.connectedCount > 0,
+                profiles: OpenConnect.connected || OpenConnect.phase !== "" || NmVpn.activeCount > 0 };
             tab = (tabs.find(t => t.key === Network.vpnPicked) ?? tabs.find(t => active[t.key]) ?? tabs[0])?.key ?? "";
         }
         ready = visible;
@@ -81,5 +84,22 @@ Panel {
         active: root.ready && root.current === "zerotier"
         visible: active
         sourceComponent: ZeroTierView {}
+    }
+
+    Loader {
+        Layout.fillWidth: true
+        active: root.ready && root.current === "profiles"
+        visible: active
+        sourceComponent: ColumnLayout {
+            spacing: Theme.panel.spacing
+
+            OpenConnectView {
+                visible: OpenConnect.available
+            }
+
+            NmVpnView {
+                visible: NmVpn.present
+            }
+        }
     }
 }

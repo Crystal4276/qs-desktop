@@ -260,6 +260,8 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Network` | débit, connexions NetworkManager | `/proc/net`, `Quickshell.Networking`, `nmcli` (détails, création des profils Wi-Fi entreprise) |
 | `Tailscale`, `ZeroTier` | onglets du panneau VPN | `tailscale`, `zerotier-cli` ; `Poller`, `CliRunner` |
 | `Vpn` | NordVPN | `nordvpn` (une seule file de commandes) |
+| `OpenConnect` | profils OpenConnect (onglet Profiles du panneau VPN) | `openconnect --authenticate` sans droits, `pkexec` + outil root `openconnect-tunnel`, interface du tunnel (`Network`), `ip` |
+| `NmVpn` | VPN de NetworkManager (onglet Profiles) | `nmcli` ; `Poller`, `CliRunner` |
 | `Bluez` | Bluetooth | `Quickshell.Bluetooth` ; `bluetoothctl` (appairage) |
 | `Disks` | disques amovibles | `busctl`, `gdbus monitor`, `udisksctl` |
 | `Notifs` | serveur de notifications | `Quickshell.Services.Notifications` |
@@ -281,8 +283,8 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Launch` | lancement d'applications sans l'environnement propre au processus (`qs-env.sh`) | `Quickshell.execDetached` |
 | `WidthTexts` | largeurs fixes des modules, mesurées une fois pour toutes les barres | — |
 
-Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `nordvpn`, `tailscale`, `zerotier-cli`, `busctl` / `gdbus` /
-`udisksctl` (pas d'accès D-Bus générique en QML), `bluetoothctl` (pas d'agent d'appairage dans Quickshell), `nmcli` (détails),
+Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `nordvpn`, `tailscale`, `zerotier-cli`, `openconnect`, `busctl` / `gdbus` /
+`udisksctl` (pas d'accès D-Bus générique en QML), `bluetoothctl` (pas d'agent d'appairage dans Quickshell), `nmcli` (détails, VPN),
 `notify-send`, `wl-copy` (le presse-papiers de Quickshell ne gère que du texte, et seulement avec un appui récent), `xdg-open`,
 `brightnessctl`, `gammastep`, `hyprsunset` (pas de réglage gamma ni de matrice de couleur dans Quickshell), `rfkill`, `pavucontrol` et `nm-connection-editor` (boutons « avancé »).
 
@@ -425,7 +427,7 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
 - Montage automatique et notifications comme udiskie ; volumes système (`HintSystem`, `HintIgnore`) ignorés.
 - Icône visible seulement avec un disque branché ; disque LUKS branché : le panneau s'ouvre avec le champ prêt (pas au démarrage).
 
-### 7.9 VPN (tray) : NordVPN, Tailscale, ZeroTier
+### 7.9 VPN (tray) : NordVPN, Tailscale, ZeroTier, Profiles (OpenConnect, NetworkManager)
 
 - Un bouton (icône NordVPN connecté, en connexion ou en pause, sinon `network-vpn`, atténuée sans VPN actif), un panneau à onglets des services présents ;
   à l'ouverture, l'onglet choisi à la main, sinon le premier VPN actif.
@@ -436,7 +438,33 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
   **une seule file** pour toutes les commandes (une lecture suit chaque action et voit son effet).
 - Onglet NordVPN : carte (état, interrupteur qui reconnecte à la dernière entrée, détails, pause), puis Recent (historique local
   `vpn.json`, pays et ville) / All countries, recherche. IPC `vpn connect [pays]` (vide : dernier pays) / `vpn disconnect` (`$mod+u` / `$mod+i`).
-- Onglet NordVPN masqué si `nordvpn` est absent ou le compte non connecté (bouton VPN masqué sans aucun des trois). **Jamais d'action réelle en test** (`docs/DEVELOPMENT.md`).
+- Onglet NordVPN masqué si `nordvpn` est absent ou le compte non connecté (bouton VPN masqué sans aucun service VPN). **Jamais d'action réelle en test** (`docs/DEVELOPMENT.md`).
+- Onglet Profiles (ta demande du 2026-12-03 ; cinq onglets déborderaient, quatre au plus) : profils OpenConnect, puis VPN de
+  NetworkManager ; affiché si `openconnect` est installé ou si NetworkManager a des profils VPN.
+- OpenConnect (`services/OpenConnect.qml`), **indépendant de NetworkManager** (ni `networkmanager-openconnect`, ni profil NM) :
+  - Profils privés : `~/.config/qs-desktop.local/openconnect.json` (liste ; `name`, `server`, `protocol`, `user`, `group`,
+    `formEntries` au format de `--form-entry` ; README.md), relus à chaud, entrées invalides ignorées avec un avertissement.
+  - Authentification **sans droits** : `openconnect --authenticate --non-inter --passwd-on-stdin` ; mot de passe tapé dans la
+    carte du profil, passé par l'entrée standard, jamais gardé ; autres champs (groupe, Duo `push`…) par le profil. Sortie
+    (cookie, adresse, empreinte, résolution) lue ligne à ligne (`SplitParser`, rien de retenu), en mémoire jusqu'au tunnel.
+    Bornée à 180 s (attente de la validation MFA), annulable.
+  - Tunnel : `pkexec /usr/local/lib/qs-desktop/openconnect-tunnel connect <protocole> <adresse> <empreinte> [hôte:IP]`, cookie sur
+    l'entrée standard. Outil root copié par `scripts/openconnect-setup.sh` (étape système d'`install.sh`) : un fichier modifiable
+    par ton compte ne doit jamais être lancé en root. Il vérifie chaque argument puis lance `openconnect --cookie-on-stdin
+    --servercert … --interface=openconnect0 --background --syslog --pid-file=/run/qs-openconnect/pid` ; ses messages jusqu'au
+    tunnel monté (fichier effacé aussitôt, renvoyés à Quickshell), le journal ensuite (`journalctl -t openconnect`). En
+    arrière-plan, le tunnel ne dépend plus de Quickshell : un rechargement du bureau ne le coupe pas (un tube fermé le
+    tuerait sans remettre routes et DNS). Routes et DNS : `vpnc-script` (paquet `vpnc`).
+  - Polkit (`dotfiles/polkit/org.qs-desktop.openconnect.policy`, `exec.argv1`) : connexion = mot de passe administrateur retenu
+    5 min (le tunnel route tout le trafic) ; déconnexion = session locale active sans mot de passe (SIGINT au seul tunnel lancé
+    par l'outil : PID vérifié par sa ligne de commande et son exécutable ; fin de session, `vpnc-script` remet routes et DNS).
+  - État : présence de l'interface `openconnect0` (`Network.interfaceNames`, relue toutes les 2,5 s) ; serveur (ligne de
+    commande d'OpenConnect), adresse (`ip`) et début (fichier PID) lus à son apparition et à l'ouverture du panneau ; un seul
+    tunnel à la fois. Échec panneau fermé (validation attendue sur le téléphone) : notification.
+- VPN de NetworkManager (`services/NmVpn.qml`) : profils `vpn` et `wireguard` de `nmcli -t … connection show` (Quickshell.Networking
+  0.3.2 n'expose pas les VPN), relus toutes les 5 s onglet affiché, 60 s sinon et à chaque changement d'interfaces ;
+  `nmcli --wait 60 connection up|down`. Sans agent de secrets dans Quickshell, un profil dont le secret n'est pas enregistré
+  échoue avec le message de `nmcli`. Création et réglages : éditeur de connexions.
 
 ### 7.10 Web apps
 

@@ -273,7 +273,8 @@ ask_system() {
     echo "  écran de connexion greetd + greeter Quickshell, Samba, services (réseau, Bluetooth, énergie, VM), groupes, thème Qt,"
     echo "  cache d'écriture borné des clés USB et cartes SD (règle udev : la fin d'une copie suit l'écriture réelle),"
     echo "  ZeroTier (jonction si hosts/zerotier-network.local est fourni, jeton copié pour le panneau VPN),"
-    echo "  extensions de Chromium, thème de Thunderbird, sonde de connectivité NetworkManager, mesures GPU Intel (s'il y en a un)."
+    echo "  extensions de Chromium, thème de Thunderbird, sonde de connectivité NetworkManager, mesures GPU Intel (s'il y en a un),"
+    echo "  outil root et actions polkit du tunnel OpenConnect du panneau VPN (si openconnect est installé)."
     [[ "$profile" == travail ]] && echo "  menu GRUB Horizon (UKI, délai 2 s) ; écran de démarrage Plymouth Core Lab (initramfs, ligne de commande du noyau, image de secours : docs/PLYMOUTH.md)."
     ask "Faire ces étapes système ?" oui || { system=""; echo "- étapes système non faites (relancer install.sh pour les faire)"; }
 }
@@ -1283,6 +1284,10 @@ step_system() {
         elif [[ -z "$dry" ]]; then later "thème Thunderbird : téléchargement impossible ; relancer install.sh"; fi
     fi
     step_battery
+    if command -v openconnect >/dev/null; then
+        echo "Tunnel OpenConnect du panneau VPN : outil root et actions polkit (aucun profil ni connexion)"
+        sub "$repo/scripts/openconnect-setup.sh" ${dry:+--dry-run} install
+    fi
     # Sonde de connectivité NetworkManager (portails captifs Wi-Fi). Déjà installée : le script rechargerait NetworkManager pour rien.
     if cmp -s "$repo/dotfiles/NetworkManager/conf.d/90-qs-desktop-connectivity.conf" /etc/NetworkManager/conf.d/90-qs-desktop-connectivity.conf \
         && [[ -f /var/lib/qs-desktop/network-setup/ready ]]; then
@@ -1387,12 +1392,13 @@ EOF
     if command -v chromium >/dev/null; then
         python3 "$repo/scripts/browser-links-setup.py" ${dry:+--dry-run} uninstall 2>/dev/null || echo "= liens Chromium : rien à retirer"
     fi
-    if [[ -n "$system" ]] && ask "Défaire aussi les étapes système (GPU Intel, sudo pacman, Reflector, greeter → ancien gestionnaire, écran de démarrage Plymouth, menu GRUB Horizon, sonde réseau, recharge batterie, Samba, services, groupes, cache des clés USB, extensions Chromium, thème Thunderbird) ?"; then
+    if [[ -n "$system" ]] && ask "Défaire aussi les étapes système (GPU Intel, sudo pacman, Reflector, greeter → ancien gestionnaire, écran de démarrage Plymouth, menu GRUB Horizon, sonde réseau, tunnel OpenConnect, recharge batterie, Samba, services, groupes, cache des clés USB, extensions Chromium, thème Thunderbird) ?"; then
         [[ -f /var/lib/qs-desktop/grub-horizon/state.json ]] && sub grub_horizon_setup uninstall
         plymouth_installed && sub "$repo/scripts/plymouth-setup.sh" ${dry:+--dry-run} uninstall
         sub "$repo/scripts/system-setup.sh" ${dry:+--dry-run} uninstall
         sub python3 "$repo/scripts/battery-setup.py" ${dry:+--dry-run} uninstall
         sub "$repo/scripts/network-setup.sh" ${dry:+--dry-run} uninstall
+        sub "$repo/scripts/openconnect-setup.sh" ${dry:+--dry-run} uninstall
         sub "$repo/scripts/greeter-setup.sh" ${dry:+--dry-run} uninstall
         local own="/var/lib/qs-desktop/${USER:-$(id -un)}"
         [[ -e "$own/default.png" || -e "$own/default.jpg" ]] && run rm -f "$own/default.png" "$own/default.jpg"
