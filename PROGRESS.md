@@ -17,6 +17,9 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 - Texte de la carte complété : « A charge in progress continues to 80 % ». Banc `test-charging.py --no-native-keyboard`
   (pywayland absent sur le laptop), échelles 1 et 1,5 : contrôles fonctionnels réussis, capture vérifiée ; seul
   avertissement du journal, celui de Quickshell compilé contre Qt 6.12.0 (déjà reporté). Bureau réel rechargé, vivant.
+- `python-pywayland` (dépôt `extra`) ajouté à `deps/arch-pacman.txt`, donc installé par `install.sh`, et installé sur le laptop
+  à ta demande. `test-charging.py` en mode natif (Sway 1 et 1,5, Hyprland) : focus réel, Tab / Entrée / Espace réussis ; même
+  avertissement Qt seul en fin de test. `test-install.py` : 0 échec.
 - À vérifier à la main : arrivée à 80 %, état « Connected · Not charging ».
 
 ## Journal de démarrage : portails sous Sway, entrées SteamVR (2026-11-28)
