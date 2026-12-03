@@ -28,9 +28,10 @@ ShellRoot {
  IpcHandler {
   target: "test"
   function set(percent: int, charge: bool): void { Battery.testOnBattery = !charge; Battery.testDevice.state = charge ? UPowerDeviceState.Charging : UPowerDeviceState.Discharging; Battery.testDevice.percentage = percent / 100; }
+  function unknown(percent: int): void { Battery.testOnBattery = true; Battery.testDevice.state = UPowerDeviceState.Unknown; Battery.testDevice.percentage = percent / 100; }
   function weak(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.Discharging; Battery.testDevice.percentage = percent / 100; }
   function hold(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.PendingCharge; Battery.testDevice.percentage = percent / 100; }
-  function state(): string { return JSON.stringify({percent: Battery.percent, warning: Battery.warning, alerted: Battery.alerted, charging: Battery.charging, plugged: Battery.plugged, color: module.children[0].color.toString()}); }
+  function state(): string { return JSON.stringify({percent: Battery.percent, warning: Battery.warning, alerted: Battery.alerted, charging: Battery.charging, plugged: Battery.plugged, badge: module.children[0].badge, color: module.children[0].color.toString()}); }
  }
 }''')
  p=r/'bin/notify-send';p.write_text('#!/usr/bin/python3\nimport json,sys\nwith open('+repr(str(r/'notifications'))+',"a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\n');p.chmod(0o755)
@@ -47,10 +48,14 @@ ShellRoot {
   assert state()['color']=='#f38ba8',state()
   notices=[json.loads(x) for x in (r/'notifications').read_text().splitlines()]
   assert len(notices)==2 and '--urgency=normal' in notices[0] and '--urgency=critical' in notices[1],notices
-  ipc('set',50,'true');time.sleep(.1);assert state()['alerted']==101,state()
+  # État passager sur batterie (Unknown après débranchement) : toujours rouge, pas d'alerte en double au retour en décharge.
+  ipc('unknown',14);time.sleep(.15);assert state()['color']=='#f38ba8',state()
+  ipc('set',14,'false');time.sleep(.15);assert len((r/'notifications').read_text().splitlines())==2
+  assert not state()['badge'],state()
+  ipc('set',50,'true');time.sleep(.1);st=state();assert st['alerted']==101 and not st['badge'],st
   ipc('set',15,'false');time.sleep(.15)
   assert len((r/'notifications').read_text().splitlines())==3
-  ipc('hold',66);time.sleep(.1);st=state();assert not st['charging'] and st['plugged'] and st['alerted']==101,st
+  ipc('hold',66);time.sleep(.1);st=state();assert not st['charging'] and st['plugged'] and st['badge'] and st['alerted']==101,st
   ipc('hold',25);time.sleep(.15);st=state();assert st['color']=='#94e2d5' and st['alerted']==101,st
   assert len((r/'notifications').read_text().splitlines())==3
   # Chargeur trop faible : sur secteur mais en décharge, alertes et rouge comme sur batterie.

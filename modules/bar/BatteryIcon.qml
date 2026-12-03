@@ -28,7 +28,7 @@ Item {
         text: root.charging ? Theme.icon.batteryCharging : Theme.level(Theme.icon.battery, root.percent)
         font.family: Theme.font.icons
         font.pixelSize: Theme.font.defaultIcon
-        color: root.warning && !root.charging ? Theme.module.batteryWarning : Theme.module.battery
+        color: root.warning ? Theme.module.batteryWarning : Theme.module.battery
         rotation: root.horizontal ? 90 : 0
         onTextChanged: art.requestPaint()
         onColorChanged: art.requestPaint()

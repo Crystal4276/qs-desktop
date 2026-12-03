@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
-import Quickshell.Services.UPower
 import qs.config
 import qs.services
 
@@ -12,8 +11,7 @@ Panel {
     Component.onDestruction: Charging.panelOpen = false
 
     readonly property var batteryDetails: Charging.details
-    readonly property bool discharging: Battery.device?.state === UPowerDeviceState.Discharging
-    readonly property string estimate: Charging.onBattery && discharging
+    readonly property string estimate: Battery.discharging
         ? Charging.duration(batteryDetails.TimeToEmpty ?? 0)
         : Battery.charging && Charging.mode === "full" ? Charging.duration(batteryDetails.TimeToFull ?? 0) : ""
     readonly property string chargeStatus: !Battery.available ? "No laptop battery"
@@ -127,7 +125,7 @@ Panel {
         DetailsGrid {
             rows: [
                 ["Power source", Charging.onBattery ? "Battery" : "AC power"],
-                [Charging.onBattery ? "Estimated runtime" : "Full charge in", root.estimate],
+                [Battery.discharging ? "Estimated runtime" : "Full charge in", root.estimate],
                 ["Battery health", Number.isFinite(root.batteryDetails.Capacity) && root.batteryDetails.Capacity > 0 ? `${Math.round(root.batteryDetails.Capacity)} % of original capacity` : ""],
                 ["Temperature", Number.isFinite(root.batteryDetails.Temperature) && root.batteryDetails.Temperature > 0 ? `${root.batteryDetails.Temperature.toFixed(1)} °C` : ""],
                 ["Charge cycles", Number.isInteger(root.batteryDetails.ChargeCycles) && root.batteryDetails.ChargeCycles >= 0 ? String(root.batteryDetails.ChargeCycles) : ""],

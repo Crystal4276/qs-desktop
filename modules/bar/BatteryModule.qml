@@ -3,7 +3,7 @@ import qs.config
 import qs.services
 
 // Batterie (Waybar `battery`, pour le laptop) : 12 paliers (seuils de getIcon de Waybar), icône de charge
-// en charge ; turquoise, rouge sous 30 % hors charge. Masquée sans batterie de portable.
+// en charge, prise en badge sur secteur sans charge ; turquoise, rouge à 30 % ou moins en décharge. Masquée sans batterie de portable.
 // Taille : celle du texte GTK par défaut (aucune taille dans style.css, THEME.md § 3).
 Item {
     id: root
