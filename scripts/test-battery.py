@@ -33,7 +33,6 @@ ShellRoot {
   function loading(): void { Battery.testDevice.ready = false; Battery.testDevice.percentage = 0; }
   function loaded(percent: int): void { Battery.testDevice.percentage = percent / 100; Battery.testDevice.ready = true; }
   function desk(): void { Battery.testDevices = []; Battery.testOnBattery = false; }
-  function flap(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.Unknown; Battery.testDevice.percentage = percent / 100; }
   function unknown(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.Unknown; Battery.testDevice.percentage = percent / 100; }
   function weak(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.Discharging; Battery.testDevice.percentage = percent / 100; }
   function hold(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.PendingCharge; Battery.testDevice.percentage = percent / 100; }
@@ -75,7 +74,7 @@ ShellRoot {
   st=state();assert st['color']=='#f38ba8' and st['plugged'],st
   assert len((r/'notifications').read_text().splitlines())==5
   # UPower qui oscille sur ce chargeur (Unknown ↔ Discharging) : pas d'alerte répétée.
-  ipc('flap',14);time.sleep(.15);ipc('weak',14);time.sleep(.15)
+  ipc('unknown',14);time.sleep(.15);ipc('weak',14);time.sleep(.15)
   assert len((r/'notifications').read_text().splitlines())==5
   # Recharge non vue (veille sur secteur) : retrouvée au-dessus de 40 %, l'alerte est réarmée.
   ipc('hold',80);time.sleep(.15);ipc('set',30,'false');time.sleep(.15)

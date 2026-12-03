@@ -2975,6 +2975,9 @@ l'ancien code avant correction, un commit par passe. État final (`services/Batt
   composant (comme `WifiIcon.qml`), `Battery.plugged` et `Charging.onBattery` (même drapeau natif), `Canvas` inactif dans les
   lignes Bluetooth. Vérifiés sans défaut : `Canvas` net à l'échelle 1,5, et redessiné au passage d'un écran 1× à 2× (banc Sway
   à deux écrans). Gardé : alerte renvoyée au débranchement après un bref branchement (ta règle « réarmée en charge »).
+  Passe 5 (arrêt : plus que du négligeable) : `Unknown` persistant sur batterie écarté (UPower 1.91 le convertit en `Discharging`
+  dès 0,5 W de baisse, `up-device-battery.c`) ; alerte déjà vue renvoyée après un rechargement à chaud du bureau (défaut déjà présent,
+  développement seulement) ; `horizontal` avec prise, combinaison inutilisée.
 - Tests : `test-battery.py` PASS (décharge, charge, charge retenue, chargeur trop faible et oscillant, batterie déclarée tard,
   recharge non vue, desktop sans batterie, badge) ; `test-charging.py` : contrôles PASS, arrêt final sur les deux avertissements
   d'environnement déjà présents (Quickshell à reconstruire pour Qt 6.12.1 ; portail).

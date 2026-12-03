@@ -14,7 +14,7 @@ Singleton {
     readonly property bool ready: available && (device?.ready ?? false)   // pourcentage chargé (0 avant)
     readonly property int percent: Math.round((device?.percentage ?? 0) * 100)   // percentage : fraction 0–1
     readonly property bool charging: device?.state === UPowerDeviceState.Charging   // charge en cours, pas seulement le secteur
-    readonly property bool plugged: available && !UPower.onBattery   // sur secteur, même sans charge : prise dans l'icône
+    readonly property bool plugged: ready && !UPower.onBattery   // sur secteur, même sans charge : prise dans l'icône
     // En décharge, sur batterie ou sur un chargeur trop faible (UPower : OnBattery = décharge sans secteur). Seul cas d'alerte et de rouge.
     readonly property bool discharging: device?.state === UPowerDeviceState.Discharging
     // Seuils de la config Waybar : warning 30 %, critical 15 %.
