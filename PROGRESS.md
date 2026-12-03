@@ -10,6 +10,15 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Batterie : note sur la charge en cours (2026-12-03)
+
+- Signalé : en passant de « Full charge » à « Preserve » à 69 %, la recharge continue. Pas de défaut : préréglage UPower et
+  noyau en `Custom` 50–80 %, le firmware Dell poursuit une charge en cours jusqu'au seuil d'arrêt (hystérésis normale).
+- Texte de la carte complété : « A charge in progress continues to 80 % ». Banc `test-charging.py --no-native-keyboard`
+  (pywayland absent sur le laptop), échelles 1 et 1,5 : contrôles fonctionnels réussis, capture vérifiée ; seul
+  avertissement du journal, celui de Quickshell compilé contre Qt 6.12.0 (déjà reporté). Bureau réel rechargé, vivant.
+- À vérifier à la main : arrivée à 80 %, état « Connected · Not charging ».
+
 ## Journal de démarrage : portails sous Sway, entrées SteamVR (2026-11-28)
 
 - Revue de `journalctl -b` et du journal Quickshell de terrier : aucune unité en échec.

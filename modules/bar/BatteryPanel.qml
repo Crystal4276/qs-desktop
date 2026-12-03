@@ -114,7 +114,7 @@ Panel {
             : !Charging.supported ? "Charging modes are not supported by this battery controller."
             : !Charging.configured ? "Charging modes have not been configured on this computer."
             : Charging.departure ? "A full charge is allowed for your next departure. Preservation returns automatically when you reconnect after leaving."
-            : "Charging starts below 50 % and stops at 80 %. A charge already above the limit is not forcibly discharged."
+            : "Charging starts below 50 % and stops at 80 %. A charge in progress continues to 80 %; a charge above 80 % is not forcibly discharged."
         font.family: Theme.font.text
         font.pixelSize: Theme.panel.smallFontSize
         color: Theme.panel.secondaryText
