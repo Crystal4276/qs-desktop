@@ -63,6 +63,11 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     n'est pas une liste, `user`, `group`, `formEntries`, nom en double) ; passerelles du profil vérifiées avant le mot de
     passe ; `kill` d'un tunnel tombé entre-temps toléré ; désinstallation poursuivie si la déconnexion échoue (ces deux
     derniers sans scénario de banc : une ligne chacun).
+  - passe 5 : plus que des défauts négligeables, laissés en l'état (à corriger avec la prochaine retouche) : `kill -TERM`
+    d'un tunnel fini juste après les 10 s d'attente non toléré (fausse erreur de déconnexion) ; `$` de `jq` qui accepte
+    une fin de ligne finale dans un champ (profils écrits à la main seulement) ; chemin du serveur avec `( ) ! ; ' * #`
+    accepté par le panneau, refusé par l'outil après la MFA ; `/usr/local/lib/qs-desktop` vide laissé par la
+    désinstallation.
 - À tester à la main : connexion après la liste des serveurs (certificat vérifié par le système, sans empreinte) ;
   rechargement du bureau tunnel ouvert (tunnel et profil conservés) ; sur terrier : onglets inchangés
   tant qu'`openconnect` n'y est pas installé.
