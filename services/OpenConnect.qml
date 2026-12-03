@@ -101,10 +101,12 @@ Singleton {
     }
 
     // Serveur hors de la liste root : erreur, aucune connexion (ni mot de passe ni MFA pour rien).
+    // Passerelles du profil comprises (sinon refusées seulement après la MFA).
     function allowed(profile: var): bool {
-        if (allowedHosts.includes(hostOf(profile.server)))
+        const missing = [profile.server, ...profile.gateways].map(hostOf).find(h => !allowedHosts.includes(h));
+        if (missing === undefined)
             return true;
-        error = `${hostOf(profile.server)} is not allowed yet: run scripts/openconnect-setup.sh install once (admin password)`;
+        error = `${missing} is not allowed yet: run scripts/openconnect-setup.sh install once (admin password)`;
         return false;
     }
 
@@ -138,8 +140,7 @@ Singleton {
         return `${hostOf(profile.server)} ${profile.user}`;
     }
 
-    function setRefused(profile: var, refused: bool): void {
-        const key = secretKey(profile);
+    function setRefused(key: string, refused: bool): void {
         if (remembered.refused.includes(key) !== refused)
             remembered.refused = refused ? [...remembered.refused, key] : remembered.refused.filter(k => k !== key);
     }
@@ -331,6 +332,7 @@ Singleton {
     Process {
         id: storer
         property string secret: ""
+        property string key: ""   // entrée du trousseau (secretKey)
         stdinEnabled: true
         onStarted: {
             write(secret);   // sans fin de ligne : secret-tool la garderait
@@ -343,8 +345,12 @@ Singleton {
                 stdinEnabled = true;
             }
         }
+        // Enregistré : le refus de l'ancien est oublié ; sinon (trousseau verrouillé, fenêtre fermée) gardé, l'ancien restant
+        // dans le trousseau.
         onExited: code => {
-            if (code !== 0)
+            if (code === 0)
+                root.setRefused(key, false);
+            else
                 console.warn(`OpenConnect: mot de passe non enregistré dans le trousseau (secret-tool : code ${code})`);
         }
     }
@@ -353,6 +359,7 @@ Singleton {
         if (storer.running)
             return;
         storer.secret = password;
+        storer.key = secretKey(profile);
         storer.command = ["secret-tool", "store", `--label=VPN ${profile.name} (QS Desktop)`, ...secretAttributes(profile)];
         storer.running = true;
     }
@@ -420,9 +427,7 @@ Singleton {
             const profile = root.profiles.find(p => p.name === root.workingProfile);
             if (code === 0 && root.session.COOKIE && root.session.CONNECT_URL) {
                 if (typed !== "" && profile)
-                    root.store(profile, typed);
-                if (profile)
-                    root.setRefused(profile, false);
+                    root.store(profile, typed);   // refus oublié une fois le nouveau enregistré (storer)
                 root.startTunnel();
                 return;
             }
@@ -442,7 +447,7 @@ Singleton {
             root.workingProfile = "";
             root.ask(profile.name, saved ? "changed" : "wrong");
             if (saved)
-                root.setRefused(profile, true);
+                root.setRefused(root.secretKey(profile), true);
             if (!Network.vpnPanelOpen)
                 Quickshell.execDetached(["notify-send", "--app-name=VPN", "--icon=network-vpn", `${profile.name}: password refused`,
                     saved ? "It may have changed: enter the new one in the VPN panel." : "Enter it again in the VPN panel."]);

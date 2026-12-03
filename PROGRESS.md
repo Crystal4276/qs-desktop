@@ -58,6 +58,11 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     profils (`$HOME` du test désormais ; l'hôte n'est apparu que dans une sortie capturée, rien envoyé ni écrit). Le
     « rechargement » du banc ne rechargeait rien (date du fichier seule) : attendu désormais dans le journal, et ce
     scénario passé à tort en passe 1 est maintenant réel.
+  - passe 4 : refus du mot de passe oublié dès l'acceptation du nouveau, même non enregistré (trousseau verrouillé :
+    l'ancien aurait été renvoyé ; oublié désormais quand `secret-tool store` réussit) ; filtre `jq` complété (fichier qui
+    n'est pas une liste, `user`, `group`, `formEntries`, nom en double) ; passerelles du profil vérifiées avant le mot de
+    passe ; `kill` d'un tunnel tombé entre-temps toléré ; désinstallation poursuivie si la déconnexion échoue (ces deux
+    derniers sans scénario de banc : une ligne chacun).
 - À tester à la main : connexion après la liste des serveurs (certificat vérifié par le système, sans empreinte) ;
   rechargement du bureau tunnel ouvert (tunnel et profil conservés) ; sur terrier : onglets inchangés
   tant qu'`openconnect` n'y est pas installé.

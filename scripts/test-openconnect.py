@@ -205,7 +205,9 @@ def setup_test(work):
         {'server': 'noname.example'}, {'name': 'E', 'server': 'http://evil.example'},
         {'name': 'F', 'server': 'evil2.example', 'protocol': 'ssh'},
         {'name': 'G', 'server': 'portal.example.com', 'protocol': 'gp', 'gateways': ['GW1.example.com']},
-        {'name': 'H', 'server': 'badgw.example', 'gateways': ['bad host']}]))
+        {'name': 'H', 'server': 'badgw.example', 'gateways': ['bad host']},
+        {'name': 'U', 'server': 'user5.example', 'user': 5}, {'name': 'FE', 'server': 'fe.example', 'formEntries': ['--script=/x']},
+        {'name': 'A', 'server': 'dup.example'}]))
     def call(*args):
         return subprocess.run([str(setup), '--root', str(root), '--profiles', str(profiles), *args],
                               capture_output=True, text=True, timeout=10)
@@ -226,6 +228,8 @@ def setup_test(work):
     profiles.write_text('{bad')
     result = call('install')
     assert result.returncode == 0 and 'illisibles' in result.stderr and servers.read_text() == '', result
+    profiles.write_text(json.dumps({'x': {'name': 'A', 'server': 'vpn.other.org'}}))   # pas une liste : aucun profil
+    assert call('install').returncode == 0 and servers.read_text() == ''
     actions = {a.get('id'): a for a in ET.parse(policy).getroot().iter('action')}
     expected = {'org.qs-desktop.openconnect.connect': ('connect', 'yes'),
                 'org.qs-desktop.openconnect.disconnect': ('disconnect', 'yes')}
@@ -297,7 +301,7 @@ esac
     write_exe(bindir / 'secret-tool', f'''echo "$*" >> {W}/secret.log
 key={W}/secret-$(printf '%s' "$*" | sed -E 's/.*server ([^ ]+) user ?([^ ]*).*/\\1_\\2/')
 case "$1" in
-store) cat > "$key" ;;
+store) [[ -e {W}/secret-store-fail ]] && {{ cat >/dev/null; exit 1; }}; cat > "$key" ;;   # échec : trousseau verrouillé
 lookup) [[ -e {W}/secret-slow ]] && sleep 1; [[ -e $key ]] || exit 1; cat "$key" ;;
 esac
 ''')
@@ -325,6 +329,7 @@ exit 0
         {'name': 'Admin', 'server': 'https://vpn.example.org/admin'},
         {'name': 'Outside', 'server': 'other.example.com'},
         {'name': 'Campus2', 'server': 'https://vpn.example.org/staff', 'user': 'alice'},   # même entrée du trousseau
+        {'name': 'Portal', 'server': 'lab.example.net', 'protocol': 'gp', 'gateways': ['gw2.example.org']},
         {'name': 'Bad protocol', 'server': 'x.example.org', 'protocol': 'ssh'},
         {'name': 'Bad entry', 'server': 'y.example.org', 'formEntries': ['--script=/tmp/x']},
     ]))
@@ -356,7 +361,7 @@ exit 0
                 time.sleep(0.1)
             s = snap()
             assert s['available'] and s['ready']
-            assert [p['name'] for p in s['profiles']] == ['Campus', 'Lab', 'Admin', 'Outside', 'Campus2'], s['profiles']
+            assert [p['name'] for p in s['profiles']] == ['Campus', 'Lab', 'Admin', 'Outside', 'Campus2', 'Portal'], s['profiles']
             assert s['profiles'][1]['protocol'] == 'gp' and s['profiles'][0]['protocol'] == 'anyconnect'
             assert any('profil ignoré' in l for l in log.read_text().splitlines())
 
@@ -376,6 +381,10 @@ exit 0
                 ipc(*call)
                 s = snap()
                 assert s['phase'] == '' and s['askProfile'] == '' and 'other.example.com is not allowed yet' in s['error'], s
+            # Passerelle déclarée par le profil mais absente de la liste : refusée aussi avant le mot de passe.
+            ipc('start', 'Portal')
+            s = snap()
+            assert s['phase'] == '' and 'gw2.example.org is not allowed yet' in s['error'], s
             assert not (work / 'secret.log').exists() and not (work / 'oc-args').exists()
             servers.write_text('vpn.example.org\nlab.example.net\nother.example.com\n')
             wait_for(lambda: 'other.example.com' in snap()['allowed'], what='allowed servers reloaded')
@@ -505,6 +514,24 @@ exit 0
             ipc('start', 'Campus')
             s = wait_for(lambda: (x := snap())['askProfile'] == 'Campus' and x, what='refused password after reload')
             assert s['askReason'] == 'changed' and (work / 'secret.log').read_text().count('lookup ') == lookups, s
+            ipc('dismissAsk')
+            # Nouveau mot de passe accepté mais pas enregistré (trousseau verrouillé, fenêtre fermée) : refus gardé, l'ancien
+            # resté dans le trousseau n'est jamais renvoyé.
+            (work / 'secret-store-fail').touch()
+            ipc('connect', 'Campus', 'good')
+            wait_for(lambda: snap()['phase'] == 'tunnel', what='tunnel, password not saved')
+            ipc('setInterfaces', 'lo eth0 openconnect0')
+            wait_for(lambda: snap()['active'] == 'Campus' and snap()['phase'] == '', what='connected')
+            ipc('disconnect')
+            wait_for(lambda: snap()['phase'] == 'stop', what='stopping')
+            ipc('setInterfaces', 'lo eth0')
+            wait_for(lambda: snap()['phase'] == '' and not snap()['connected'], what='disconnected')
+            assert secret.read_text() == 'old'
+            ipc('start', 'Campus')
+            s = wait_for(lambda: (x := snap())['askProfile'] == 'Campus' and x, what='refusal kept when not saved')
+            assert s['askReason'] == 'changed' and (work / 'secret.log').read_text().count('lookup ') == lookups, s
+            ipc('dismissAsk')
+            (work / 'secret-store-fail').unlink()
             ipc('connect', 'Campus', 'good')
             wait_for(lambda: snap()['phase'] == 'tunnel', what='tunnel with new password')
             wait_for(lambda: secret.read_text() == 'good', what='new password saved')
@@ -672,6 +699,7 @@ exit 0
             # secret-tool retiré exprès.
             issues = [l for l in log.read_text().splitlines() if ('WARN' in l or 'ERROR' in l)
                       and 'profil ignoré' not in l and 'without rebuilding the package' not in l
+                      and 'mot de passe non enregistré dans le trousseau' not in l   # échec voulu (secret-store-fail)
                       and not ('Process failed to start' in l and (f'"{bindir}/secret-tool", "lookup"' in l
                                                                    or f'"{bindir}/pkexec", ' in l))]
             assert not issues, '\n'.join(issues)

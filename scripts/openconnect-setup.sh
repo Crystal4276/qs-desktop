@@ -58,11 +58,17 @@ case "$1" in
         # Hôtes (et passerelles) des seuls profils que le panneau accepte (OpenConnect.parseProfiles, hostOf).
         list=$(mktemp)
         trap 'rm -f "$list"' EXIT
-        valid='.[]? | select(type == "object" and (.name | type) == "string" and .name != ""
-            and ((.protocol // "anyconnect") | IN("anyconnect", "nc", "gp", "pulse", "f5", "fortinet", "array"))
-            and (.server | type) == "string" and (.server | test("^(https://)?[A-Za-z0-9.-]+(:[0-9]+)?(/\\S*)?$"))
-            and ((.gateways // []) | type == "array" and all(type == "string" and test("^[A-Za-z0-9.-]+$"))))
-            | .server, (.gateways // [])[]'
+        # Champ absent ou null : valeur par défaut, comme `??` en QML ; nom en double : le premier profil seulement.
+        valid='if type != "array" then empty else
+            [.[] | select(type == "object" and (.name | type) == "string" and .name != ""
+                and (.server | type) == "string" and (.server | test("^(https://)?[A-Za-z0-9.-]+(:[0-9]+)?(/\\S*)?$"))
+                and (.protocol | . == null or IN("anyconnect", "nc", "gp", "pulse", "f5", "fortinet", "array"))
+                and (.user | . == null or type == "string") and (.group | . == null or type == "string")
+                and (.formEntries | . == null or (type == "array"
+                    and all(type == "string" and test("^[^:=\\s]+:[^:=\\s]+(=.*)?$"))))
+                and (.gateways | . == null or (type == "array" and all(type == "string" and test("^[A-Za-z0-9.-]+$")))))]
+            | reduce .[] as $p ([]; if any(.[]; .name == $p.name) then . else . + [$p] end)
+            | .[] | .server, (.gateways // [])[] end'
         { [[ ! -f $profiles ]] || jq -r "$valid" "$profiles" 2>/dev/null \
               || echo "Profils illisibles ($profiles) : aucun serveur autorisé." >&2; } \
             | sed -E 's#^https://##; s#[/:].*##' | tr 'A-Z' 'a-z' | { grep -xE '[a-z0-9.-]+' || true; } | sort -u >"$list"
@@ -71,7 +77,9 @@ case "$1" in
         ;;
     uninstall)
         # Tunnel encore ouvert : fermé proprement (routes et DNS remis) avant le retrait de l'outil.
-        if [[ -z $root && -x $helper && -e /run/qs-openconnect/pid ]]; then run "$helper" disconnect; fi
+        if [[ -z $root && -x $helper && -e /run/qs-openconnect/pid ]]; then
+            run "$helper" disconnect || echo 'Tunnel non fermé (voir ci-dessus) : outil retiré quand même.' >&2
+        fi
         if [[ -e $helper || -e $policy || -e $servers ]]; then
             run rm -f "$helper" "$policy" "$servers"
             [[ ! -d ${servers%/*} ]] || run rmdir --ignore-fail-on-non-empty "${servers%/*}"

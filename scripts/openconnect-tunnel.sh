@@ -67,7 +67,7 @@ case "${1:-}" in
             [[ -e /sys/class/net/$iface ]] && fail 'Tunnel not started from the panel: stop it where it was started' 4
             rm -f "$run/pid"; echo 'Not connected'; exit 0
         fi
-        kill -INT "$pid"
+        kill -INT "$pid" 2>/dev/null || true   # tombé entre-temps : la boucle suivante le constate
         # Fin de session et vpnc-script : quelques secondes au plus ; au-delà, SIGTERM (même nettoyage, sans attendre le serveur).
         for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
         if kill -0 "$pid" 2>/dev/null; then
