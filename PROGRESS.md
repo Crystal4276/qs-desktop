@@ -2943,7 +2943,7 @@ destiné à une fenêtre sous l'aperçu) : un clic sur verrouiller, se déconnec
 
 À ta demande : sur secteur, entre les seuils 50 % et 80 % du mode Préserver, le noyau ne charge pas (`Not charging`, UPower
 `PendingCharge`), mais le panneau affichait « Connected · Charging » et l'éclair. `Battery.charging` ne retient plus que
-`Charging` ; le nouvel état `plugged` (`Charging` ou `PendingCharge`) garde le réarmement des alertes de batterie faible sur secteur.
+`Charging` (états et alertes : entrée « revue en boucle » ci-dessous).
 - `test-battery.py` : cas « charge retenue par le seuil » ajouté, PASS. Bureau réel rechargé sans erreur ; capture
   `.shots/battery-held.png` : « Connected · Not charging », icône de niveau dans la barre et le panneau.
 
@@ -2960,3 +2960,21 @@ de Material Design en badge (2/3, en bas à droite), entaillée de 1,5/20 comme 
   Bureau réel rechargé (même PID) ; captures `.shots/battery-plug*.png`.
 - **À vérifier à la main** : débrancher → glyphe de niveau seul ; mode Full charge branché → éclair pendant la charge, prise une
   fois pleine.
+
+## Batterie : revue en boucle (2026-12-03)
+
+À ta demande, `/code-review high` en boucle sur les fichiers de la batterie ; chaque constat reproduit par `test-battery.py` sur
+l'ancien code avant correction, un commit par passe. État final (`services/Battery.qml`) :
+- `plugged` = batterie présente et `!UPower.onBattery` (prise en badge ; rien sur un desktop) ; `discharging` = état `Discharging`
+  (UPower 1.91 : `OnBattery` = décharge sans secteur, lu dans `up-daemon.c`), donc aussi un chargeur trop faible.
+- Rouge et alertes seulement en décharge ; alertes réarmées par une vraie charge ou un niveau remonté au-dessus de 40 % (marge des
+  appareils Bluetooth : recharge non vue, en veille), pas par un état passager d'UPower ; évaluées une fois l'appareil prêt
+  (`ready` : pas de fausse alerte à 0 % à l'ouverture de session).
+- Carte : estimation d'autonomie et libellé selon `Battery.discharging`.
+- Jugés négligeables : clignotement d'icône si UPower oscille ou au branchement (reflète UPower), tracé de la prise dans le
+  composant (comme `WifiIcon.qml`), `Battery.plugged` et `Charging.onBattery` (même drapeau natif), `Canvas` inactif dans les
+  lignes Bluetooth. Vérifiés sans défaut : `Canvas` net à l'échelle 1,5, et redessiné au passage d'un écran 1× à 2× (banc Sway
+  à deux écrans). Gardé : alerte renvoyée au débranchement après un bref branchement (ta règle « réarmée en charge »).
+- Tests : `test-battery.py` PASS (décharge, charge, charge retenue, chargeur trop faible et oscillant, batterie déclarée tard,
+  recharge non vue, desktop sans batterie, badge) ; `test-charging.py` : contrôles PASS, arrêt final sur les deux avertissements
+  d'environnement déjà présents (Quickshell à reconstruire pour Qt 6.12.1 ; portail).

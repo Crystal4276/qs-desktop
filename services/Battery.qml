@@ -11,35 +11,35 @@ Singleton {
 
     readonly property bool available: UPower.devices.values.some(d => d.isLaptopBattery)
     readonly property UPowerDevice device: UPower.displayDevice
+    readonly property bool ready: available && (device?.ready ?? false)   // pourcentage chargé (0 avant)
     readonly property int percent: Math.round((device?.percentage ?? 0) * 100)   // percentage : fraction 0–1
     readonly property bool charging: device?.state === UPowerDeviceState.Charging   // charge en cours, pas seulement le secteur
-    readonly property bool plugged: !UPower.onBattery   // sur secteur, même sans charge : prise dans l'icône
-    // En décharge : sur batterie (quel que soit l'état passager d'UPower), ou sur un chargeur trop faible. Seul cas d'alerte et de rouge.
-    readonly property bool discharging: UPower.onBattery || device?.state === UPowerDeviceState.Discharging
+    readonly property bool plugged: available && !UPower.onBattery   // sur secteur, même sans charge : prise dans l'icône
+    // En décharge, sur batterie ou sur un chargeur trop faible (UPower : OnBattery = décharge sans secteur). Seul cas d'alerte et de rouge.
+    readonly property bool discharging: device?.state === UPowerDeviceState.Discharging
     // Seuils de la config Waybar : warning 30 %, critical 15 %.
     readonly property int warningLevel: 30
     readonly property int criticalLevel: 15
-    // Appareils Bluetooth (sans état de charge) : alerte réarmée quand la batterie remonte au-dessus de warningLevel + 10, soit
-    // 40 % (ton choix du 2026-10-27 : absorbe les paliers de 10 % des casques).
+    // Alerte réarmée quand la batterie remonte au-dessus de warningLevel + 10, soit 40 % (ton choix du 2026-10-27 pour les appareils
+    // Bluetooth, sans état de charge : absorbe les paliers de 10 % des casques ; pour le laptop : recharge non vue, en veille).
     readonly property int rearmMargin: 10
     readonly property bool warning: discharging && percent <= warningLevel
 
-    // Alerte (ajout du 2026-10-16) : une notification par seuil franchi pendant la décharge, réarmée par une vraie charge (pas par
-    // un état passager d'UPower, qui oscille sur un chargeur trop faible).
+    // Alerte (ajout du 2026-10-16) : une notification par seuil franchi pendant la décharge, réarmée par une vraie charge ou un niveau
+    // remonté (pas par un état passager d'UPower, qui oscille sur un chargeur trop faible).
     property int alerted: 101   // plus bas seuil déjà signalé pendant cette décharge
-    onAvailableChanged: check()
+    onReadyChanged: check()
     onPercentChanged: check()
     onChargingChanged: check()
     onDischargingChanged: check()
 
     function check(): void {
-        if (!available || device === null)
+        if (!ready)
             return;
-        if (charging) {
+        if (charging || percent > warningLevel + rearmMargin)
             alerted = 101;
-            return;
-        }
-        if (!discharging)
+        // `charging` d'abord : dans onChargingChanged, `discharging` peut encore valoir l'état précédent.
+        if (charging || !discharging)
             return;
         const level = levelOf(percent);
         if (level >= alerted || level === 101)

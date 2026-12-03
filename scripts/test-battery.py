@@ -11,6 +11,7 @@ with tempfile.TemporaryDirectory(prefix='qs-battery-') as temp:
     property bool testOnBattery: true
     property QtObject testDevice: QtObject {
         property bool isLaptopBattery: true
+        property bool ready: true
         property real percentage: .8
         property int state: UPowerDeviceState.Discharging
     }''')
@@ -29,8 +30,11 @@ ShellRoot {
   target: "test"
   function set(percent: int, charge: bool): void { Battery.testOnBattery = !charge; Battery.testDevice.state = charge ? UPowerDeviceState.Charging : UPowerDeviceState.Discharging; Battery.testDevice.percentage = percent / 100; }
   function avail(on: bool): void { Battery.testDevices = on ? [Battery.testDevice] : []; }
+  function loading(): void { Battery.testDevice.ready = false; Battery.testDevice.percentage = 0; }
+  function loaded(percent: int): void { Battery.testDevice.percentage = percent / 100; Battery.testDevice.ready = true; }
+  function desk(): void { Battery.testDevices = []; Battery.testOnBattery = false; }
   function flap(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.Unknown; Battery.testDevice.percentage = percent / 100; }
-  function unknown(percent: int): void { Battery.testOnBattery = true; Battery.testDevice.state = UPowerDeviceState.Unknown; Battery.testDevice.percentage = percent / 100; }
+  function unknown(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.Unknown; Battery.testDevice.percentage = percent / 100; }
   function weak(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.Discharging; Battery.testDevice.percentage = percent / 100; }
   function hold(percent: int): void { Battery.testOnBattery = false; Battery.testDevice.state = UPowerDeviceState.PendingCharge; Battery.testDevice.percentage = percent / 100; }
   function state(): string { return JSON.stringify({percent: Battery.percent, warning: Battery.warning, alerted: Battery.alerted, charging: Battery.charging, plugged: Battery.plugged, badge: module.children[0].badge, color: module.children[0].color.toString()}); }
@@ -46,15 +50,17 @@ ShellRoot {
   def ipc(f,*args):return subprocess.check_output(['qs','ipc','--pid',pid,'call','test',f,*map(str,args)],env=env,text=True).strip()
   def state():return json.loads(ipc('state'))
   assert state()['color']=='#94e2d5',state()
-  # Batterie déclarée après le pourcentage (ouverture de session) : alerte dès qu'elle apparaît.
-  ipc('avail','false');ipc('set',20,'false');time.sleep(.15);assert not (r/'notifications').exists()
-  ipc('avail','true');time.sleep(.15);assert len((r/'notifications').read_text().splitlines())==1
+  # Sans batterie (desktop) : ni prise ni alerte, même hors batterie pour UPower.
+  ipc('desk');time.sleep(.1);assert not state()['plugged'],state()
+  # Ouverture de session : batterie déclarée avant son pourcentage (0 tant que non chargé), pas de fausse alerte à 0 %.
+  ipc('set',20,'false');ipc('loading');ipc('avail','true');time.sleep(.15);assert not (r/'notifications').exists()
+  ipc('loaded',20);time.sleep(.15);assert len((r/'notifications').read_text().splitlines())==1
   for n in (30,29,15,14):ipc('set',n,'false');time.sleep(.15)
   assert state()['color']=='#f38ba8',state()
   notices=[json.loads(x) for x in (r/'notifications').read_text().splitlines()]
   assert len(notices)==2 and '--urgency=normal' in notices[0] and '--urgency=critical' in notices[1],notices
-  # État passager sur batterie (Unknown après débranchement) : toujours rouge, pas d'alerte en double au retour en décharge.
-  ipc('unknown',14);time.sleep(.15);assert state()['color']=='#f38ba8',state()
+  # État passager sur batterie (Unknown après débranchement, OnBattery faux pour UPower) : pas d'alerte en double au retour.
+  ipc('unknown',14);time.sleep(.15)
   ipc('set',14,'false');time.sleep(.15);assert len((r/'notifications').read_text().splitlines())==2
   assert not state()['badge'],state()
   ipc('set',50,'true');time.sleep(.1);st=state();assert st['alerted']==101 and not st['badge'],st
@@ -71,7 +77,10 @@ ShellRoot {
   # UPower qui oscille sur ce chargeur (Unknown ↔ Discharging) : pas d'alerte répétée.
   ipc('flap',14);time.sleep(.15);ipc('weak',14);time.sleep(.15)
   assert len((r/'notifications').read_text().splitlines())==5
-  print('PASS real Battery logic: teal/red, 30% normal, 15% critical, no duplicates, recharge rearm, charge held by the limit is not charging nor red, weak charger alerts without repeats, late battery')
+  # Recharge non vue (veille sur secteur) : retrouvée au-dessus de 40 %, l'alerte est réarmée.
+  ipc('hold',80);time.sleep(.15);ipc('set',30,'false');time.sleep(.15)
+  assert len((r/'notifications').read_text().splitlines())==6
+  print('PASS real Battery logic: teal/red, 30% normal, 15% critical, no duplicates, recharge rearm, charge held by the limit is not charging nor red, weak charger alerts without repeats, late battery, unseen recharge, no battery')
  finally:
   os.killpg(q.pid,signal.SIGTERM);q.wait(timeout=5)
   print((r/'log').read_text())
