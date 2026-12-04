@@ -35,6 +35,8 @@ Singleton {
     property var allowedHosts: []    // serveurs autorisés par l'outil root (liste écrite à l'installation)
 
     readonly property bool connected: available && new RegExp(`\\b${iface}\\b`).test(Network.interfaceNames)
+    // Affiché dans l'onglet VPN (et bouton VPN) : un profil, ou un tunnel monté hors des profils ; pas pour `openconnect` seul.
+    readonly property bool present: available && (profiles.length > 0 || connected)
     property string server: ""       // adresse du tunnel en cours (ligne de commande d'OpenConnect)
     property string address: ""      // IPv4 du tunnel
     property var since: null         // début (Date)

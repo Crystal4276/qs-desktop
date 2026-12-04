@@ -18,7 +18,7 @@ Panel {
     // Onglet de l'ouverture choisi : les vues se construisent ensuite (pas une vue de l'onglet précédent, aussitôt détruite).
     property bool ready: false
     readonly property var tabs: [
-        { key: "vpn", text: "VPN", shown: Vpn.available || OpenConnect.available || NmVpn.present },
+        { key: "vpn", text: "VPN", shown: Vpn.available || OpenConnect.present || NmVpn.present },
         { key: "tailscale", text: "Tailscale", shown: Tailscale.installed },
         { key: "zerotier", text: "ZeroTier", shown: ZeroTier.present }
     ].filter(t => t.shown)
@@ -74,7 +74,7 @@ Panel {
             spacing: Theme.panel.spacing
 
             OpenConnectView {
-                visible: OpenConnect.available
+                visible: OpenConnect.present
             }
 
             NmVpnView {

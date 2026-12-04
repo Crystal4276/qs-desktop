@@ -27,12 +27,6 @@ ColumnLayout {
         wrapMode: Text.Wrap
     }
 
-    PanelSection {
-        visible: OpenConnect.profiles.length === 0
-        text: `No profile: add yours to ${OpenConnect.profilesPath} (README.md)`
-        wrapMode: Text.Wrap
-    }
-
     // Tunnel monté hors des profils (profil retiré du fichier depuis).
     PanelCard {
         visible: OpenConnect.connected && OpenConnect.activeProfile === null

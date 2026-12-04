@@ -5,7 +5,7 @@ import Quickshell
 import Quickshell.Io
 
 // NordVPN (module natif du tray, remplace l'icône de norduserd ; ARCHITECTURE § 7.9). Aucune API : commande `nordvpn`,
-// statut relu toutes les 30 s (5 s onglet NordVPN du panneau VPN affiché ou état transitoire ; plus bas) et après chaque
+// statut relu toutes les 30 s (5 s onglet VPN du panneau VPN affiché ou état transitoire ; plus bas) et après chaque
 // action. Masqué si `nordvpn` est absent ou si tu n'es pas connecté au compte (revérifié toutes les 30 s).
 // Toutes les commandes passent par une seule file (ta demande du 2026-10-20) : une à la fois, dans l'ordre ; une lecture
 // du statut voit donc toujours l'effet de l'action d'avant.
@@ -351,13 +351,13 @@ Singleton {
         cities = copy;
     }
 
-    // Onglet VPN affiché (VpnPanel.qml, NordVPN sous les profils) : temps de connexion et volumes transférés à jour.
-    readonly property bool panelOpen: Network.vpnPanelOpen && Network.vpnTab === "vpn"
+    // Onglet VPN affiché, NordVPN présent (VpnPanel.qml, sous les profils) : temps de connexion et volumes transférés à jour.
+    readonly property bool panelOpen: available && Network.vpnPanelOpen && Network.vpnTab === "vpn"
     onPanelOpenChanged: if (panelOpen) refresh()
     // État transitoire (connexion ou déconnexion en cours, lancée d'ici ou non) : à suivre de près.
     readonly property bool settling: available && !["Connected", "Disconnected", "Paused"].includes(state)
 
-    // Statut toutes les 5 s si l'onglet NordVPN est affiché ou l'état transitoire ; sinon toutes les 30 s (`nordvpn status` à
+    // Statut toutes les 5 s si l'onglet VPN est affiché (NordVPN présent) ou l'état transitoire ; sinon toutes les 30 s (`nordvpn status` à
     // chaque fois), et aussitôt quand l'interface NordVPN apparaît ou disparaît (Network.qml, 2,5 s au plus) : l'icône suit une
     // connexion lancée en ligne de commande. Module masqué (démon pas encore prêt, compte connecté plus tard) : nouvel essai
     // toutes les 30 s.

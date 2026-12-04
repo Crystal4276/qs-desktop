@@ -23,6 +23,12 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   NordVPN connecté, alternance de l'icône, démarrage complet sans nouvel avertissement ; `test-openconnect.py` PASS.
 - Bureau réel : le rechargement à chaud pendant la copie a laissé `Vpn` indéfini (erreurs `Vpn is not defined`) ; relancé
   par `scripts/dev.sh` : démarrage propre, trois barres (piège noté dans `docs/DEVELOPMENT.md`).
+- Revue en boucle (ta demande) :
+  - passe 1 : sans profil, `openconnect` seul ne montre plus l'onglet ni de note « No profile » sans titre au-dessus de NordVPN
+    (`OpenConnect.present` : un profil ou un tunnel ; note supprimée, README.md) ; statut NordVPN relu toutes les 5 s onglet
+    ouvert seulement s'il est présent ; textes et `deps/README.md` (police du bouclier). Écartés après essai sur banc : focus
+    pris par la recherche NordVPN quand un mot de passe est demandé (le champ garde le focus : ouverture, aperçu épinglé,
+    changement d'onglet) ; bas de l'onglet hors d'atteinte sur un écran bas (le cadre défile, écran de 700 px).
 - À tester à la main : connexion KAUST depuis l'onglet VPN (bouclier qui alterne puis vert), déconnexion (atténué).
 
 ## VPN : OpenConnect et VPN de NetworkManager (2026-12-03)
@@ -87,7 +93,7 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   rechargement du bureau tunnel ouvert (tunnel et profil conservés) ; sur terrier : onglets inchangés
   tant qu'`openconnect` n'y est pas installé (constaté, 2026-12-04).
 - terrier équipé (2026-12-04, ton accord) : `openconnect` installé, profil copié du laptop, `openconnect-setup.sh install`.
-  À tester à la main : onglet Profiles à l'ouverture du panneau, première connexion (mot de passe gardé dans le trousseau de
+  À tester à la main : profil KAUST dans l'onglet VPN, première connexion (mot de passe gardé dans le trousseau de
   terrier, Duo).
 
 ## Batterie : note sur la charge en cours (2026-12-03)

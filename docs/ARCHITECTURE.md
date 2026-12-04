@@ -439,7 +439,8 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
 - NordVPN : commande `nordvpn` (pas d'API ni de flux d'événements) : `status` (lignes `Clé: valeur`) lu périodiquement et après chaque action ;
   **une seule file** pour toutes les commandes (une lecture suit chaque action et voit son effet).
 - Onglet VPN (ta demande du 2026-12-04 : un onglet plus compact que NordVPN et Profiles séparés) : profils OpenConnect, puis VPN
-  de NetworkManager, puis NordVPN ; affiché si `openconnect` est installé, si NetworkManager a des profils VPN ou si NordVPN est là.
+  de NetworkManager, puis NordVPN ; affiché si `openconnect` est installé avec un profil (ou un tunnel monté), si NetworkManager
+  a des profils VPN ou si NordVPN est là.
 - NordVPN : carte (état, interrupteur qui reconnecte à la dernière entrée, détails, pause), puis Recent (historique local
   `vpn.json`, pays et ville) / All countries, recherche (focus à l'ouverture). IPC `vpn connect [pays]` (vide : dernier pays) /
   `vpn disconnect` (`$mod+u` / `$mod+i`).

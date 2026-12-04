@@ -89,7 +89,7 @@ Item {
                 || NmVpn.profiles.some(p => p.state === "activating" || p.state === "deactivating")
             readonly property bool lit: busy ? blink : OpenConnect.connected || NmVpn.activeCount > 0
 
-            visible: Vpn.available || Tailscale.installed || ZeroTier.present || OpenConnect.available || NmVpn.present
+            visible: Vpn.available || Tailscale.installed || ZeroTier.present || OpenConnect.present || NmVpn.present
             icon: Vpn.active ? Vpn.icon : ""
             panel: vpnPanel
 

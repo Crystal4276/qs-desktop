@@ -96,7 +96,7 @@ ShellRoot {
             }
 
             OpenConnectView {
-                visible: OpenConnect.available
+                visible: OpenConnect.present
             }
 
             NmVpnView {
