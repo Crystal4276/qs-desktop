@@ -4,10 +4,10 @@ import Quickshell
 import qs.config
 import qs.services
 
-// Panneau VPN (ARCHITECTURE § 7.9 ; ta demande du 2026-11-17 : NordVPN, Tailscale et ZeroTier réunis ; du 2026-12-03 :
-// OpenConnect et VPN de NetworkManager, réunis dans l'onglet Profiles : quatre onglets au plus, cinq déborderaient) : onglets
-// des services présents (pas d'onglets s'il n'y en a qu'un), boutons cochés comme le sélecteur de fonds ; chaque onglet a sa
-// vue (NordVpnView, TailscaleView, ZeroTierView ; Profiles : OpenConnectView puis NmVpnView).
+// Panneau VPN (ARCHITECTURE § 7.9 ; ta demande du 2026-11-17 : NordVPN, Tailscale et ZeroTier réunis ; du 2026-12-04 : profils
+// OpenConnect et NetworkManager au-dessus de NordVPN dans l'onglet VPN, plus compact que des onglets séparés) : onglets des
+// services présents (pas d'onglets s'il n'y en a qu'un), boutons cochés comme le sélecteur de fonds ; chaque onglet a sa vue
+// (VPN : OpenConnectView, NmVpnView puis NordVpnView ; TailscaleView, ZeroTierView).
 // À l'ouverture : l'onglet choisi à la main, sinon le premier VPN actif, sinon le premier.
 Panel {
     id: root
@@ -18,21 +18,20 @@ Panel {
     // Onglet de l'ouverture choisi : les vues se construisent ensuite (pas une vue de l'onglet précédent, aussitôt détruite).
     property bool ready: false
     readonly property var tabs: [
-        { key: "nordvpn", text: "NordVPN", shown: Vpn.available },
+        { key: "vpn", text: "VPN", shown: Vpn.available || OpenConnect.available || NmVpn.present },
         { key: "tailscale", text: "Tailscale", shown: Tailscale.installed },
-        { key: "zerotier", text: "ZeroTier", shown: ZeroTier.present },
-        { key: "profiles", text: "Profiles", shown: OpenConnect.available || NmVpn.present }
+        { key: "zerotier", text: "ZeroTier", shown: ZeroTier.present }
     ].filter(t => t.shown)
     readonly property string current: tabs.some(t => t.key === tab) ? tab : (tabs[0]?.key ?? "")
 
     // Recherche des pays NordVPN : focus à l'ouverture sur son onglet, et en y passant.
-    initialFocus: nordvpn.item?.searchInput ?? frameItem
+    initialFocus: vpn.item?.searchInput ?? frameItem
 
     onVisibleChanged: {
         // Onglet choisi à la main (Network.vpnPicked : le même pour toutes les barres), sinon le premier VPN actif.
         if (visible) {
-            const active = { nordvpn: Vpn.active, tailscale: Tailscale.running, zerotier: ZeroTier.connectedCount > 0,
-                profiles: OpenConnect.connected || OpenConnect.phase !== "" || NmVpn.activeCount > 0 };
+            const active = { vpn: Vpn.active || OpenConnect.connected || OpenConnect.phase !== "" || NmVpn.activeCount > 0,
+                tailscale: Tailscale.running, zerotier: ZeroTier.connectedCount > 0 };
             tab = (tabs.find(t => t.key === Network.vpnPicked) ?? tabs.find(t => active[t.key]) ?? tabs[0])?.key ?? "";
         }
         ready = visible;
@@ -45,7 +44,7 @@ Panel {
             return;
         Network.vpnTab = current;
         // La vue quittée emporte le focus : recherche NordVPN, sinon le cadre (Échap, flèches).
-        Qt.callLater(() => root.visible && (nordvpn.item?.searchInput ?? frameItem)?.forceActiveFocus());
+        Qt.callLater(() => root.visible && (vpn.item?.searchInput ?? frameItem)?.forceActiveFocus());
     }
     Component.onDestruction: Network.setPanelOpen("vpn", root, false)
 
@@ -65,11 +64,32 @@ Panel {
     // Vues construites seulement panneau ouvert sur leur onglet (~150 pays, des centaines de nœuds de sortie possibles ; une
     // barre par écran).
     Loader {
-        id: nordvpn
+        id: vpn
         Layout.fillWidth: true
-        active: root.ready && root.current === "nordvpn"
+        active: root.ready && root.current === "vpn"
         visible: active
-        sourceComponent: NordVpnView {}
+        sourceComponent: ColumnLayout {
+            readonly property Item searchInput: nordvpn.item?.searchInput ?? null
+
+            spacing: Theme.panel.spacing
+
+            OpenConnectView {
+                visible: OpenConnect.available
+            }
+
+            NmVpnView {
+                visible: NmVpn.present
+            }
+
+            // Construite seulement NordVPN présent (liste des pays chargée à sa création).
+            Loader {
+                id: nordvpn
+                Layout.fillWidth: true
+                active: Vpn.available
+                visible: active
+                sourceComponent: NordVpnView {}
+            }
+        }
     }
 
     Loader {
@@ -84,22 +104,5 @@ Panel {
         active: root.ready && root.current === "zerotier"
         visible: active
         sourceComponent: ZeroTierView {}
-    }
-
-    Loader {
-        Layout.fillWidth: true
-        active: root.ready && root.current === "profiles"
-        visible: active
-        sourceComponent: ColumnLayout {
-            spacing: Theme.panel.spacing
-
-            OpenConnectView {
-                visible: OpenConnect.available
-            }
-
-            NmVpnView {
-                visible: NmVpn.present
-            }
-        }
     }
 }

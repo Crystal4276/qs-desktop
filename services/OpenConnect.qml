@@ -4,7 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// OpenConnect (onglet Profiles du panneau VPN, ARCHITECTURE § 7.9), indépendant de NetworkManager. Profils dans un fichier privé, hors
+// OpenConnect (onglet VPN du panneau VPN, ARCHITECTURE § 7.9), indépendant de NetworkManager. Profils dans un fichier privé, hors
 // du dépôt et relu à chaud : ~/.config/qs-desktop.local/openconnect.json. Connexion en deux temps :
 // 1. authentification sans droits : `openconnect --authenticate --non-inter --passwd-on-stdin` ; mot de passe par l'entrée
 //    standard, autres champs du formulaire par le profil (ex. Duo « push ») ; sa sortie (cookie de session, adresse) est lue

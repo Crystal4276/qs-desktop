@@ -78,13 +78,38 @@ Item {
 
         // Modules natifs, après les applications (remplacent l'icône NordVPN, nm-applet, udiskie, blueman ; phase 5).
         // VPN (NordVPN, Tailscale, ZeroTier ; ta demande du 2026-11-17 ; OpenConnect, NetworkManager : 2026-12-03) : icône
-        // NordVPN (bleue connecté, grise en connexion ou en pause), sinon `network-vpn`, atténuée si aucun VPN n'est actif.
+        // NordVPN (bleue connecté, grise en connexion ou en pause), sinon bouclier (ta demande du 2026-12-04) : vert de la charte
+        // avec un tunnel OpenConnect ou NetworkManager, atténué sinon (Tailscale et ZeroTier, toujours allumés, n'y comptent
+        // pas), alternant les deux pendant une connexion ou une déconnexion, au rythme du Bluetooth.
         TrayButton {
+            id: vpnButton
+
+            property bool blink: false
+            readonly property bool busy: OpenConnect.phase !== ""
+                || NmVpn.profiles.some(p => p.state === "activating" || p.state === "deactivating")
+            readonly property bool lit: busy ? blink : OpenConnect.connected || NmVpn.activeCount > 0
+
             visible: Vpn.available || Tailscale.installed || ZeroTier.present || OpenConnect.available || NmVpn.present
-            icon: Vpn.active ? Vpn.icon : "network-vpn"
-            opacity: Vpn.active || Tailscale.running || ZeroTier.connectedCount > 0 || OpenConnect.connected || NmVpn.activeCount > 0
-                ? 1 : Theme.panel.disabledOpacity
+            icon: Vpn.active ? Vpn.icon : ""
             panel: vpnPanel
+
+            Text {
+                anchors.centerIn: parent
+                visible: !Vpn.active
+                text: Theme.icon.vpn
+                font.family: Theme.font.icons
+                font.pixelSize: Theme.bar.trayIconSize
+                color: vpnButton.lit ? Theme.panel.accent : Theme.wifi.glyph
+                opacity: vpnButton.lit ? 1 : Theme.panel.disabledOpacity
+            }
+
+            Timer {
+                running: vpnButton.busy && !Vpn.active
+                repeat: true
+                interval: Theme.bluetooth.busyDuration / 2
+                onTriggered: vpnButton.blink = !vpnButton.blink
+                onRunningChanged: vpnButton.blink = false
+            }
         }
 
         // Réseau (Ethernet et Wi-Fi, ta demande du 2026-11-17) : icône de la connexion principale (Network.primary) — filaire

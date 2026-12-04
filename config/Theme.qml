@@ -276,6 +276,7 @@ Singleton {
         readonly property string microphone: "\uf130"        // OSD (nouveau, 2026-10-16) : nf-fa-microphone
         readonly property string microphoneMuted: "\uf131"   // nf-fa-microphone_slash
         readonly property string search: "\uf002"
+        readonly property string vpn: "\u{f099d}"            // bouton VPN du tray sans NordVPN actif (2026-12-04) : nf-md-shield_lock
         readonly property list<string> backlight: ["\ue38d", "\ue3d3", "\ue3d1", "\ue3cf", "\ue3ce", "\ue3cd", "\ue3ca", "\ue3c8", "\ue39b"]
         // batterie : codes v2 de la config Waybar (U+F578…U+F583) transposés en Nerd Fonts v3 (+0xEFA89), même dessin
         readonly property list<string> battery: ["\u{f0083}", "\u{f007a}", "\u{f007b}", "\u{f007c}", "\u{f007d}", "\u{f007e}", "\u{f007e}", "\u{f007f}", "\u{f0080}", "\u{f0081}", "\u{f0082}", "\u{f0079}"]

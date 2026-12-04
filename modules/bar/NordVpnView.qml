@@ -4,11 +4,12 @@ import Quickshell
 import qs.config
 import qs.services
 
-// Onglet NordVPN du panneau VPN (ARCHITECTURE § 7.9 ; carte comme Tailscale, ta demande du 2026-11-17) : carte (interrupteur :
-// dernière entrée des récents / déconnexion ; détails de la connexion), pause, choix d'un pays puis éventuellement d'une ville.
+// NordVPN dans l'onglet VPN du panneau VPN, sous les profils (ARCHITECTURE § 7.9 ; carte comme Tailscale, ta demande du
+// 2026-11-17) : carte (interrupteur : dernière entrée des récents / déconnexion ; détails de la connexion), pause, choix d'un
+// pays puis éventuellement d'une ville.
 // Onglets Recent / All countries ; la recherche (focus à l'ouverture) affiche tous les pays filtrés, débuts de nom puis débuts
 // de mot d'abord ; Entrée connecte au premier résultat, Échap efface la recherche puis ferme.
-// Construite seulement onglet affiché (VpnPanel.qml).
+// Construite seulement onglet affiché et NordVPN présent (VpnPanel.qml).
 ColumnLayout {
     id: root
 

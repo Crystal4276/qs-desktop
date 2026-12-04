@@ -351,8 +351,8 @@ Singleton {
         cities = copy;
     }
 
-    // Onglet NordVPN affiché (VpnPanel.qml) : temps de connexion et volumes transférés à jour.
-    readonly property bool panelOpen: Network.vpnPanelOpen && Network.vpnTab === "nordvpn"
+    // Onglet VPN affiché (VpnPanel.qml, NordVPN sous les profils) : temps de connexion et volumes transférés à jour.
+    readonly property bool panelOpen: Network.vpnPanelOpen && Network.vpnTab === "vpn"
     onPanelOpenChanged: if (panelOpen) refresh()
     // État transitoire (connexion ou déconnexion en cours, lancée d'ici ou non) : à suivre de près.
     readonly property bool settling: available && !["Connected", "Disconnected", "Paused"].includes(state)

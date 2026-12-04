@@ -4,7 +4,7 @@ import Quickshell
 import qs.config
 import qs.services
 
-// OpenConnect dans l'onglet Profiles du panneau VPN (services/OpenConnect.qml) : une carte par profil (interrupteur, état,
+// OpenConnect dans l'onglet VPN du panneau VPN (au-dessus de NordVPN) (services/OpenConnect.qml) : une carte par profil (interrupteur, état,
 // détails du tunnel) ; à l'allumage, le mot de passe du trousseau, sinon demandé dans la carte (premier, ou refusé : raison
 // affichée), puis l'éventuelle validation MFA (téléphone). Un seul tunnel : les autres profils sont inactifs pendant qu'un
 // tunnel est monté.
@@ -13,10 +13,6 @@ ColumnLayout {
 
     Layout.fillWidth: true
     spacing: Theme.panel.spacing
-
-    PanelSection {
-        text: "OpenConnect"
-    }
 
     PanelSection {
         visible: OpenConnect.error !== ""

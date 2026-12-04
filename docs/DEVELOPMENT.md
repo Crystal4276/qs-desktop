@@ -26,6 +26,8 @@ Savoir-faire pour modifier le bureau sans le casser. Version cible : **Quickshel
 2. Sur le banc, lire **toutes** les lignes WARN/ERROR d'un **démarrage complet**, pas seulement d'un rechargement à chaud (une boucle
    de liaison n'apparaissait qu'au démarrage complet).
 3. Après la copie : instance réelle vivante (`scripts/desktop.sh pid`, `qs log --pid`), 3 barres et 3 fonds (captures `scripts/shot.sh`).
+   Plusieurs fichiers copiés : le rechargement à chaud peut partir avant la fin de la copie (2026-12-04 : `Vpn is not defined`
+   après « Configuration Loaded ») ; toute erreur de ce genre → `scripts/dev.sh` (démarrage complet).
 4. Si les écrans ou les espaces sont touchés : `scripts/test-outputs.sh sway` et `scripts/test-outputs.sh hyprland` (0 échec).
 5. Un banc ne prouve pas le focus clavier : vérifier l'ouverture des popups sur la vraie session avant d'annoncer un succès.
 6. **Revue en boucle** (quand demandée) : `/code-review high` sur les fichiers entiers, chaque constat reproduit sur banc avant

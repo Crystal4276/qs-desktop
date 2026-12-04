@@ -260,8 +260,8 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Network` | débit, connexions NetworkManager | `/proc/net`, `Quickshell.Networking`, `nmcli` (détails, création des profils Wi-Fi entreprise) |
 | `Tailscale`, `ZeroTier` | onglets du panneau VPN | `tailscale`, `zerotier-cli` ; `Poller`, `CliRunner` |
 | `Vpn` | NordVPN | `nordvpn` (une seule file de commandes) |
-| `OpenConnect` | profils OpenConnect (onglet Profiles du panneau VPN) | `openconnect --authenticate` sans droits, `pkexec` + outil root `openconnect-tunnel`, interface du tunnel (`Network`), `ip` |
-| `NmVpn` | VPN de NetworkManager (onglet Profiles) | `nmcli` ; `Poller`, `CliRunner` |
+| `OpenConnect` | profils OpenConnect (onglet VPN du panneau VPN) | `openconnect --authenticate` sans droits, `pkexec` + outil root `openconnect-tunnel`, interface du tunnel (`Network`), `ip` |
+| `NmVpn` | VPN de NetworkManager (onglet VPN) | `nmcli` ; `Poller`, `CliRunner` |
 | `Bluez` | Bluetooth | `Quickshell.Bluetooth` ; `bluetoothctl` (appairage) |
 | `Disks` | disques amovibles | `busctl`, `gdbus monitor`, `udisksctl` |
 | `Notifs` | serveur de notifications | `Quickshell.Services.Notifications` |
@@ -427,20 +427,23 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
 - Montage automatique et notifications comme udiskie ; volumes système (`HintSystem`, `HintIgnore`) ignorés.
 - Icône visible seulement avec un disque branché ; disque LUKS branché : le panneau s'ouvre avec le champ prêt (pas au démarrage).
 
-### 7.9 VPN (tray) : NordVPN, Tailscale, ZeroTier, Profiles (OpenConnect, NetworkManager)
+### 7.9 VPN (tray) : VPN (OpenConnect, NetworkManager, NordVPN), Tailscale, ZeroTier
 
-- Un bouton (icône NordVPN connecté, en connexion ou en pause, sinon `network-vpn`, atténuée sans VPN actif), un panneau à onglets des services présents ;
+- Un bouton (icône NordVPN connecté, en connexion ou en pause ; sinon bouclier `nf-md-shield_lock`, vert de la charte avec un
+  tunnel OpenConnect ou NetworkManager, atténué sans, alternant pendant une connexion : Tailscale et ZeroTier, toujours
+  allumés, n'y comptent pas ; ta demande du 2026-12-04), un panneau à onglets des services présents ;
   à l'ouverture, l'onglet choisi à la main, sinon le premier VPN actif.
 - Tailscale (`status --json`, `debug prefs` ; actions grâce à `--operator=$USER`, à faire à la main) / ZeroTier (`zerotier-cli -j`
   avec le jeton copié dans `~/.zeroTierOneAuthToken` par l'étape ZeroTier d'`install.sh` ; sinon interfaces `zt*` en lecture
   seule) : relus toutes les 5 s onglet affiché, 60 s sinon (icône du tray).
 - NordVPN : commande `nordvpn` (pas d'API ni de flux d'événements) : `status` (lignes `Clé: valeur`) lu périodiquement et après chaque action ;
   **une seule file** pour toutes les commandes (une lecture suit chaque action et voit son effet).
-- Onglet NordVPN : carte (état, interrupteur qui reconnecte à la dernière entrée, détails, pause), puis Recent (historique local
-  `vpn.json`, pays et ville) / All countries, recherche. IPC `vpn connect [pays]` (vide : dernier pays) / `vpn disconnect` (`$mod+u` / `$mod+i`).
-- Onglet NordVPN masqué si `nordvpn` est absent ou le compte non connecté (bouton VPN masqué sans aucun service VPN). **Jamais d'action réelle en test** (`docs/DEVELOPMENT.md`).
-- Onglet Profiles (ta demande du 2026-12-03 ; cinq onglets déborderaient, quatre au plus) : profils OpenConnect, puis VPN de
-  NetworkManager ; affiché si `openconnect` est installé ou si NetworkManager a des profils VPN.
+- Onglet VPN (ta demande du 2026-12-04 : un onglet plus compact que NordVPN et Profiles séparés) : profils OpenConnect, puis VPN
+  de NetworkManager, puis NordVPN ; affiché si `openconnect` est installé, si NetworkManager a des profils VPN ou si NordVPN est là.
+- NordVPN : carte (état, interrupteur qui reconnecte à la dernière entrée, détails, pause), puis Recent (historique local
+  `vpn.json`, pays et ville) / All countries, recherche (focus à l'ouverture). IPC `vpn connect [pays]` (vide : dernier pays) /
+  `vpn disconnect` (`$mod+u` / `$mod+i`).
+- NordVPN masqué si `nordvpn` est absent ou le compte non connecté (bouton VPN masqué sans aucun service VPN). **Jamais d'action réelle en test** (`docs/DEVELOPMENT.md`).
 - OpenConnect (`services/OpenConnect.qml`), **indépendant de NetworkManager** (ni `networkmanager-openconnect`, ni profil NM) :
   - Profils privés : `~/.config/qs-desktop.local/openconnect.json` (liste ; `name`, `server`, `protocol`, `user`, `group`,
     `formEntries` au format de `--form-entry`, `gateways` : passerelles où le portail renvoie ; README.md), relus à chaud,

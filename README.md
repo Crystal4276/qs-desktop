@@ -97,7 +97,7 @@ Autre distribution qu'Arch : pas encore prévue (paquets à installer soi-même 
 
 | Logiciel | Commande | Remarque |
 |---|---|---|
-| NordVPN | `paru -S nordvpn-bin`, puis `sudo systemctl enable --now nordvpnd`, `sudo usermod -aG nordvpn $USER`, `nordvpn login` | onglet NordVPN du panneau VPN masqué sans lui |
+| NordVPN | `paru -S nordvpn-bin`, puis `sudo systemctl enable --now nordvpnd`, `sudo usermod -aG nordvpn $USER`, `nordvpn login` | NordVPN masqué dans l'onglet VPN du panneau VPN sans lui |
 | Plex Media Server | `paru -S plex-media-server`, puis `sudo systemctl enable --now plexmediaserver` | |
 | RustDesk | `paru -S rustdesk-bin` | |
 
@@ -113,7 +113,7 @@ Les réglages conservés directement dans le BIOS sont documentés dans les note
 
 ## VPN OpenConnect (facultatif)
 
-Onglet Profiles du panneau VPN (Cisco AnyConnect, GlobalProtect, Pulse, Fortinet…), sans NetworkManager :
+Onglet VPN du panneau VPN, au-dessus de NordVPN (Cisco AnyConnect, GlobalProtect, Pulse, Fortinet…), sans NetworkManager :
 
 1. `sudo pacman -S openconnect` (tire `vpnc`, dont `vpnc-script` règle routes et DNS) ;
 2. profils dans `~/.config/qs-desktop.local/openconnect.json` (privé, jamais dans le dépôt ; relu à chaud), par exemple :

@@ -10,6 +10,21 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## VPN : onglet unique et icône du tray (2026-12-04)
+
+- Ta demande : profils (OpenConnect, NetworkManager) et NordVPN dans un même onglet **VPN**, profils en haut ; trois onglets
+  (VPN, Tailscale, ZeroTier). En-tête « OpenConnect » retiré (la carte du profil suffit). NordVPN construit seulement s'il
+  est présent ; recherche des pays focalisée à l'ouverture, comme avant.
+- Icône du tray sans NordVPN actif : bouclier `nf-md-shield_lock` (`Theme.icon.vpn`, ton choix), vert de la charte
+  (`Theme.panel.accent`) avec un tunnel OpenConnect ou NetworkManager, atténué sans, alternant pendant une connexion (rythme
+  du Bluetooth). Tailscale et ZeroTier, toujours allumés sur terrier, n'y comptent plus : c'est ce qui rendait l'ancienne
+  icône pleine en permanence. NordVPN actif : son icône, comme avant.
+- Vérifié sur banc (Sway headless, faux `nordvpn` en lecture seule, faux tunnel) : onglets, panneau déconnecté / tunnel /
+  NordVPN connecté, alternance de l'icône, démarrage complet sans nouvel avertissement ; `test-openconnect.py` PASS.
+- Bureau réel : le rechargement à chaud pendant la copie a laissé `Vpn` indéfini (erreurs `Vpn is not defined`) ; relancé
+  par `scripts/dev.sh` : démarrage propre, trois barres (piège noté dans `docs/DEVELOPMENT.md`).
+- À tester à la main : connexion KAUST depuis l'onglet VPN (bouclier qui alterne puis vert), déconnexion (atténué).
+
 ## VPN : OpenConnect et VPN de NetworkManager (2026-12-03)
 
 - Validation préalable en ligne de commande (AnyConnect, MFA Duo `push`) : authentification sans droits, tunnel par `pkexec`

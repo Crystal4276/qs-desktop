@@ -9,8 +9,8 @@ import qs.services
 import qs.modules.bar
 import qs.config
 
-// Banc du test OpenConnect (scripts/test-openconnect.py) : services réels, Network factice, onglet Profiles affiché comme dans
-// le panneau VPN (VpnPanel.qml), pour les vérifications de texte et les captures.
+// Banc du test OpenConnect (scripts/test-openconnect.py) : services réels, Network factice, profils de l'onglet VPN affichés comme
+// dans le panneau VPN (VpnPanel.qml), pour les vérifications de texte et les captures.
 ShellRoot {
     id: root
 
@@ -89,10 +89,10 @@ ShellRoot {
             id: column
             anchors { left: parent.left; right: parent.right; top: parent.top; margins: Theme.panel.padding }
 
-            // Onglets du panneau VPN avec les quatre onglets possibles (largeur du panneau ; cinq déborderaient).
+            // Onglets du panneau VPN avec les trois onglets possibles (largeur du panneau).
             PanelTabs {
-                model: ["NordVPN", "Tailscale", "ZeroTier", "Profiles"].map(t => ({ key: t, text: t }))
-                current: "Profiles"
+                model: ["VPN", "Tailscale", "ZeroTier"].map(t => ({ key: t, text: t }))
+                current: "VPN"
             }
 
             OpenConnectView {

@@ -105,6 +105,9 @@ Composants propres : calendrier (`Theme.calendar`), Wi-Fi (`Theme.wifi`, glyphe 
 (prise en badge, voir plus haut), Bluetooth
 (`Theme.bluetooth`), panneau réseau (`Theme.network`, graphe du trafic), curseurs (`Theme.slider`), niveau des entrées audio
 (`Theme.levelMeter`), panneau de réglages (`Theme.quickSettings`), croix d'effacement des champs de recherche.
+Bouton VPN du tray sans NordVPN actif (`Theme.icon.vpn`, bouclier `nf-md-shield_lock`, 32 px) : couleur du glyphe Wi-Fi
+atténuée (`disabledOpacity`) sans tunnel, `Theme.panel.accent` avec un tunnel, les deux en alternance pendant une connexion
+(rythme du Bluetooth).
 
 `Theme.audio` : icônes Papirus des sorties (`audio-speakers` pour les DAC/enceintes, `audio-headphones` pour les casques),
 partagées par les panneaux et le retour de bascule ; durée de ce retour : 3 secondes.

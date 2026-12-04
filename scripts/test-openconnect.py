@@ -371,7 +371,7 @@ exit 0
             servers.parent.mkdir()
             (work / 'servers.new').write_text('vpn.example.org\nlab.example.net\n')
             os.replace(work / 'servers.new', servers)
-            ipc('setPanel', 'true', 'profiles')
+            ipc('setPanel', 'true', 'vpn')
             wait_for(lambda: snap()['allowed'] == ['vpn.example.org', 'lab.example.net'], what='allowed servers read on panel open')
             ipc('setPanel', 'false', '')
             secret = work / 'secret-vpn.example.org_alice'
@@ -416,7 +416,7 @@ exit 0
             assert (work / 'oc-password').read_text().strip() == 'wrong'
 
             # Annulation pendant l'attente (validation MFA) : processus arrêté, aucune erreur.
-            ipc('setPanel', 'true', 'profiles')
+            ipc('setPanel', 'true', 'vpn')
             ipc('connect', 'Campus', 'slow')
             wait_for(lambda: snap()['phase'] == 'auth', what='auth phase')
             ipc('cancel')
@@ -676,7 +676,7 @@ exit 0
             assert [(p['name'], p['type'], p['state']) for p in s['nm']] == [
                 ('Home WG', 'wireguard', 'activated'), ('Lab', 'vpn', ''), ('Office: Paris', 'vpn', '')], s['nm']
             assert s['nmActive'] == 1
-            ipc('setPanel', 'true', 'profiles')
+            ipc('setPanel', 'true', 'vpn')
             ipc('nmSet', '22222222-2222-2222-2222-222222222222', 'true')
             wait_for(lambda: snap()['nmActive'] == 2, what='nm up')
             assert '--wait 60 connection up uuid 22222222-2222-2222-2222-222222222222' in (work / 'nmcli.log').read_text()
