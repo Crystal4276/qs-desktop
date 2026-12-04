@@ -15,7 +15,9 @@ with tempfile.TemporaryDirectory(prefix='qs-zerotier-test-') as tmp:
     binaries.mkdir()
     source = (REPO / 'scripts/system-setup.sh').read_text().replace(
         'dir=/var/lib/zerotier-one/networks.d', f'dir={root}/networks.d').replace(
-        '/var/lib/zerotier-one/authtoken.secret', str(root / 'token'))
+        '/var/lib/zerotier-one/authtoken.secret', str(root / 'token')).replace(
+        '/etc/ufw/ufw.conf', str(root / 'ufw.conf')).replace('/var/lib/qs-desktop/system-setup', str(root / 'state'))
+    (root / 'ufw.conf').write_text('ENABLED=no\n')
     (root / 'token').write_text('test-token\n')
     helper = root / 'scripts/system-setup.sh'
     helper.write_text(source)
@@ -32,6 +34,13 @@ esac''',
 if [ "$1 $2" = '-j info' ]; then if [ -e "$TEST_ROOT/offline" ]; then echo '{"online":false}'; else echo '{"online":true}'; fi; exit; fi
 if [ "$1" = status ]; then echo '200 info 1234567890 ONLINE'; exit; fi
 cat "$TEST_ROOT/response"''',
+        # Pare-feu simulé : règles ajoutées dans « rules », jamais le vrai ufw.
+        'ufw': '''echo "ufw $*" >> "$TEST_ROOT/calls"
+case "$1" in
+show) touch "$TEST_ROOT/rules"; cat "$TEST_ROOT/rules";;
+allow) echo "ufw $*" >> "$TEST_ROOT/rules";;
+--force) shift 2; grep -vF -- "ufw $*" "$TEST_ROOT/rules" > "$TEST_ROOT/rules.tmp"; mv "$TEST_ROOT/rules.tmp" "$TEST_ROOT/rules";;
+esac''',
     }.items():
         file = binaries / name
         file.write_text('#!/bin/sh\n' + body + '\n')
@@ -70,6 +79,18 @@ cat "$TEST_ROOT/response"''',
     assert membership.stat().st_mtime_ns == before
     calls = (root / 'calls').read_text()
     assert 'cli join' not in calls and 'systemctl start' not in calls and 'systemctl enable' not in calls
+    assert 'ufw' not in calls   # UFW inactif : pare-feu pas touché
+    # UFW actif : UDP 9993 entrant (liaison directe) ajouté une fois, retiré par uninstall.
+    (root / 'ufw.conf').write_text('ENABLED=yes\n')
+    (root / 'calls').unlink()
+    assert run('zerotier', NETWORK).returncode == 0
+    assert 'ufw allow 9993/udp comment qs-desktop-zerotier' in (root / 'calls').read_text()
+    (root / 'calls').unlink()
+    assert run('zerotier', NETWORK).returncode == 0
+    assert 'ufw allow' not in (root / 'calls').read_text()
+    result = run('uninstall')
+    assert result.returncode == 0 and (root / 'rules').read_text() == '', result.stdout + result.stderr
+    (root / 'ufw.conf').write_text('ENABLED=no\n')
     # État OK mis en cache : ne pas annoncer prêt quand le nœud est hors ligne.
     helper.write_text(source.replace('SECONDS + 60', 'SECONDS + 1'))
     (root / 'offline').touch()
@@ -77,7 +98,8 @@ cat "$TEST_ROOT/response"''',
     assert membership.read_bytes() == b'existing binary configuration'
     settings = (root / 'networks.d' / (NETWORK + '.local.conf')).read_text()
     assert all(setting in settings for setting in ['allowDefault=0', 'allowDNS=0', 'allowGlobal=0'])
-print('PASS ZeroTier : simulation, validation, états réseau, autorisation, persistance et idempotence isolées')
+print('PASS ZeroTier : simulation, validation, états réseau, autorisation, persistance et idempotence isolées, '
+      'UDP 9993 ouvert si UFW actif (une fois, retiré au retrait)')
 
 # Le même chemin de provisioning qu'install.sh doit fonctionner après un clone sans fichier local.
 with tempfile.TemporaryDirectory(prefix='qs-zerotier-provisioning-') as tmp:

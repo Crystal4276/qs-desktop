@@ -54,7 +54,7 @@ default) echo "DEFAULT_INPUT_POLICY=\\"DROP\\"" > "$TEST_ROOT/default";;
 --force) case "$2" in
   enable) echo ENABLED=yes > "$TEST_ROOT/ufw.conf";;
   disable) echo ENABLED=no > "$TEST_ROOT/ufw.conf";;
-  delete) sed -i '/port 22 /d' "$TEST_ROOT/user.rules";;
+  delete) shift 2; grep -vF -- "ufw $*" "$TEST_ROOT/user.rules" > "$TEST_ROOT/rules.tmp"; mv "$TEST_ROOT/rules.tmp" "$TEST_ROOT/user.rules";;
   esac;;
 esac""",
     }.items():
@@ -78,12 +78,13 @@ esac""",
 
     run('--dry-run', 'ssh-server')
     assert 'sudo ' not in calls() and not (root / 'state').exists() and state() == originals
-    # UFW inactif : activé avant sshd, entrant refusé, ZeroTier (22, 445) et VM ouverts.
+    # UFW inactif : activé avant sshd, entrant refusé, ZeroTier (22, 445, liaison directe 9993) et VM ouverts.
     run('ssh-server')
     log = calls()
     assert log.index('ufw --force enable') < log.index('systemctl start sshd.service'), log
     rules = (root / 'user.rules').read_text()
-    for rule in ('allow in on zt+ to any port 22 proto tcp', 'allow in on zt+ to any port 445 proto tcp', 'allow in on virbr+'):
+    for rule in ('allow in on zt+ to any port 22 proto tcp', 'allow in on zt+ to any port 445 proto tcp', 'allow 9993/udp',
+                 'allow in on virbr+'):
         assert rule in rules, rules
     assert 'DROP' in (root / 'default').read_text() and (root / 'ufw.conf').read_text() == 'ENABLED=yes\n'
     for unit in ('ufw.service', 'sshd.service'):
@@ -101,12 +102,16 @@ esac""",
     assert not list(root.glob('enabled-*')) and not (root / 'active-sshd.service').exists()
     (root / 'active-ufw.service').unlink()
     assert 'ufw --force disable' in calls()
-    # UFW déjà actif (réglé à la main) : seule la règle SSH s'ajoute et repart au retrait ; pare-feu laissé actif.
+    # UFW déjà actif (réglé à la main) : seules les règles SSH et ZeroTier s'ajoutent et repartent au retrait ; pare-feu
+    # laissé actif.
     (root / 'ufw.conf').write_text('ENABLED=yes\n')
     run('ssh-server')
     log = calls()
     assert 'ufw --force enable' not in log and 'ufw default' not in log and 'virbr+' not in log
-    assert 'port 22' in (root / 'user.rules').read_text()
+    rules = (root / 'user.rules').read_text()
+    assert 'port 22' in rules and 'allow 9993/udp' in rules, rules
+    run('ssh-server')
+    assert 'ufw allow' not in calls()
     run('uninstall')
     assert (root / 'user.rules').read_text() == originals['user.rules']
     assert (root / 'ufw.conf').read_text() == 'ENABLED=yes\n'

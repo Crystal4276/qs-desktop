@@ -24,6 +24,7 @@
 #         system-setup.sh [--dry-run] reflector   miroirs Arch rapides et récents, renouvelés chaque semaine
 #         system-setup.sh [--dry-run] samba       partages personnels et Nemo via libvirt et ZeroTier ; UFW si actif
 #         system-setup.sh [--dry-run] ssh-server  sshd activé, port 22 ouvert par UFW sur ZeroTier seulement (UFW activé si besoin)
+#                                                 et UDP 9993 (liaison directe ZeroTier, aussi par l'étape zerotier si UFW actif)
 #         system-setup.sh [--dry-run] client-retention
 #                                                 machine cliente : journal systemd gardé jusqu'à la veille, cache pacman
 #                                                 limité à la version installée et à une précédente (paccache)
@@ -486,6 +487,23 @@ do_thunderbird_theme() {
     rm -f "$tmp"
 }
 
+# UFW actif : UDP 9993 entrant (port principal de ZeroTier), recommandé par ZeroTier pour qu'un pair joigne la machine
+# directement. Sans liaison directe, tout passe par un relais lointain : 177 ms au lieu de 2 ms (2026-12-04).
+ufw_allow_zerotier() {
+    local rules
+    if [[ -n "$dry" ]]; then
+        echo '+ UFW actif : autoriser UDP 9993 entrant (liaison directe ZeroTier) si la règle manque'
+        return
+    fi
+    rules="$(as_root env LC_ALL=C ufw show added)" || return 1
+    if grep -Eq '^ufw allow 9993/udp( comment .*)?$' <<<"$rules"; then
+        echo '= UFW : liaison directe ZeroTier déjà autorisée'
+    else
+        run ufw allow 9993/udp comment qs-desktop-zerotier
+        recorded ufw-zerotier 9993 || record ufw-zerotier 9993
+    fi
+}
+
 do_zerotier() {
     local id="${1:-}" dir=/var/lib/zerotier-one/networks.d ready="" output deadline token=""
     [[ "$id" =~ ^[0-9a-f]{16}$ ]] || return 2
@@ -500,6 +518,9 @@ do_zerotier() {
         run install -d -m 700 "$dir"
         printf 'allowManaged=1\nallowGlobal=0\nallowDefault=0\nallowDNS=0\n' | sudo tee "$dir/$id.local.conf" >/dev/null
         run touch "$dir/$id.conf"
+    fi
+    if command -v ufw >/dev/null && grep -qx 'ENABLED=yes' /etc/ufw/ufw.conf; then
+        ufw_allow_zerotier || return 1
     fi
     systemctl is-enabled --quiet zerotier-one.service || run systemctl enable zerotier-one.service || return 1
     systemctl is-active --quiet zerotier-one.service || run systemctl start zerotier-one.service || return 1
@@ -533,7 +554,8 @@ do_zerotier() {
 }
 
 # Serveur SSH des machines clientes (alias « laptop » du desktop) : mots de passe permis, port 22 ouvert par UFW sur
-# ZeroTier seulement. UFW inactif : activé ici (entrant refusé), avec ZeroTier (SSH, SMB) et les VM libvirt (virbr+) ouverts.
+# ZeroTier seulement. UFW inactif : activé ici (entrant refusé), avec ZeroTier (SSH, SMB, liaison directe UDP 9993) et les VM
+# libvirt (virbr+) ouverts.
 do_ssh_server() {
     local rules file
     systemctl cat sshd.service >/dev/null 2>&1 || { echo "- openssh absent : serveur SSH ignoré (deps/apps.txt)"; return; }
@@ -551,12 +573,14 @@ do_ssh_server() {
                 echo '= UFW : accès SSH ZeroTier déjà autorisé'
             fi
         fi
+        ufw_allow_zerotier || return 1
     else
         # Règles et politique d'origine sauvegardées : le retrait les remet telles quelles.
         for file in /etc/default/ufw /etc/ufw/ufw.conf /etc/ufw/user.rules /etc/ufw/user6.rules; do backup_once "$file"; done
         run ufw default deny incoming
         run ufw allow in on zt+ to any port 22 proto tcp comment qs-desktop-ssh-zerotier
         run ufw allow in on zt+ to any port 445 proto tcp comment qs-desktop-samba-zerotier
+        run ufw allow 9993/udp comment qs-desktop-zerotier
         run ufw allow in on virbr+ comment qs-desktop-libvirt
         run ufw --force enable
         record ufw-enable -
@@ -611,6 +635,7 @@ do_uninstall() {
             timer-enable|unit-enable) run systemctl disable "$target" || true ;;
             ufw-samba) run ufw --force delete allow in on "$target" to any port 445 proto tcp || return 1 ;;
             ufw-ssh) run ufw --force delete allow in on "$target" to any port 22 proto tcp || return 1 ;;
+            ufw-zerotier) run ufw --force delete allow "$target/udp" || return 1 ;;
             ufw-enable) run ufw --force disable || return 1 ;;
             net) run virsh -c qemu:///system net-autostart --disable "$target" || true ;;
         esac

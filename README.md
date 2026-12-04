@@ -180,8 +180,9 @@ préparée, mais aucune autorisation interactive n'est lancée : la commande `ss
 Une machine où `terrier-zt` est configuré est cliente du desktop : avec les étapes système, l'installateur y active
 aussi `sshd` (`scripts/system-setup.sh ssh-server`). Mots de passe acceptés, mais le port 22 n'est ouvert que sur
 ZeroTier (`zt+`), par UFW. UFW inactif : l'installateur l'active d'abord, entrant refusé, en ouvrant SSH (22) et SMB (445)
-sur `zt+` et tout l'entrant des VM libvirt (`virbr+` : DHCP, DNS, partages) ; un service entrant hors ZeroTier (jeu en
-réseau local, par exemple) demande alors sa propre règle UFW. UFW déjà actif : seule la règle TCP 22 sur `zt+` s'ajoute.
+sur `zt+`, UDP 9993 (liaison directe ZeroTier, ci-dessous) et tout l'entrant des VM libvirt (`virbr+` : DHCP, DNS, partages) ; un service entrant hors ZeroTier (jeu en
+réseau local, par exemple) demande alors sa propre règle UFW. UFW déjà actif : seules la règle TCP 22 sur `zt+` et UDP 9993
+s'ajoutent.
 sshd n'est jamais activé sans UFW. `--uninstall` avec retrait système remet UFW (état, politique, règles) et sshd dans
 leur état d'origine. Le desktop n'est pas concerné : son sshd reste réglé à la main.
 
@@ -213,6 +214,11 @@ Une nouvelle adhésion refuse DNS, routes publiques et route Internet par défau
 Les adhésions préexistantes sont conservées. Autoriser le Node ID affiché dans les membres du réseau
 sur ZeroTier Central ; service actif et requête de jonction ne prouvent pas la connectivité.
 Sans autorisation ou réseau disponible, l'installateur affiche un rappel et conserve la configuration.
+UFW actif : UDP 9993 entrant est autorisé (port de ZeroTier, son protocole chiffré seulement), comme le recommande
+ZeroTier pour qu'un pair joigne la machine directement. Sans liaison directe, ZeroTier passe par un relais lointain
+(177 ms par aller-retour au lieu de 2 ms) et Samba devient très lent. Contrôle : `zerotier-cli peers` montre `DIRECT`.
+Un réseau qui filtre le trafic entre ses machines (celui du campus KAUST : ping seul) l'empêche quand même ; le VPN de
+l'établissement peut alors porter la liaison directe.
 `--no-system` ignore le provisioning ; `--no-packages` nécessite un ZeroTier déjà installé.
 Le retrait du bureau conserve actuellement les adhésions et le service ZeroTier.
 Les ajouts n'activent ni Avahi ni serveur iperf3 ; sshd seulement sur une machine cliente, par ZeroTier (ci-dessus).

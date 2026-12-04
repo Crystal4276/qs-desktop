@@ -10,6 +10,24 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## ZeroTier : liaison directe, Samba lent (2026-12-04)
+
+- Constat (ta question) : Samba du laptop très lent par ZeroTier. Les deux machines se voyaient en `RELAY` : relais ZeroTier
+  lointain, 177 ms par aller-retour (2 ms en direct). Cause : le réseau du campus filtre le trafic entre ses machines
+  (ping seul ; UDP et TCP du laptop vers terrier perdus, pare-feu de terrier ouvert, vérifié le 2026-12-04). Le laptop sort
+  aussi par plusieurs adresses publiques (NAT qui change de port) et son UFW refusait l'UDP 9993 entrant. Par le VPN KAUST,
+  Samba ne répond pas sur l'adresse du campus (écoute sur `zt*` seulement, voulu) ; le routage était bon.
+- Correction : UDP 9993 entrant sur le laptop (`ufw allow 9993/udp`, à la main, ton accord) ; ZeroTier relancé sur terrier
+  par `pkexec` ; `DIRECT` par l'adresse filaire du laptop **à travers le VPN KAUST**, ping ZeroTier ~2 ms. VPN déconnecté :
+  retour au relais (filtrage du campus) ; rôle exact de la règle UFW non isolé (posée juste avant la relance). Une
+  indication `try` dans `local.conf` a été essayée puis retirée : inutile.
+- Dépôt : `scripts/system-setup.sh` ouvre UDP 9993 si UFW est actif (étape zerotier) ou quand l'étape ssh-server l'active,
+  retrait par `--uninstall` ; `test-ssh-server.py`, `test-zerotier.py` (contre-épreuves sur l'ancien script), `test-samba.py`,
+  `test-install.py` : 0 échec. README.md à jour. La règle du laptop, posée à la main, n'est pas dans son registre (laissée
+  au retrait).
+- À tester à la main : vitesse de Samba par ZeroTier, VPN KAUST monté ; liaison directe retrouvée seule après une
+  reconnexion du VPN, sans relancer ZeroTier (`zerotier-cli peers`).
+
 ## VPN : onglet unique et icône du tray (2026-12-04)
 
 - Ta demande : profils (OpenConnect, NetworkManager) et NordVPN dans un même onglet **VPN**, profils en haut ; trois onglets
