@@ -70,7 +70,10 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     désinstallation.
 - À tester à la main : connexion après la liste des serveurs (certificat vérifié par le système, sans empreinte) ;
   rechargement du bureau tunnel ouvert (tunnel et profil conservés) ; sur terrier : onglets inchangés
-  tant qu'`openconnect` n'y est pas installé.
+  tant qu'`openconnect` n'y est pas installé (constaté, 2026-12-04).
+- terrier équipé (2026-12-04, ton accord) : `openconnect` installé, profil copié du laptop, `openconnect-setup.sh install`.
+  À tester à la main : onglet Profiles à l'ouverture du panneau, première connexion (mot de passe gardé dans le trousseau de
+  terrier, Duo).
 
 ## Batterie : note sur la charge en cours (2026-12-03)
 
