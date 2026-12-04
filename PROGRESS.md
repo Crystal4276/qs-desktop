@@ -25,8 +25,13 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   retrait par `--uninstall` ; `test-ssh-server.py`, `test-zerotier.py` (contre-épreuves sur l'ancien script), `test-samba.py`,
   `test-install.py` : 0 échec. README.md à jour. La règle du laptop, posée à la main, n'est pas dans son registre (laissée
   au retrait).
-- À tester à la main : vitesse de Samba par ZeroTier, VPN KAUST monté ; liaison directe retrouvée seule après une
-  reconnexion du VPN, sans relancer ZeroTier (`zerotier-cli peers`).
+- Reconnexion du VPN : ZeroTier, déjà lié à la nouvelle adresse, est resté plus de 4 min sur le relais (aucune liaison
+  retentée, alors que l'UDP passait par le VPN) ; relancé, `DIRECT` en quelques secondes, 2 ms par le filaire. Choix (ta
+  décision : rien à la main) : l'outil root `openconnect-tunnel` relance ZeroTier une fois le tunnel monté
+  (`systemctl --no-block try-restart`, seulement s'il tourne) ; `test-openconnect.py` (contre-épreuve sur l'ancien outil).
+- Vérifié le 2026-12-04 : déconnexion puis connexion KAUST depuis le panneau ; ZeroTier relancé au tunnel monté, `DIRECT`
+  par le filaire du laptop en une seconde, 2,6 ms, sans mot de passe. Reste : vitesse de Samba ressentie ; laptop
+  (`git pull` puis `scripts/openconnect-setup.sh install`).
 
 ## VPN : onglet unique et icône du tray (2026-12-04)
 

@@ -90,6 +90,8 @@ def helper_test(work):
     bindir = work / 'bin'
     bindir.mkdir()
     fake_openconnect(bindir, work)
+    # systemctl factice : jamais de vrai service relancé.
+    write_exe(bindir / 'systemctl', f'echo "$*" >> {shlex.quote(str(work))}/systemctl.log\n')
     run = work / 'run'
     source = (REPO / 'scripts/openconnect-tunnel.sh').read_text()
     # Chemins système vers le dossier de test ; contrôle du binaire remplacé (le faux openconnect est un script bash) ;
@@ -144,6 +146,9 @@ def helper_test(work):
     assert (work / 'oc-cookie').read_text().strip() == COOKIE
     assert not list(run.glob('connect.*')), 'connection log left on disk'
     assert (run / 'pid').exists()
+    # Tunnel monté : ZeroTier relancé s'il tourne, sans attendre (liaison directe retentée par le VPN).
+    assert (work / 'systemctl.log').read_text().splitlines()[-1] == '--no-block try-restart zerotier-one.service'
+    (work / 'systemctl.log').unlink()
     result = call(*good)
     assert result.returncode == 3 and 'Already connected' in result.stderr, result
     result = call('disconnect', stdin='')
@@ -190,8 +195,10 @@ def helper_test(work):
     assert result.returncode == 1 and '401 Unauthorized' in result.stdout, result
     assert '--resolve=vpn.example.org:192.0.2.1' in (work / 'oc-args').read_text().splitlines()
     assert not list(run.glob('connect.*'))
+    # Tunnel refusé ou déjà monté : ZeroTier laissé tranquille.
+    assert not (work / 'systemctl.log').exists(), (work / 'systemctl.log').read_text()
     print('PASS helper: argument checks, allowed servers, system certificate check, cookie on stdin only, background tunnel, '
-          'clean disconnect, foreign PID, failure')
+          'ZeroTier restarted once the tunnel is up, clean disconnect, foreign PID, failure')
 
 
 def setup_test(work):

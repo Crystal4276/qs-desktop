@@ -473,6 +473,9 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
     tunnel monté (fichier effacé à la sortie de l'outil, même interrompue, renvoyés à Quickshell), le journal ensuite (`journalctl -t openconnect`). En
     arrière-plan, le tunnel ne dépend plus de Quickshell : un rechargement du bureau ne le coupe pas (un tube fermé le
     tuerait sans remettre routes et DNS). Routes et DNS : `vpnc-script` (paquet `vpnc`).
+    Tunnel monté : `systemctl --no-block try-restart zerotier-one.service` (ZeroTier relancé seulement s'il tourne) ; seul,
+    ZeroTier ne retente pas de liaison directe par le VPN et reste sur un relais lointain (2026-12-04 : 177 ms au lieu de 2 ms,
+    le réseau du campus filtrant le trafic entre machines).
   - Polkit (`dotfiles/polkit/org.qs-desktop.openconnect.policy`, `exec.argv1`) : connexion et déconnexion autorisées à la
     session locale active, sans mot de passe (ta demande du 2026-12-03 ; comme NetworkManager pour ses VPN) ; session inactive
     ou distante : refusé. pkexec ne vérifie pas les arguments, et l'action vaut pour tout programme de la session : l'outil

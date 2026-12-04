@@ -4,7 +4,7 @@
 #
 #   connect PROTOCOLE URL [HÔTE:IP]   cookie de session lu sur l'entrée standard (jamais en argument ni sur disque), tunnel
 #                                     `openconnect0` en arrière-plan ; sortie : messages d'OpenConnect jusqu'au tunnel monté
-#                                     (ensuite : journal système)
+#                                     (ensuite : journal système) ; tunnel monté : ZeroTier relancé s'il tourne
 #   disconnect                        fin de session propre (SIGINT : déconnexion, vpnc-script remet routes et DNS)
 #
 # L'authentification (mot de passe, MFA) se fait avant, sans droits : `openconnect --authenticate` dans Quickshell.
@@ -58,6 +58,9 @@ case "${1:-}" in
             --interface="$iface" --background --syslog --pid-file="$run/pid" --non-inter -- "$url" > "$log" 2>&1 || rc=$?
         (( rc != 126 && rc != 127 )) || rc=1   # openconnect introuvable (timeout) : pas les codes d'un refus de pkexec
         cat "$log"
+        # Tunnel monté : ZeroTier, s'il tourne, relancé pour retenter une liaison directe par le VPN ; seul, il reste sur son
+        # relais (177 ms au lieu de 2 ms, 2026-12-04). Sans attendre ; ZeroTier coupé environ deux secondes.
+        (( rc != 0 )) || systemctl --no-block try-restart zerotier-one.service || true
         exit "$rc"
         ;;
     disconnect)

@@ -218,7 +218,8 @@ UFW actif : UDP 9993 entrant est autorisé (port de ZeroTier, son protocole chif
 ZeroTier pour qu'un pair joigne la machine directement. Sans liaison directe, ZeroTier passe par un relais lointain
 (177 ms par aller-retour au lieu de 2 ms) et Samba devient très lent. Contrôle : `zerotier-cli peers` montre `DIRECT`.
 Un réseau qui filtre le trafic entre ses machines (celui du campus KAUST : ping seul) l'empêche quand même ; le VPN de
-l'établissement peut alors porter la liaison directe.
+l'établissement peut alors porter la liaison directe. ZeroTier ne la retente pas seul quand un VPN monte : le panneau VPN le
+relance à chaque tunnel OpenConnect établi (coupure d'environ deux secondes).
 `--no-system` ignore le provisioning ; `--no-packages` nécessite un ZeroTier déjà installé.
 Le retrait du bureau conserve actuellement les adhésions et le service ZeroTier.
 Les ajouts n'activent ni Avahi ni serveur iperf3 ; sshd seulement sur une machine cliente, par ZeroTier (ci-dessus).
