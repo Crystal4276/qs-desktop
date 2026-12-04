@@ -35,6 +35,11 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     VPN affiché, défaut antérieur) ; texte d'ARCHITECTURE. Écartés : `nordlynx` vu comme profil WireGuard de NetworkManager
     (absent de `nmcli` NordVPN connecté) ; focus perdu quand NordVPN disparaît panneau ouvert (focus resté dans le cadre,
     Échap et flèches remontent au cadre). Constat noté : NordVPN connecté, le tray garde son icône (test à la main précisé).
+  - passe 3 : plus que des défauts négligeables, laissés en l'état : `openconnect` installé après le démarrage sans autre VPN
+    (pas de bouton jusqu'à une relance, défaut antérieur) ; bouclier faux le temps de relire `nmcli` après une action ;
+    erreur OpenConnect sans nom de service si le profil a disparu ; échec non notifié si un aperçu au survol est ouvert à
+    cet instant (défaut antérieur) ; vue NordVPN construite à chaque ouverture de l'onglet ; pas de test automatique des
+    règles de la passe 2 (vérifiées sur banc).
 - À tester à la main, NordVPN déconnecté (sinon le tray garde son icône) : connexion KAUST depuis l'onglet VPN (bouclier qui
   alterne puis vert), déconnexion (atténué).
 
