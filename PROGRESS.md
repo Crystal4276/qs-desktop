@@ -32,6 +32,11 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 - Vérifié le 2026-12-04 : déconnexion puis connexion KAUST depuis le panneau ; ZeroTier relancé au tunnel monté, `DIRECT`
   par le filaire du laptop en une seconde, 2,6 ms, sans mot de passe. Reste : vitesse de Samba ressentie ; laptop
   (`git pull` puis `scripts/openconnect-setup.sh install`).
+- Revue (3 passes) : seul écart, la simulation de l'étape zerotier n'annonçait pas la règle UDP 9993 (corrigé, testé).
+  Vérifié dans le source d'ufw : `ufw show added` rend `ufw allow 9993/udp comment '…'` (motif reconnu) et
+  `ufw delete allow 9993/udp` retire la règle commentée. Relance de ZeroTier silencieuse (aucune notification), code de
+  retour de l'outil inchangé. Limite connue : laptop redémarré ou changé de réseau pendant que terrier reste sur le VPN,
+  liaison directe peut-être pas retrouvée seule (reconnecter le VPN la rétablit).
 
 ## VPN : onglet unique et icône du tray (2026-12-04)
 

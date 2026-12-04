@@ -83,6 +83,8 @@ esac''',
     # UFW actif : UDP 9993 entrant (liaison directe) ajouté une fois, retiré par uninstall.
     (root / 'ufw.conf').write_text('ENABLED=yes\n')
     (root / 'calls').unlink()
+    result = run('--dry-run', 'zerotier', NETWORK)
+    assert result.returncode == 0 and 'UDP 9993' in result.stdout and not (root / 'calls').exists(), result.stdout
     assert run('zerotier', NETWORK).returncode == 0
     assert 'ufw allow 9993/udp comment qs-desktop-zerotier' in (root / 'calls').read_text()
     (root / 'calls').unlink()

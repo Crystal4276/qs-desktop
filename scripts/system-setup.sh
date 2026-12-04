@@ -507,6 +507,9 @@ ufw_allow_zerotier() {
 do_zerotier() {
     local id="${1:-}" dir=/var/lib/zerotier-one/networks.d ready="" output deadline token=""
     [[ "$id" =~ ^[0-9a-f]{16}$ ]] || return 2
+    if command -v ufw >/dev/null && grep -qx 'ENABLED=yes' /etc/ufw/ufw.conf; then
+        ufw_allow_zerotier || return 1   # simulation comprise
+    fi
     if [[ -n "$dry" ]]; then
         echo "+ ZeroTier : réseau configuré localement, service activé et démarré ; DNS et route par défaut désactivés ;"
         echo "  jeton du service copié dans ~/.zeroTierOneAuthToken (panneau VPN)"
@@ -518,9 +521,6 @@ do_zerotier() {
         run install -d -m 700 "$dir"
         printf 'allowManaged=1\nallowGlobal=0\nallowDefault=0\nallowDNS=0\n' | sudo tee "$dir/$id.local.conf" >/dev/null
         run touch "$dir/$id.conf"
-    fi
-    if command -v ufw >/dev/null && grep -qx 'ENABLED=yes' /etc/ufw/ufw.conf; then
-        ufw_allow_zerotier || return 1
     fi
     systemctl is-enabled --quiet zerotier-one.service || run systemctl enable zerotier-one.service || return 1
     systemctl is-active --quiet zerotier-one.service || run systemctl start zerotier-one.service || return 1
