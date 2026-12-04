@@ -85,8 +85,8 @@ Item {
             id: vpnButton
 
             property bool blink: false
-            readonly property bool busy: OpenConnect.phase !== ""
-                || NmVpn.profiles.some(p => p.state === "activating" || p.state === "deactivating")
+            // Action en cours d'ici (phase OpenConnect, `nmcli --wait`) : l'état NetworkManager lu toutes les 60 s serait périmé.
+            readonly property bool busy: OpenConnect.phase !== "" || NmVpn.busy
             readonly property bool lit: busy ? blink : OpenConnect.connected || NmVpn.activeCount > 0
 
             visible: Vpn.available || Tailscale.installed || ZeroTier.present || OpenConnect.present || NmVpn.present

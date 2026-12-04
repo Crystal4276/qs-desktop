@@ -29,7 +29,14 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     ouvert seulement s'il est présent ; textes et `deps/README.md` (police du bouclier). Écartés après essai sur banc : focus
     pris par la recherche NordVPN quand un mot de passe est demandé (le champ garde le focus : ouverture, aperçu épinglé,
     changement d'onglet) ; bas de l'onglet hors d'atteinte sur un écran bas (le cadre défile, écran de 700 px).
-- À tester à la main : connexion KAUST depuis l'onglet VPN (bouclier qui alterne puis vert), déconnexion (atténué).
+  - passe 2 : bouclier qui clignotait jusqu'à 60 s sur un état NetworkManager « activating » périmé (alternance : actions
+    lancées d'ici seulement) ; erreur OpenConnect masquée quand la liste des profils devient vide (`present` compte aussi
+    une connexion ou une erreur en cours) ; échec non notifié panneau ouvert sur un autre onglet (notification sauf onglet
+    VPN affiché, défaut antérieur) ; texte d'ARCHITECTURE. Écartés : `nordlynx` vu comme profil WireGuard de NetworkManager
+    (absent de `nmcli` NordVPN connecté) ; focus perdu quand NordVPN disparaît panneau ouvert (focus resté dans le cadre,
+    Échap et flèches remontent au cadre). Constat noté : NordVPN connecté, le tray garde son icône (test à la main précisé).
+- À tester à la main, NordVPN déconnecté (sinon le tray garde son icône) : connexion KAUST depuis l'onglet VPN (bouclier qui
+  alterne puis vert), déconnexion (atténué).
 
 ## VPN : OpenConnect et VPN de NetworkManager (2026-12-03)
 

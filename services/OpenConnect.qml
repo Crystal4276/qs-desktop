@@ -35,8 +35,10 @@ Singleton {
     property var allowedHosts: []    // serveurs autorisés par l'outil root (liste écrite à l'installation)
 
     readonly property bool connected: available && new RegExp(`\\b${iface}\\b`).test(Network.interfaceNames)
-    // Affiché dans l'onglet VPN (et bouton VPN) : un profil, ou un tunnel monté hors des profils ; pas pour `openconnect` seul.
-    readonly property bool present: available && (profiles.length > 0 || connected)
+    readonly property bool shown: Network.vpnPanelOpen && Network.vpnTab === "vpn"   // erreurs visibles dans la carte
+    // Affiché dans l'onglet VPN (et bouton VPN) : un profil, un tunnel monté hors des profils, une connexion ou une erreur en
+    // cours (profil retiré entre-temps) ; pas pour `openconnect` seul.
+    readonly property bool present: available && (profiles.length > 0 || connected || phase !== "" || error !== "")
     property string server: ""       // adresse du tunnel en cours (ligne de commande d'OpenConnect)
     property string address: ""      // IPv4 du tunnel
     property var since: null         // début (Date)
@@ -233,8 +235,8 @@ Singleton {
         error = message;
         session = ({});
         phase = "";
-        // Panneau fermé pendant l'attente (validation sur le téléphone) : l'échec ne doit pas passer inaperçu.
-        if (!Network.vpnPanelOpen)
+        // Onglet VPN pas affiché pendant l'attente (validation sur le téléphone) : l'échec ne doit pas passer inaperçu.
+        if (!root.shown)
             Quickshell.execDetached(["notify-send", "--app-name=VPN", "--icon=network-vpn", `${workingProfile}: connection failed`, message]);
         workingProfile = "";
     }
@@ -450,7 +452,7 @@ Singleton {
             root.ask(profile.name, saved ? "changed" : "wrong");
             if (saved)
                 root.setRefused(root.secretKey(profile), true);
-            if (!Network.vpnPanelOpen)
+            if (!root.shown)
                 Quickshell.execDetached(["notify-send", "--app-name=VPN", "--icon=network-vpn", `${profile.name}: password refused`,
                     saved ? "It may have changed: enter the new one in the VPN panel." : "Enter it again in the VPN panel."]);
         }
