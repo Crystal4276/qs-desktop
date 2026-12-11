@@ -779,12 +779,12 @@ OverlayPopup {
 
             x: modelData.x + Theme.overview.pillMargin
             y: modelData.y + Theme.overview.pillMargin
-            height: hasGlyph ? Theme.overview.glyphPx + 2 * Theme.overview.iconPadding : badge.implicitHeight + 2 * Theme.overview.pillPaddingV
+            height: hasGlyph ? Theme.overview.glyphPx + 2 * (Theme.overview.iconPadding + Theme.overview.badgeBorderWidth) : badge.implicitHeight + 2 * Theme.overview.pillPaddingV
             width: hasGlyph ? height : Math.max(height, badge.implicitWidth + 2 * Theme.overview.pillPaddingH)
             radius: Theme.squareSurfaceCorners ? 0 : height / 2
-            color: shown ? Theme.overview.current : Theme.overview.badgeBackground
-            border.width: shown ? 0 : Theme.overview.badgeBorderWidth
-            border.color: Theme.overview.badgeBorder
+            color: Theme.overview.badgeBackground
+            border.width: Theme.overview.badgeBorderWidth
+            border.color: shown ? Theme.overview.current : Theme.overview.badgeBorder
             z: 20
 
             Text {
@@ -794,7 +794,7 @@ OverlayPopup {
                 font.family: parent.hasGlyph ? Theme.font.icons : Theme.font.text
                 font.pixelSize: Theme.overview.glyphPx
                 font.bold: !parent.hasGlyph
-                color: parent.shown ? Theme.overview.currentBadgeText : Theme.overview.badgeText
+                color: parent.shown ? Theme.overview.current : Theme.overview.badgeText
             }
         }
     }

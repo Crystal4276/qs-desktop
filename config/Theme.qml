@@ -513,11 +513,10 @@ Singleton {
         readonly property int pillMargin: 12                             // pastille : écart au coin de la miniature
         readonly property int pillPaddingH: 12
         readonly property int pillPaddingV: 4
-        readonly property color badgeBackground: Qt.alpha(root.color.crust, 0.75)
-        readonly property color badgeBorder: root.color.surface1         // contour des pastilles inactives (lisibles sur fond sombre)
-        readonly property int badgeBorderWidth: 1
+        readonly property color badgeBackground: root.color.crust        // opaque, lisible sur toute fenêtre
+        readonly property color badgeBorder: root.color.surface1         // contour des pastilles inactives (actives : `current`)
+        readonly property int badgeBorderWidth: 2                        // comme `border` et `selectedBorder`
         readonly property color badgeText: root.color.text
-        readonly property color currentBadgeText: root.color.crust
         readonly property int windowRadius: root.squareSurfaceCorners ? 0 : 8
         readonly property int selectedBorder: 2                           // cadre de sélection (fenêtre, espace survolé)
         readonly property real selectedScale: 1.03
