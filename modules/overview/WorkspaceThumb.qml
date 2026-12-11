@@ -21,7 +21,7 @@ Item {
     required property real pixelRatio     // échelle de l'écran de la vue (images décodées à sa taille)
 
     readonly property var info: Compositor.workspaces.find(w => w.number === workspace.number) ?? null
-    readonly property bool current: info?.focused ?? false
+    readonly property bool shown: info?.visible ?? false   // affiché sur son écran (un par écran) : pastille verte
     // Bord de sélection sur l'espace : vide survolé, ou fenêtre seule (sélectionnée, ou vide autour d'elle survolé ; rendu plus
     // net qu'un cadre sur une fenêtre qui le remplit). Plusieurs fenêtres : sélection sur les fenêtres seulement.
     readonly property bool highlighted: entries.length <= 1 && emptyArea.containsMouse
@@ -102,7 +102,7 @@ Item {
         radius: Theme.overview.radius
         color: "transparent"
         border.width: Theme.overview.border
-        border.color: root.current ? Theme.overview.current : Theme.overview.borderColor
+        border.color: Theme.overview.borderColor
     }
 
     // Bord de sélection au-dessus des fenêtres (une fenêtre qui remplit l'espace ne le cache pas).
@@ -141,7 +141,7 @@ Item {
         width: number.implicitWidth + 2 * Theme.overview.pillPaddingH
         height: number.implicitHeight + 2 * Theme.overview.pillPaddingV
         radius: Theme.squareSurfaceCorners ? 0 : height / 2
-        color: root.current ? Theme.overview.current : Theme.overview.numberBackground
+        color: root.shown ? Theme.overview.current : Theme.overview.numberBackground
         z: 2
 
         Text {
@@ -151,7 +151,7 @@ Item {
             font.family: Theme.font.text
             font.pixelSize: Theme.overview.numberPx
             font.bold: true
-            color: root.current ? Theme.overview.currentNumberText : Theme.overview.numberText
+            color: root.shown ? Theme.overview.currentNumberText : Theme.overview.numberText
         }
     }
 }

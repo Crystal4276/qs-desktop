@@ -501,7 +501,7 @@ Singleton {
         readonly property int radius: root.squareSurfaceCorners ? 0 : 16  // miniature d'espace
         readonly property int border: 2
         readonly property color borderColor: root.color.surface0
-        readonly property color current: root.panel.accent               // espace focalisé, fenêtre sélectionnée
+        readonly property color current: root.panel.accent               // pastille de l'espace affiché, sélection
         readonly property color background: root.color.mantle           // miniature sans fond d'écran
         readonly property color shadow: Qt.rgba(0, 0, 0, 0.5)
         readonly property int shadowBlur: 24
