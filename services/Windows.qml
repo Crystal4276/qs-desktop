@@ -177,7 +177,7 @@ Singleton {
                 let origin = { x: 0, y: 0 };
                 const covers = {};
                 const collect = (node, output, workspace, area, floating, hidden, under) => {
-                    if (workspace > 0 && (node.fullscreen_mode ?? 0) === 1) {
+                    if (workspace > 0 && (node.fullscreen_mode ?? 0) > 0) {   // espace ou global
                         covers[workspace] = { x: node.rect.x - output.rect.x, y: node.rect.y - output.rect.y, width: node.rect.width, height: node.rect.height };
                         under = true;
                     }
