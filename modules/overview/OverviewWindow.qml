@@ -784,7 +784,7 @@ OverlayPopup {
             radius: Theme.squareSurfaceCorners ? 0 : height / 2
             color: Theme.overview.badgeBackground
             border.width: Theme.overview.badgeBorderWidth
-            border.color: shown ? Theme.overview.current : Theme.overview.badgeBorder
+            border.color: Theme.overview.badgeBorder
             z: 20
 
             Text {

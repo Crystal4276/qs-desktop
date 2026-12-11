@@ -514,7 +514,7 @@ Singleton {
         readonly property int pillPaddingH: 12
         readonly property int pillPaddingV: 4
         readonly property color badgeBackground: root.color.crust        // opaque, lisible sur toute fenêtre
-        readonly property color badgeBorder: root.color.surface1         // contour des pastilles inactives (actives : `current`)
+        readonly property color badgeBorder: root.color.overlay1         // bordure de fenêtre active du compositeur, toujours identique
         readonly property int badgeBorderWidth: 2                        // comme `border` et `selectedBorder`
         readonly property color badgeText: root.color.text
         readonly property int windowRadius: root.squareSurfaceCorners ? 0 : 8
