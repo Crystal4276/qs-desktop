@@ -359,7 +359,8 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
   pour l'espace affiché sur chaque écran) ; clic sur le vide : l'espace est affiché (`Outputs.focus`).
 - Fenêtre (`WindowThumb.qml`) à sa géométrie réelle, réduite à son espace ; maximisée ou plein écran parmi des tuiles : à sa
   place de tuile, déduite de ce que les autres ne couvrent pas (aucun des deux compositeurs ne la donne), aperçu à l'échelle
-  des autres et coupé à cette place (Sway, espace affiché donc capturé : plein écran gardé entier, voisines dessous) ; onglet ou membre de
+  des autres et coupé à cette place (Sway, espace affiché donc capturé : fenêtre ou conteneur plein écran gardé entier, les autres à sa place, cachées dessous
+  comme des onglets) ; onglet ou membre de
   groupe caché sous celui affiché ; icône à cheval sur le bas ; survol ou sélection : cadre vert, grossissement, titre dessous
   (gardé dans la largeur de l'espace). Aperçus : Hyprland, `ScreencopyView` du `Toplevel` (espaces cachés compris), en direct
   pendant l'ouverture seulement ; Sway (Quickshell 0.3.2 ne capture pas une fenêtre, `ext-image-capture-source` non géré) :

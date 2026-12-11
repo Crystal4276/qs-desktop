@@ -64,7 +64,10 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   d'un groupe sous Hyprland sans événement, relus à l'ouverture (un instant à l'ancienne place). Passe 8 : Sway, plein écran
   sur l'espace affiché (capture de l'écran) gardé entier, voisines dessous (tests « plein écran, espace affiché »,
   contre-épreuve négative) ; le reste vérifié sans défaut Ta remarque : bord de l'espace survolé dessiné autour de
-  l'espace et sous les fenêtres (l'icône d'une fenêtre seule passe devant). Après ces rechargements, IPC bloquée par une
+  l'espace et sous les fenêtres (l'icône d'une fenêtre seule passe devant). Passe 9 : voisines d'un plein écran Sway (fenêtre
+  ou conteneur) à sa place, cachées dessous comme des onglets (plus d'icône sur l'image, Tab ne les montre plus ailleurs) ;
+  bord d'espace et cadre d'après les fenêtres visibles. Gardé : espace affiché après l'ouverture sur l'écran de la vue
+  (montré en tuiles) avec un plein écran : voisines cachées quand même (rare). Après ces rechargements, IPC bloquée par une
   notification à image retenue (piège connu, `DEVELOPMENT.md`) : bureau redémarré avec ton accord. Mesuré et
   accepté tel quel (ta décision) : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue,
   les compositeurs n'annulant « Super seul » que sur une autre touche.

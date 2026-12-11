@@ -46,15 +46,13 @@ Singleton {
                     toplevel: t.wayland
                 };
             }) : [];
-        // Sway, espace affiché (vue : capture de l'écran) : la fenêtre plein écran y couvre tout ; gardée à sa taille réelle,
-        // les autres cachées dessous (pas de cadre ni de clic sur une fenêtre absente de l'image).
-        const covering = Compositor.isSway ? list.filter(w => w.fullscreen && Compositor.workspaces.some(s => s.number === w.workspace && s.visible)) : [];
         return list.map(w => {
             // Nom et icône de l'application d'après son entrée de bureau (idée reprise du dock d'Omarchy).
             const entry = w.appId !== "" ? DesktopEntries.heuristicLookup(w.appId) : null;   // vide : l'heuristique devinerait
-            const cover = covering.find(c => c.workspace === w.workspace);
-            if (cover)
-                return Object.assign({}, w, { hidden: w.hidden || cover !== w, name: entry?.name ?? w.appId, icon: entry?.icon || w.appId });
+            // Sway, espace affiché (vue : capture de l'écran) sous une fenêtre ou un conteneur plein écran : gardé à sa taille
+            // réelle ; les autres fenêtres à sa place, cachées dessous, comme des onglets (trouvables, pas montrées sur l'image).
+            if (w.cover && Compositor.workspaces.some(s => s.number === w.workspace && s.visible))
+                return Object.assign({}, w, w.covered ? Object.assign({ hidden: true }, w.cover) : {}, { name: entry?.name ?? w.appId, icon: entry?.icon || w.appId });
             const place = w.fullscreen ? tilePlace(w, list) : null;
             if (place)
                 Object.assign(place, { fullWidth: w.width, fullHeight: w.height });   // aperçu : taille réelle, coupé à la place
@@ -175,8 +173,14 @@ Singleton {
                 const list = [];
                 // `hidden` : sous un conteneur à onglets ou empilé, tout sauf l'enfant affiché (premier de `focus` parmi les tuiles :
                 // un espace liste aussi ses fenêtres flottantes). `cursor set` compte depuis l'origine de la disposition (racine).
+                // Plein écran (fenêtre ou conteneur) : `cover` (sa géométrie) sur toutes les fenêtres de l'espace, `covered` hors de lui.
                 let origin = { x: 0, y: 0 };
-                const collect = (node, output, workspace, area, floating, hidden) => {
+                const covers = {};
+                const collect = (node, output, workspace, area, floating, hidden, under) => {
+                    if (workspace > 0 && (node.fullscreen_mode ?? 0) === 1) {
+                        covers[workspace] = { x: node.rect.x - output.rect.x, y: node.rect.y - output.rect.y, width: node.rect.width, height: node.rect.height };
+                        under = true;
+                    }
                     if (node.type === "root")
                         origin = node.rect;
                     else if (node.type === "output")
@@ -201,22 +205,23 @@ Singleton {
                             fullscreen: (node.fullscreen_mode ?? 0) > 0,
                             floating: floating,
                             hidden: hidden,
+                            under: under,
                             focused: node.focused === true,
                             toplevel: null
                         });
                     const tiles = node.nodes ?? [];
                     const shown = ["tabbed", "stacked"].includes(node.layout) ? (node.focus ?? []).find(id => tiles.some(t => t.id === id)) : undefined;
                     for (const child of tiles)
-                        collect(child, output, workspace, area, floating, hidden || shown !== undefined && child.id !== shown);
+                        collect(child, output, workspace, area, floating, hidden || shown !== undefined && child.id !== shown, under);
                     for (const child of node.floating_nodes ?? [])
-                        collect(child, output, workspace, area, true, hidden);
+                        collect(child, output, workspace, area, true, hidden, under);
                 };
                 try {
-                    collect(JSON.parse(text), null, 0, null, false, false);
+                    collect(JSON.parse(text), null, 0, null, false, false, false);
                 } catch (e) {
                     console.warn("Windows: arbre de Sway illisible");
                 }
-                root.swayWindows = list;
+                root.swayWindows = list.map(w => covers[w.workspace] ? Object.assign(w, { cover: covers[w.workspace], covered: !w.under }) : w);
             }
         }
     }

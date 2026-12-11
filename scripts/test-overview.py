@@ -317,6 +317,8 @@ try:
         space = next(w for w in data["workspaces"] if w["number"] == third)
         qemu = next(w for w in data["windows"] if w["title"] == "Windows 11 on QEMU")
         check("plein écran, espace affiché : fenêtre entière", pane["width"] >= .95 * space["width"], f"{pane['width']:.0f} sur {space['width']:.0f}")
+        check("plein écran, espace affiché : voisine cachée dessous", all(abs(qemu[k] - pane[k]) <= 1 for k in ("x", "y", "width", "height")),
+              f"{[round(qemu[k]) for k in ('x', 'y', 'width', 'height')]}")
         click(qemu["cx"], qemu["cy"]); time.sleep(.5)
         check("plein écran, espace affiché : clic sur la fenêtre plein écran", active() == "Left pane", active())
     else:
