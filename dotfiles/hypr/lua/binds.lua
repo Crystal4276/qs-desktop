@@ -77,23 +77,22 @@ hl.bind(mod .. " + F", hl.dsp.window.fullscreen())
 -- conservées), à distinguer du plein écran réel ci-dessus.
 hl.bind(mod .. " + TAB", hl.dsp.window.fullscreen({ mode = "maximized" }))
 
--- Alt+Tab / Alt+Maj+Tab : fenêtre suivante / précédente de l'espace. L'agrandissement (ou le plein écran) suit le focus.
--- `cycle_next` ignore les fenêtres pavées cachées derrière une fenêtre agrandie (focus bloqué, vérifié sur banc) : on la
--- restaure, on passe à la suivante, puis on rebascule sur la nouvelle fenêtre active (la même si elle est seule).
-for key, nxt in pairs({ ["ALT + TAB"] = true, ["ALT + SHIFT + TAB"] = false }) do
-   hl.bind(key, function()
+-- Alt+Tab / Alt+Maj+Tab : fenêtre suivante / précédente de l'espace ; l'agrandissement (ou le plein écran) passe à la
+-- suivante. Pas d'action native : `cycle_next` ne voit pas les fenêtres cachées derrière une fenêtre agrandie, et
+-- `misc.on_focus_under_fullscreen` n'y change rien (0 bloque, 1 et 2 perdent l'agrandissement ; vérifié sur banc).
+-- D'où : restaurer, passer à la suivante, réagrandir (la même fenêtre si elle est seule).
+local function cycle(forward)
+   return function()
       local window = hl.get_active_window()
       local mode = window and window.fullscreen or 0   -- 0 aucun, 1 agrandie, 2 plein écran
-      local toggle = mode == 1 and hl.dsp.window.fullscreen({ mode = "maximized" }) or hl.dsp.window.fullscreen()
-      if mode ~= 0 then
-         hl.dispatch(toggle)
-      end
-      hl.dispatch(hl.dsp.window.cycle_next({ next = nxt }))
-      if mode ~= 0 then
-         hl.dispatch(toggle)
-      end
-   end)
+      local toggle = mode == 2 and hl.dsp.window.fullscreen() or hl.dsp.window.fullscreen({ mode = "maximized" })
+      if mode > 0 then hl.dispatch(toggle) end
+      hl.dispatch(hl.dsp.window.cycle_next({ next = forward }))
+      if mode > 0 then hl.dispatch(toggle) end
+   end
 end
+hl.bind("ALT + TAB", cycle(true))
+hl.bind("ALT + SHIFT + TAB", cycle(false))
 
 -- Bascule dwindle <-> master.
 -- L'appel shell d'origine passait par `hyprctl keyword`, qui n'existe plus sous

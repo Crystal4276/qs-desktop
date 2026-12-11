@@ -36,8 +36,10 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   la suivante prend l'agrandissement. Natif, sans script ni Quickshell.
 - Hyprland (`dotfiles/hypr/lua/binds.lua`) : `hl.dsp.window.cycle_next` dans un `hl.bind` en fonction. `cycle_next` ignore les
   fenêtres pavées cachées derrière une fenêtre agrandie (focus bloqué ; première version refusée par toi pour ça : mes essais
-  utilisaient des dialogues flottants, que `cycle_next` atteint), quelle que soit `misc.on_focus_under_fullscreen` : la fonction
-  restaure la fenêtre agrandie, passe à la suivante puis rebascule sur la nouvelle fenêtre active (plein écran de même).
+  utilisaient des dialogues flottants, que `cycle_next` atteint) ; `misc.on_focus_under_fullscreen` n'y change rien (0 bloque,
+  1 et 2 perdent l'agrandissement, vérifié sur banc). Hyprland n'ayant pas d'action native pour ça, la fonction `cycle(forward)`
+  restaure la fenêtre agrandie, passe à la suivante puis réagrandit (plein écran de même) ; groupes à onglets et option à 2
+  écartés (ton choix).
 - Sway (`dotfiles/sway/config`) : `focus next` / `focus prev` ; en onglets (`$mod+Tab`, l'agrandissement de Sway), onglet suivant,
   disposition conservée.
 - Vérifié sur banc : Hyprland imbriqué, 3 fenêtres GTK pavées (mosaïque, agrandie avec tour complet dans les deux sens, plein
