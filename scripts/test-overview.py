@@ -292,6 +292,34 @@ try:
         check("vue ouverte : fenêtre nouvelle ajoutée", False, "absente")
     ipc("overview", "close"); time.sleep(.3)
 
+    # Fenêtre maximisée à côté d'une autre : montrée à sa place de tuile, pas sur tout l'espace.
+    focus_workspace(third)
+    ipc("overview", "open"); time.sleep(.8)
+    tiled = next(w for w in view()["windows"] if w["title"] == "Left pane")
+    key("esc"); time.sleep(.3)
+    if kind == "sway":
+        c('[title="^Left pane"] fullscreen enable')
+    else:
+        c("dispatch", 'hl.dsp.focus({ window = "title:Left pane" })')
+        c("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })')
+    time.sleep(.5)
+    ipc("overview", "open"); time.sleep(.8)
+    pane = next(w for w in view()["windows"] if w["title"] == "Left pane")
+    check("fenêtre maximisée : place de tuile", all(abs(pane[k] - tiled[k]) <= 3 for k in ("x", "y", "width", "height")),
+          f"{[round(pane[k]) for k in ('x', 'y', 'width', 'height')]} au lieu de {[round(tiled[k]) for k in ('x', 'y', 'width', 'height')]}")
+    key("esc"); time.sleep(.3)
+    c('[title="^Left pane"] fullscreen disable') if kind == "sway" else c("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })')
+    time.sleep(.3)
+
+    # Sway : onglets : un clic sur l'onglet affiché y va (les onglets cachés, à la même place, sont dessous).
+    if kind == "sway":
+        c('[title="^Left pane"] focus; layout tabbed'); time.sleep(.5)
+        ipc("overview", "open"); time.sleep(.8)
+        pane = next(w for w in view()["windows"] if w["title"] == "Left pane")
+        click(pane["cx"], pane["cy"]); time.sleep(.8)
+        check("onglets : clic sur l'onglet affiché", active() == "Left pane", active())
+        c('[title="^Left pane"] focus; layout splith'); time.sleep(.3)
+
     # Sway : espace déplacé à la main sur un autre écran : dans la colonne de cet écran, ses fenêtres comprises.
     if kind == "sway":
         focus_workspace(second)

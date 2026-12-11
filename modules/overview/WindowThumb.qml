@@ -29,7 +29,9 @@ Item {
     y: entry.y
     width: entry.width
     height: entry.height
-    z: selected && framed ? 2 : 0   // au-dessus du bord de sélection de l'espace (z 1)
+    // Sélectionnée (cadre) : au-dessus du bord de sélection de l'espace (z 3) ; onglet ou membre de groupe caché : sous la
+    // fenêtre affichée à la même place (qui prend le clic).
+    z: selected && framed ? 4 : entry.window.hidden ? 1 : 2
     scale: selected && framed ? Theme.overview.selectedScale : 1
     opacity: entry.matches ? 1 : Theme.overview.unmatchedOpacity
 
@@ -127,11 +129,12 @@ Item {
         }
     }
 
+    // Titre centré sous la fenêtre, gardé dans la largeur de l'espace (fenêtre au bord d'un écran).
     Rectangle {
         visible: root.selected
-        anchors.horizontalCenter: parent.horizontalCenter
+        x: Math.max(-root.x, Math.min((root.width - width) / 2, root.captionWidth - root.x - width))
         y: (root.tile ? parent.height : icon.y + icon.height) + Theme.overview.captionGap
-        width: Math.min(caption.implicitWidth, root.captionWidth) + 2 * Theme.overview.pillPaddingH
+        width: caption.width + 2 * Theme.overview.pillPaddingH
         height: caption.implicitHeight + 2 * Theme.overview.pillPaddingV
         radius: Theme.squareSurfaceCorners ? 0 : height / 2
         color: Theme.overview.captionBackground
@@ -139,7 +142,7 @@ Item {
         Text {
             id: caption
             anchors.centerIn: parent
-            width: Math.min(implicitWidth, root.captionWidth)
+            width: Math.min(implicitWidth, root.captionWidth - 2 * Theme.overview.pillPaddingH)
             text: root.entry.window.title || root.entry.window.name
             font.family: Theme.font.text
             font.pointSize: Theme.overview.captionPt

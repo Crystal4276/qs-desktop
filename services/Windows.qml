@@ -7,15 +7,17 @@ import Quickshell.I3
 import Quickshell.Io
 
 // Fenêtres ouvertes, pour la vue d'ensemble (modules/overview, Super) :
-// { id, appId, title, name, icon, workspace, output, x, y, width, height, focused, toplevel }. Géométrie en px logiques, relative
-// à l'écran de la fenêtre ; `toplevel` : source de l'aperçu en direct (Hyprland ; null sous Sway, dont Quickshell 0.3.2 ne capture
-// pas les fenêtres). Sway : arbre relu à chaque ouverture (Quickshell.I3 ne suit pas les fenêtres). Hyprland : Quickshell.Hyprland,
-// géométrie relue par refreshToplevels(). Espaces numérotés seulement (ni scratchpad de Sway, ni espaces spéciaux d'Hyprland).
+// { id, appId, title, name, icon, workspace, output, x, y, width, height, focused, hidden, toplevel }. Géométrie en px logiques,
+// relative à l'écran de la fenêtre (place de tuile pour une fenêtre maximisée, voir tilePlace) ; `hidden` : onglet ou membre de
+// groupe non affiché ; `toplevel` : source de l'aperçu en direct (Hyprland ; null sous Sway, dont Quickshell 0.3.2 ne capture
+// pas les fenêtres). Sway : arbre relu à l'ouverture et sur les événements de fenêtres (Quickshell.I3 ne suit pas les fenêtres).
+// Hyprland : Quickshell.Hyprland, géométrie relue par refreshToplevels(). Espaces numérotés seulement (ni scratchpad de Sway,
+// ni espaces spéciaux d'Hyprland).
 Singleton {
     id: root
 
     property var swayWindows: []
-    property bool active: false   // vue ouverte : liste tenue à jour (événements de fenêtres) ; sinon vide, aucun calcul
+    property bool active: false   // vue ouverte : liste tenue à jour ; sinon vide, aucun calcul
 
     readonly property var windows: {
         const list = !active ? [] : Compositor.isSway ? swayWindows : Compositor.isHyprland ? Hyprland.toplevels.values
@@ -23,6 +25,8 @@ Singleton {
             .map(t => {
                 const ipc = t.lastIpcObject;
                 const monitor = t.workspace.monitor;
+                const out = Compositor.outputs.find(o => o.name === monitor?.name);
+                const reserved = monitor?.lastIpcObject.reserved ?? [0, 0, 0, 0];   // barres : [gauche, haut, droite, bas]
                 return {
                     id: t.address,
                     appId: t.wayland?.appId || ipc.class || "",
@@ -33,15 +37,50 @@ Singleton {
                     y: ipc.at[1] - (monitor?.y ?? 0),
                     width: ipc.size[0],
                     height: ipc.size[1],
+                    area: out ? { x: reserved[0], y: reserved[1], width: out.width - reserved[0] - reserved[2], height: out.height - reserved[1] - reserved[3] } : null,
+                    fullscreen: (ipc.fullscreen ?? 0) > 0,
+                    floating: ipc.floating === true,
+                    hidden: ipc.hidden === true,
                     focused: t.activated,
                     toplevel: t.wayland
                 };
             }) : [];
-        // Nom et icône de l'application d'après son entrée de bureau (idée reprise du dock d'Omarchy).
         return list.map(w => {
+            // Nom et icône de l'application d'après son entrée de bureau (idée reprise du dock d'Omarchy).
             const entry = w.appId !== "" ? DesktopEntries.heuristicLookup(w.appId) : null;   // vide : l'heuristique devinerait
-            return Object.assign({}, w, { name: entry?.name ?? w.appId, icon: entry?.icon || w.appId });
+            const place = w.fullscreen ? tilePlace(w, list) : null;
+            return Object.assign({}, w, place ?? {}, { name: entry?.name ?? w.appId, icon: entry?.icon || w.appId });
         });
+    }
+
+    // Fenêtre maximisée ou plein écran parmi d'autres tuilées : montrée à sa place de tuile (au survol, grossie comme les autres,
+    // sans couvrir l'espace). Ni Sway ni Hyprland ne la donnent ; les tuiles se partageant la zone utile de l'espace, c'est ce
+    // que les autres n'y couvrent pas. Écarts entre tuiles ignorés ; place introuvable ou non rectangulaire : taille réelle.
+    function tilePlace(w: var, list: var): var {
+        const a = w.area;
+        if (!a)
+            return null;
+        const r = { x0: Math.max(w.x, a.x), y0: Math.max(w.y, a.y), x1: Math.min(w.x + w.width, a.x + a.width), y1: Math.min(w.y + w.height, a.y + a.height) };
+        const others = list.filter(o => o !== w && o.workspace === w.workspace && !o.fullscreen && !o.floating && !o.hidden)
+            .map(o => ({ x0: Math.max(o.x, r.x0), y0: Math.max(o.y, r.y0), x1: Math.min(o.x + o.width, r.x1), y1: Math.min(o.y + o.height, r.y1) }))
+            .filter(o => o.x1 > o.x0 && o.y1 > o.y0);
+        if (others.length === 0)
+            return null;
+        const edges = (from, to, k0, k1) => [...new Set([from, to].concat(...others.map(o => [o[k0], o[k1]])))].sort((p, q) => p - q);
+        const xs = edges(r.x0, r.x1, "x0", "x1"), ys = edges(r.y0, r.y1, "y0", "y1");
+        const gap = 32;   // plus étroit : écart entre tuiles ou marge, pas une place de fenêtre
+        let box = null, area = 0;
+        for (let i = 0; i + 1 < xs.length; i++)
+            for (let j = 0; j + 1 < ys.length; j++) {
+                const c = { x0: xs[i], x1: xs[i + 1], y0: ys[j], y1: ys[j + 1] };
+                if (c.x1 - c.x0 < gap || c.y1 - c.y0 < gap || others.some(o => o.x0 <= c.x0 && o.x1 >= c.x1 && o.y0 <= c.y0 && o.y1 >= c.y1))
+                    continue;
+                area += (c.x1 - c.x0) * (c.y1 - c.y0);
+                box = box ? { x0: Math.min(box.x0, c.x0), y0: Math.min(box.y0, c.y0), x1: Math.max(box.x1, c.x1), y1: Math.max(box.y1, c.y1) } : c;
+            }
+        if (!box || area < 0.95 * (box.x1 - box.x0) * (box.y1 - box.y0))
+            return null;
+        return { x: box.x0, y: box.y0, width: box.x1 - box.x0, height: box.y1 - box.y0 };
     }
 
     // Sway : liste vidée jusqu'à la relecture (aucune sélection sur une liste périmée).
@@ -67,11 +106,11 @@ Singleton {
         });
     }
 
-    // Focus sur la fenêtre (son espace de travail est affiché) et pointeur au centre de la fenêtre. Sway : `mouse_warping`
-    // remis à `output`, sa valeur par défaut, que dotfiles/sway ne change pas (à suivre si elle change un jour).
+    // Focus sur la fenêtre (son espace de travail est affiché) et pointeur au centre de sa place réelle (sans toucher au réglage
+    // de déplacement du pointeur du compositeur).
     function show(w: var): void {
         if (Compositor.isSway) {
-            I3.dispatch(`mouse_warping container; [con_id=${w.id}] focus; mouse_warping output`);
+            I3.dispatch(`[con_id=${w.id}] focus; seat - cursor set ${w.centerX} ${w.centerY}`);
             return;
         }
         const ipc = Hyprland.toplevels.values.find(t => t.address === w.id)?.lastIpcObject ?? {};
@@ -81,7 +120,13 @@ Singleton {
         Compositor.hyprlandBatch(calls, "fenêtre choisie");
     }
 
-    // Vue ouverte : fenêtres ouvertes, fermées, déplacées relues (Sway : arbre ; Hyprland : géométrie, lastIpcObject).
+    // Fenêtres ouvertes, fermées, déplacées relues : Sway, vue ouverte (arbre, titres compris : Compositor.watchTitles) ;
+    // Hyprland, toujours (lastIpcObject à jour dès l'ouverture ; un événement par fenêtre, pas par titre).
+    Binding {
+        target: Compositor
+        property: "watchTitles"
+        value: root.active
+    }
     Connections {
         target: root.active && Compositor.isSway ? Compositor : null
         function onWindowEvent() {
@@ -89,7 +134,7 @@ Singleton {
         }
     }
     Connections {
-        target: root.active && Compositor.isHyprland ? Hyprland : null
+        target: Compositor.isHyprland ? Hyprland : null
         function onRawEvent(event) {
             if (["openwindow", "closewindow", "movewindowv2", "changefloatingmode", "fullscreen", "moveworkspacev2", "monitoradded",
                  "monitorremoved"].includes(event.name))
@@ -118,12 +163,14 @@ Singleton {
         stdout: StdioCollector {
             onStreamFinished: {
                 const list = [];
-                const collect = (node, output, workspace) => {
+                // `hidden` : sous un conteneur à onglets ou empilé, tout sauf l'enfant affiché (premier de `focus`).
+                const collect = (node, output, workspace, area, floating, hidden) => {
                     if (node.type === "output")
                         output = node;
-                    else if (node.type === "workspace")
+                    else if (node.type === "workspace") {
                         workspace = node.num;
-                    else if (node.shell !== undefined && workspace > 0)   // fenêtre (xdg_shell ou xwayland)
+                        area = { x: node.rect.x - output.rect.x, y: node.rect.y - output.rect.y, width: node.rect.width, height: node.rect.height };
+                    } else if (node.shell !== undefined && workspace > 0)   // fenêtre (xdg_shell ou xwayland)
                         list.push({
                             id: String(node.id),
                             appId: node.app_id ?? node.window_properties?.class ?? "",
@@ -134,14 +181,23 @@ Singleton {
                             y: node.rect.y - output.rect.y,
                             width: node.rect.width,
                             height: node.rect.height,
+                            centerX: Math.round(node.rect.x + node.rect.width / 2),
+                            centerY: Math.round(node.rect.y + node.rect.height / 2),
+                            area: area,
+                            fullscreen: (node.fullscreen_mode ?? 0) > 0,
+                            floating: floating,
+                            hidden: hidden,
                             focused: node.focused === true,
                             toplevel: null
                         });
-                    for (const child of [...(node.nodes ?? []), ...(node.floating_nodes ?? [])])
-                        collect(child, output, workspace);
+                    const tabs = ["tabbed", "stacked"].includes(node.layout);
+                    for (const child of node.nodes ?? [])
+                        collect(child, output, workspace, area, floating, hidden || tabs && node.focus?.[0] !== child.id);
+                    for (const child of node.floating_nodes ?? [])
+                        collect(child, output, workspace, area, true, hidden);
                 };
                 try {
-                    collect(JSON.parse(text), null, 0);
+                    collect(JSON.parse(text), null, 0, null, false, false);
                 } catch (e) {
                     console.warn("Windows: arbre de Sway illisible");
                 }

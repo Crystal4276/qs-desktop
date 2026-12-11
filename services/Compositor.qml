@@ -121,6 +121,7 @@ Singleton {
     // Bounded, event-driven verification before placement, never polling at idle.
     property var workspaceSnapshot: []
     property bool snapshotDirty: false
+    property bool watchTitles: false   // Sway : titres suivis (windowEvent), vue d'ensemble ouverte (Windows)
     property int snapshotAttempts: 0
     signal workspaceSnapshotReady(bool success)
 
@@ -668,7 +669,7 @@ Singleton {
         onIpcEvent: event => {
             // Changement de titre (fréquent : navigateur) : utile seulement si une activation est attendue, pas analysé sinon ; de focus
             // (à chaque fenêtre survolée) : aucun usage.
-            if (event.type === "window" && Date.now() > root.monitorPlacementDeadline && Date.now() > root.activationDeadline && /^\s*\{\s*"change"\s*:\s*"(title|focus)"/.test(event.data))
+            if (event.type === "window" && !root.watchTitles && Date.now() > root.monitorPlacementDeadline && Date.now() > root.activationDeadline && /^\s*\{\s*"change"\s*:\s*"(title|focus)"/.test(event.data))
                 return;
             const data = JSON.parse(event.data);
             // Fenêtre déjà urgente avant le clic : Sway n'envoie pas de nouvel « urgent » ; Chromium change alors d'onglet, donc
@@ -692,7 +693,7 @@ Singleton {
             // fenêtres (Windows, vue ouverte) aussi.
             if (["new", "close", "move", "floating"].includes(data.change))
                 Qt.callLater(root.refreshWorkspaces);
-            if (["new", "close", "move", "floating", "fullscreen_mode"].includes(data.change))
+            if (["new", "close", "move", "floating", "fullscreen_mode"].includes(data.change) || root.watchTitles && data.change === "title")
                 root.windowEvent();
         }
     }

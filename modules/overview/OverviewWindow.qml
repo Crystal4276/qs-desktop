@@ -27,7 +27,9 @@ OverlayPopup {
     readonly property var labels: {
         const n = outputs.length;
         const T = Theme.overview;
-        return outputs.map((o, i) => n < 2 ? "" : i === 0 ? T.left : i === n - 1 ? T.right : n === 3 ? T.center : `${T.center} ${i}`);
+        // Écrans en rangée seulement (l'un à droite du suivant) ; empilés ou en L : pas d'en-têtes plutôt que des faux.
+        const row = outputs.every((o, i) => i === 0 || o.x >= outputs[i - 1].x + outputs[i - 1].width - 1);
+        return outputs.map((o, i) => n < 2 || !row ? "" : i === 0 ? T.left : i === n - 1 ? T.right : n === 3 ? T.center : `${T.center} ${i}`);
     }
 
     // Une seule échelle pour toutes les miniatures : la plus grande qui fait tenir les colonnes côte à côte et chaque colonne
@@ -139,6 +141,7 @@ OverlayPopup {
         frozenNumber = Compositor.workspaces.find(w => w.visible && w.output === screen?.name)?.number ?? -1;
         // Fenêtre focalisée lue avant l'affichage : la vue prend ensuite le clavier (Hyprland : plus de fenêtre active).
         opening = true;
+        loaded = true;
         Windows.refresh();
         focusedId = Windows.focusedId();
         selectedId = focusedEntryId();
@@ -153,6 +156,7 @@ OverlayPopup {
         opening = false;
     }
     property bool opening: false
+    property bool loaded: false   // vue déjà ouverte une fois : fond flouté gardé
 
     // Liste des fenêtres tenue à jour vue ouverte (ou sur le point de l'être) seulement.
     Binding {
@@ -306,9 +310,10 @@ OverlayPopup {
         color: Theme.color.crust
     }
 
+    // Gardé chargé après la première ouverture : fond prêt dès l'affichage (sinon un instant uni à chaque ouverture).
     Loader {
         anchors.fill: parent
-        active: root.visible
+        active: root.loaded
         sourceComponent: WallpaperView {
             readonly property var here: Compositor.outputs.find(o => o.name === root.screen?.name) ?? null
             output: here

@@ -53,13 +53,18 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   entouré du vert de sélection ; cadre de sélection ramené de 3 à 2 px ; fenêtre seule de son espace : sélection
   montrée sur le bord de l'espace (ni cadre ni grossissement) ; plusieurs fenêtres : sélection sur les fenêtres seulement, pas
   de bord d'espace au survol du vide ; plus de bord vert pour l'espace focalisé, pastille verte pour l'espace
-  affiché sur chaque écran. Après ces rechargements, IPC bloquée par une
+  affiché sur chaque écran ; fenêtre maximisée parmi des tuiles montrée à sa place de tuile (déduite, ni Sway ni Hyprland
+  ne la donnent ; test « place de tuile »). Passe 6 : onglets Sway et groupes Hyprland, l'onglet affiché au-dessus (test
+  « onglets ») ; titre gardé dans la largeur de l'espace ; fond flouté gardé chargé (plus de fond uni à l'ouverture) ;
+  géométrie Hyprland relue même vue fermée ; titres Sway suivis vue ouverte ; pointeur Sway placé par `seat - cursor set`
+  (`mouse_warping` de la config plus touché) ; en-têtes seulement pour des écrans en rangée. Après ces rechargements, IPC bloquée par une
   notification à image retenue (piège connu, `DEVELOPMENT.md`) : bureau redémarré avec ton accord. Mesuré et
   accepté tel quel (ta décision) : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue,
   les compositeurs n'annulant « Super seul » que sur une autre touche.
 - À tester à la main : Super seul et Super+touche sous Hyprland et sous Sway ; sous Sway, capture des écrans (figée pour l'écran
   de la vue : la vue ne doit pas s'y voir) et tuiles des espaces cachés ; clic sur une fenêtre d'un autre écran (pointeur
-  amené dessus) ; recherche « Outlook », flèches ; fenêtres XWayland (classe comme nom) ; fluidité à l'ouverture.
+  amené dessus) ; recherche « Outlook », flèches ; fenêtres XWayland (classe comme nom) ; fluidité à l'ouverture ; fenêtre
+  maximisée (Super+Tab sous Hyprland) à côté d'autres : à sa place de tuile, grossie au survol sans couvrir l'espace.
 
 ## ZeroTier : liaison directe, Samba lent (2026-12-04)
 

@@ -109,7 +109,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         visible: root.highlighted
-        z: 1
+        z: 3
         radius: Theme.overview.radius
         color: "transparent"
         border.width: Theme.overview.selectedBorder
@@ -142,7 +142,7 @@ Item {
         height: number.implicitHeight + 2 * Theme.overview.pillPaddingV
         radius: Theme.squareSurfaceCorners ? 0 : height / 2
         color: root.shown ? Theme.overview.current : Theme.overview.numberBackground
-        z: 2
+        z: 5
 
         Text {
             id: number
