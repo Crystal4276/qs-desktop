@@ -29,7 +29,12 @@ Item {
     // cachés dessous comptés avec elle). Plusieurs fenêtres visibles : sélection sur les fenêtres seulement.
     readonly property bool highlighted: dragging ? dropTarget
         : visibleCount <= 1 && emptyArea.containsMouse || visibleCount === 1 && hasSelected
-    readonly property var wallpaper: Wallpapers.forOutput(workspace.output, Compositor.outputs)
+    // Figé vue fermée : parcourir le sélecteur de fonds ne décode pas les 9 miniatures cachées.
+    readonly property var liveWallpaper: Wallpapers.forOutput(workspace.output, Compositor.outputs)
+    property var wallpaper: null
+    Component.onCompleted: if (active) wallpaper = liveWallpaper
+    onActiveChanged: if (active) wallpaper = liveWallpaper
+    onLiveWallpaperChanged: if (active) wallpaper = liveWallpaper
     // Surface couverte par l'image : l'écran, ou tous les écrans (panorama, recadré comme WallpaperView), en px logiques.
     readonly property var bounds: {
         const all = wallpaper?.kind === "panorama" ? Compositor.outputs : [workspace.output];
@@ -112,7 +117,7 @@ Item {
         anchors.fill: parent
         anchors.margins: -Theme.overview.selectedBorder
         visible: root.highlighted
-        radius: Theme.overview.radius + Theme.overview.selectedBorder
+        radius: Theme.squareSurfaceCorners ? 0 : Theme.overview.radius + Theme.overview.selectedBorder
         color: "transparent"
         border.width: Theme.overview.selectedBorder
         border.color: Theme.overview.current

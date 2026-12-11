@@ -109,6 +109,8 @@ Singleton {
 
     // Recherche : tous les mots, sans casse, dans titre, nom et app_id ; « -mot » exclut.
     function matches(w: var, query: string): bool {
+        if (query === "")
+            return true;
         const terms = query.toLowerCase().split(" ").filter(t => t !== "" && t !== "-");
         if (terms.length === 0)
             return true;
@@ -219,10 +221,10 @@ Singleton {
         id: swayTree
         command: ["swaymsg", "-r", "-t", "get_tree"]
         onExited: {
-            if (root.treeAgain) {
-                root.treeAgain = false;
+            const again = root.treeAgain;
+            root.treeAgain = false;
+            if (again && root.active)
                 Qt.callLater(() => swayTree.running = true);
-            }
         }
         stdout: StdioCollector {
             onStreamFinished: {

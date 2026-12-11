@@ -107,8 +107,8 @@ Item {
     width: entry.width
     height: entry.height
     // En cours de glisser : au-dessus de tout (pastilles et titres compris) ; au repos : sous les pastilles d'espaces (z 20),
-    // sélectionnée au-dessus des autres (14), flottante devant les tuiles (13), tuile (12), onglet ou membre de groupe caché dessous (11).
-    z: lifted ? 100 : selected && framed && !dragging ? 14 : entry.window.hidden ? 11 : entry.window.floating ? 13 : 12
+    // flottantes devant les tuiles (14–15 vs 12–13, +1 si sélectionnée), onglet ou membre de groupe caché dessous (11).
+    z: lifted ? 100 : entry.window.hidden ? 11 : (entry.window.floating ? 14 : 12) + (selected && framed && !dragging ? 1 : 0)
     scale: lifted || (selected && framed && !dragging) ? Theme.overview.selectedScale : 1
     opacity: lifted || matched ? 1 : Theme.overview.unmatchedOpacity
 
@@ -208,7 +208,7 @@ Item {
         anchors.fill: parent
         anchors.margins: -Theme.overview.selectedBorder
         visible: root.lifted || (root.selected && root.framed && !root.dragging)
-        radius: Theme.overview.windowRadius + Theme.overview.selectedBorder
+        radius: Theme.squareSurfaceCorners ? 0 : Theme.overview.windowRadius + Theme.overview.selectedBorder
         color: "transparent"
         border.width: Theme.overview.selectedBorder
         border.color: Theme.overview.current
@@ -224,10 +224,12 @@ Item {
         onCanceled: root.onPointerCanceled()
     }
 
-    // Icône : à cheval sur le bas (sous la tuile, qui la montre déjà en grand : absente).
+    // Icône : à cheval sur le bas (sous la tuile, qui la montre déjà en grand : masquée ; gardée `visible` tant que sa
+    // MouseArea tient un glisser sous Sway, sinon Qt libère la saisie et annule aussitôt le glisser-déposer).
     Rectangle {
         id: icon
-        visible: !root.tile
+        visible: !root.tile || iconArea.pressed
+        opacity: root.tile ? 0 : 1
         anchors.horizontalCenter: parent.horizontalCenter
         y: parent.height - height / 2
         width: Theme.overview.iconSize + 2 * Theme.overview.iconPadding
@@ -242,6 +244,7 @@ Item {
         }
 
         MouseArea {
+            id: iconArea
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: root.dragged ? Qt.ClosedHandCursor : Qt.ArrowCursor

@@ -51,16 +51,25 @@ OverlayPopup {
     // (en-tête + espaces empilés) sous la recherche. { scale, top, columns: [{ label, x, width, workspaces: [{ number, x, y,
     // width, height, output }] }] }, en px logiques de la vue.
     // Espaces de chaque écran : là où ils sont (un espace déplacé à la main suit son écran), sinon leur bloc (Outputs.blocks).
-    readonly property var placed: {
-        const home = {};
+    // Clé texte intermédiaire (comme Outputs.blocksKey) : un changement d'espace courant ou de fenêtre sans déplacement d'espace
+    // entre écrans ne recalcule ni `placed`, ni `layout`, ni les 18 délégués (même vue fermée).
+    readonly property string placementKey: {
+        const parts = [];
         for (const name in Outputs.blocks)
-            for (const n of Outputs.blocks[name])
-                home[n] = name;
+            for (const n of Outputs.blocks[name]) {
+                const on = Compositor.workspaces.find(w => w.number === n)?.output;
+                parts.push(`${n}:${outputs.some(o => o.name === on) ? on : name}`);
+            }
+        return parts.join(",");
+    }
+    readonly property var placed: {
         const result = {};
-        for (const n in home) {
-            const on = Compositor.workspaces.find(w => w.number === Number(n))?.output;
-            const name = outputs.some(o => o.name === on) ? on : home[n];
-            (result[name] = result[name] ?? []).push(Number(n));
+        for (const pair of placementKey.split(",")) {
+            if (pair === "")
+                continue;
+            const i = pair.indexOf(":");
+            const name = pair.slice(i + 1);
+            (result[name] = result[name] ?? []).push(Number(pair.slice(0, i)));
         }
         return result;
     }
@@ -587,7 +596,7 @@ OverlayPopup {
             workspace: modelData
             visibleCount: root.visibleCounts[modelData.number] ?? 0
             hasSelected: root.selectedEntry?.workspace === modelData.number
-            active: root.visible || showDelay.running
+            active: root.opening || root.visible || showDelay.running
             frozen: modelData.output.name === root.screen?.name
             screenCapture: root.isScreenCaptured(modelData.number, modelData.output.name)
             viewScale: root.layout.scale
@@ -616,7 +625,7 @@ OverlayPopup {
             entry: modelData
             matched: Windows.matches(modelData.window, root.query)
             selected: modelData.window.id === root.selectedId
-            active: root.visible || showDelay.running
+            active: root.opening || root.visible || showDelay.running
             underCapture: root.isScreenCaptured(modelData.workspace, modelData.wsOutput)
             framed: (root.visibleCounts[modelData.workspace] ?? 0) > 1
             dragging: root.dragging
@@ -633,7 +642,7 @@ OverlayPopup {
         }
     }
 
-    // Pastilles des numéros d'espaces : au-dessus des fenêtres au repos (z 11–14), sous le titre sélectionné (z 30) et la fenêtre
+    // Pastilles des numéros d'espaces : au-dessus des fenêtres au repos (z 11–15), sous le titre sélectionné (z 30) et la fenêtre
     // en cours de glisser-déposer (z 100).
     Repeater {
         model: ScriptModel {

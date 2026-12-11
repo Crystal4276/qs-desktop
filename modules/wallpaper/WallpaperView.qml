@@ -43,17 +43,26 @@ Item {
         // depuis l'original (`keptName` : même image, pas relue quand la copie est écrite). Pas de source avant la taille finale :
         // sinon une première lecture à la taille du fichier (sourceSize nulle), puis une autre.
         property string keptName: ""
-        onPathChanged: keptName = ""   // autre fond : sa copie, si elle existe, est lue
+        property string loadedCopy: ""   // copie déjà chargée : une purge du cache ne recharge pas l'original 4K en arrière-plan
+        onPathChanged: {
+            keptName = "";
+            loadedCopy = "";   // autre fond : sa copie, si elle existe, est lue
+        }
         onSourceChanged: {
-            if (source.toString() === "")
-                keptName = "";   // rechargé plus tard (écran relu, retaille) : depuis la copie
+            if (source.toString() === "") {
+                keptName = "";
+                loadedCopy = "";   // rechargé plus tard (écran relu, retaille) : depuis la copie
+            }
         }
         readonly property string copyName: path !== "" ? Wallpapers.screenName(path, sourceSize) : ""
         onCopyNameChanged: {
             if (copyName !== keptName)
                 keptName = "";
+            if (copyName !== loadedCopy)
+                loadedCopy = "";
         }
-        readonly property bool fromCopy: copyName !== "" && copyName !== keptName && Wallpapers.hasCopy(copyName)
+        readonly property bool fromCopy: copyName !== "" && copyName !== keptName
+            && (loadedCopy === copyName || Wallpapers.hasCopy(copyName))
         // `root.isImage`, pas `visible` : dans une fenêtre cachée (OverviewWindow), `visible` passe à faux et déchargerait le fond.
         source: root.isImage && width > 0 && height > 0 ? (fromCopy ? Wallpapers.copyUrl(copyName) : root.shown?.source ?? "") : ""
         fillMode: Image.PreserveAspectCrop
@@ -65,14 +74,19 @@ Item {
         onStatusChanged: {
             saveDelay.stop();
             if (status === Image.Error && path !== "" && fromCopy) {
+                loadedCopy = "";
                 Wallpapers.screenFailed(copyName);
                 return;
             }
             root.reportStatus(status);
-            if (status === Image.Ready && path !== "" && !fromCopy) {
-                keptName = copyName;
-                if (root.saveCopy)
-                    saveDelay.restart();
+            if (status === Image.Ready && path !== "") {
+                if (fromCopy) {
+                    loadedCopy = copyName;
+                } else {
+                    keptName = copyName;
+                    if (root.saveCopy)
+                        saveDelay.restart();
+                }
             }
         }
 

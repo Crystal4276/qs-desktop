@@ -477,7 +477,7 @@ try:
     key("esc"); time.sleep(.4)
     check("Échap après annulation : vue fermée", not is_open())
 
-    # Fenêtre flottante au-dessus d'une tuile (même avec un id plus petit) : au premier plan, prend le clic.
+    # Fenêtre flottante au-dessus d'une tuile (même avec un id plus petit et même après survol de la tuile) : reste devant.
     # On ramène Notes beta sur first, on passe la fenêtre d'id le plus petit en flottante centrée.
     if kind == "sway":
         c(f'[title="^Notes beta"] move container to workspace number {first}')
@@ -485,7 +485,7 @@ try:
         c("dispatch", f'hl.dsp.window.move({{ window = "title:Notes beta", workspace = {first}, follow = false }})')
     time.sleep(.4)
     pair = sorted((w for w in windows() if w["workspace"] == first and w["title"] in ("Terminal alpha", "Notes beta")), key=lambda w: w["id"])
-    floater = pair[0]["title"]
+    floater, under = pair[0]["title"], pair[1]["title"]
     if kind == "sway":
         c(f'[title="^{floater}"] floating enable, resize set 400 300, move position center')
     else:
@@ -495,15 +495,43 @@ try:
     focus_workspace(second)
     time.sleep(.4)
     ipc("overview", "open"); time.sleep(.8)
-    flt = next(w for w in view()["windows"] if w["title"] == floater)
+    data = view()
+    flt = next(w for w in data["windows"] if w["title"] == floater)
+    bg_win = next(w for w in data["windows"] if w["title"] == under)
+    # Survoler d'abord la tuile derrière la flottante (coin haut-gauche) pour la sélectionner, puis glisser sur la flottante.
+    origin = layout[data["screen"]]
+    tx, ty = origin["x"] + bg_win["x"] + 15, origin["y"] + bg_win["y"] + 15
+    for dx in (0, 6):
+        pointer.motion_absolute(ms(), int(tx) + dx - box[0], int(ty) - box[1], extent[0], extent[1]); pointer.frame()
+        display.roundtrip(); time.sleep(.2)
     click(flt["cx"], flt["cy"])
-    check("fenêtre flottante (id inférieur) : clic passe devant la tuile", active() == floater, f"{active()} au lieu de {floater}")
+    check("fenêtre flottante (id inférieur, après survol de la tuile) : clic passe devant la tuile",
+          active() == floater, f"{active()} au lieu de {floater}")
     if kind == "sway":
         c(f'[title="^{floater}"] floating disable')
     else:
         c("dispatch", f'hl.dsp.focus({{ window = "title:{floater}" }})')
         c("dispatch", 'hl.dsp.window.float({ action = "toggle" })')
     time.sleep(.3)
+
+    # Sway : glisser-déposer en saisissant la pastille d'icône d'une fenêtre sur un espace affiché (underCapture → tile).
+    if kind == "sway":
+        focus_workspace(first)
+        ipc("overview", "open"); time.sleep(.8)
+        data = view()
+        origin = layout[data["screen"]]
+        src = next(w for w in data["windows"] if w["title"] == "Outlook Inbox")
+        dst = next(w for w in data["workspaces"] if w["number"] == empty)
+        # Pastille d'icône centrée sur le bord bas de la fenêtre (`y + height`, 8 px sous le bord bas = exclusivement sur l'icône).
+        drag(src["cx"], origin["y"] + src["y"] + src["height"] + 8, dst["cx"], dst["cy"])
+        check("glisser-déposer par la pastille d'icône (Sway, espace affiché) : fenêtre déplacée",
+              window_workspace("Outlook Inbox") == empty, window_workspace("Outlook Inbox"))
+        # Ramener Outlook Inbox sur second pour le test suivant.
+        data = view()
+        src = next(w for w in data["windows"] if w["title"] == "Outlook Inbox")
+        dst_back = next(w for w in data["workspaces"] if w["number"] == second)
+        drag(src["cx"], src["cy"], dst_back["cx"], dst_back["cy"])
+        key("esc"); time.sleep(.3)
 
     # Hyprland : glisser-déposer d'une fenêtre maximisée (vue à sa place de tuile).
     if kind != "sway":
