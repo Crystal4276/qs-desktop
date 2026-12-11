@@ -64,8 +64,23 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
      Vérifié sur les 8 cycles + films plein écran (0/8 flash uni) ; `test-wallpapers.py` PASS, Sway **39/39 PASS**, Hyprland **36/36 PASS**.
   6. Curseur « main fermée » (`Qt.ClosedHandCursor`, présent dans `catppuccin-mocha-green-cursors`) ajouté sur les zones souris de
      `WindowThumb.qml` pendant le glisser-déposer (ta demande).
+- Revue de code et performance en boucle (`867a8ec..HEAD`, 3 passes sur sous-agents frais) :
+  - **Passe 1 (`9d09a0c`)** :
+    - Ordre Z des fenêtres flottantes (`WindowThumb.qml`, contre-épreuve ajoutée sur Sway et Hyprland).
+    - Lecture atomique de `workspace`, `monitor`, `at`, `size` dans `lastIpcObject` (`services/Windows.qml`) pour éviter toute sortie transitoire d'une fenêtre lors d'un déplacement d'un écran large (`3440×1440`) vers un plus étroit (`2560×1440@1.5`).
+    - Remplacement des ombres `layer.enabled` + `MultiEffect` (9 + N FBO et re-floutage à chaque trame live de `ScreencopyView`) par `RectangularShadow` analytique natif (`QtQuick.Effects`) sur `WorkspaceThumb.qml` et `WindowThumb.qml` (rendu vérifié identique sur captures Sway et Hyprland, 0 FBO).
+    - `WallpaperView.qml` : `saveCopy: false` par défaut (`true` sur `Background.qml` seul), `onCopyNameChanged` pour éviter un `keptName` périmé, et fond `bgOutput`/`bgShown` figé vue fermée dans `OverviewWindow.qml`.
+    - Chemins chauds : `dragPos`/`dragOffset` court-circuités sur les N−1 miniatures non déplacées, `matches` sorti de `entries` (frappe en recherche sans reconstruire ni retrier `entries`), `visibleCounts` précalculé en O(N), bord vert de l'espace source maintenu sur la cible pendant `pendingDrop`, `checkResize` sensible à l'échelle DPI et au double redimensionnement, `dragId` dérivé, panorama partagé dans `QPixmapCache` via `viewScale`, `onCaptureReadyChanged` → `tryShow()` sous Sway, garde `show()` contre verrouillage/débranchement d'écran.
+    - Tests étendus dans `scripts/test-overview.py` (écrans Hyprland hétérogènes `3440×1440@1` + `2560×1440@1.5`, fenêtre flottante d'id inférieur, dépôt sur même espace, fermeture en cours de glisser, glisser d'une fenêtre maximisée) : Sway **43/43 PASS**, Hyprland **43/43 PASS** (0 coupure screencopy), `test-wallpapers.py` PASS, film 8 cycles Super **0/8 flash uni**.
+  - **Passe 2 (`817355c`)** :
+    - Empilement Z corrigé pour qu'une tuile survolée/sélectionnée ne passe jamais devant une fenêtre flottante (`hidden` 11 < `tiled` 12–13 < `floating` 14–15 < pastilles 20 < titre 30 < déplacée 100 ; contre-épreuve ajoutée en survolant la tuile avant de cliquer la flottante).
+    - Glisser depuis la pastille d'icône sous Sway (espace affiché `underCapture → tile`) : `icon` gardé `visible` tant que `iconArea.pressed` (masqué par `opacity: 0`), évitant l'annulation immédiate et la boucle de liaison sur `dragged` (contre-épreuve ajoutée sur Sway).
+    - Élimination des derniers décodages en arrière-plan vue fermée : `WorkspaceThumb.wallpaper` figé quand `!active`, `WallpaperView.loadedCopy` empêchant `pruneCopies()` de recharger l'original 4K en arrière-plan, et clé texte `OverviewWindow.placementKey` coupant la cascade `placed → layout → 18 délégués` sur les événements `Compositor.workspaces` sans changement d'écran.
+    - Coins carrés stricts sur les cadres de sélection sous Sway (`squareSurfaceCorners`), sortie rapide `query === ""` dans `Windows.matches`, garde `root.active` sur `swayTree.onExited`.
+    - Vérifié sur banc : Sway **44/44 PASS**, Hyprland **43/43 PASS** (0 coupure screencopy), `test-wallpapers.py` PASS, 0 avertissement QML nouveau.
+  - **Passe 3** : **APPROVE** — 0 défaut bloquant, 0 régression de performance restante (seuls 2 gardes défensives mineures et 1 détail cosmétique).
 - À tester à la main : Super (plusieurs ouvertures/fermetures sur le même écran et en changeant d'écran : plus de flash de fond uni),
-  glisser-déposer d'une fenêtre (curseur main fermée pendant le geste, apparition propre), clic simple, Échap.
+  glisser-déposer d'une fenêtre (curseur main fermée pendant le geste, apparition propre, fenêtres flottantes devant les tuiles), clic simple, Échap.
 
 ## Indicateur d'agrandissement, Hyprland (2026-12-11)
 
