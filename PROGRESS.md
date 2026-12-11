@@ -38,8 +38,9 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 - Revue (2026-12-11), corrigé : ouverture en attente (Sway) annulée par Super, `overview close` ou un autre popup ; survol
   d'une fenêtre écartée par la recherche sans effet ; la fenêtre apparue sous le pointeur immobile ne prend plus la sélection ;
   espace déplacé à la main dans la colonne de son écran (test Sway) ; disposition calculée d'après l'écran, avant l'affichage,
-  et vue Sway affichée quand l'image de son écran est prête (300 ms au plus) ; bordures dans `Theme.overview`. Mesuré, en
-  attente de ta décision : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue.
+  et vue Sway affichée quand l'image de son écran est prête (300 ms au plus) ; bordures dans `Theme.overview`. Mesuré et
+  accepté tel quel (ta décision) : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue,
+  les compositeurs n'annulant « Super seul » que sur une autre touche.
 - À tester à la main : Super seul et Super+touche sous Hyprland et sous Sway ; sous Sway, capture des écrans (figée pour l'écran
   de la vue : la vue ne doit pas s'y voir) et tuiles des espaces cachés ; clic sur une fenêtre d'un autre écran (pointeur
   amené dessus) ; recherche « Outlook », flèches ; fenêtres XWayland (classe comme nom) ; fluidité à l'ouverture.
