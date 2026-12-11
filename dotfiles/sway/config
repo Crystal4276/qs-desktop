@@ -130,7 +130,7 @@
     # Fenêtre suivante / précédente du conteneur (en onglets : onglet suivant, l'« agrandissement » est conservé), sans
     # répétition comme sous Hyprland. `focus tiling` d'abord : depuis une flottante, `focus next` ne fait rien.
     # focus_wrapping (option globale, vaut pour tout focus directionnel) : au bord, bouclage dans l'espace au lieu de passer à
-    # l'écran voisin (sauf en plein écran : Sway y passe directement à l'écran voisin).
+    # l'écran voisin (sauf en plein écran : Sway peut y passer à l'écran voisin).
     focus_wrapping workspace
     bindsym --no-repeat Mod1+Tab focus tiling; focus next
     bindsym --no-repeat Mod1+Shift+Tab focus tiling; focus prev

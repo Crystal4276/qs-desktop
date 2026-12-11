@@ -43,15 +43,17 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   l'agrandissement de Sway), onglet suivant, disposition conservée. `focus_wrapping workspace` (option globale ; aucun autre
   focus directionnel dans la config ni dans Quickshell) : au bord, bouclage dans l'espace au lieu de passer à l'écran voisin.
   Limites de Sway : depuis un conteneur imbriqué, les autres fenêtres de l'espace sont inaccessibles par Alt+Tab ; les
-  flottantes ne sont jamais atteintes (on en sort vers les pavées) ; en plein écran (`$mod+f`), Alt+Tab peut passer à l'écran
-  voisin (Sway ignore alors `focus_wrapping`, sans parade native).
+  flottantes ne sont jamais atteintes (on en sort vers la pavée qui suit la dernière active ; espace sans pavée : sans effet) ;
+  en plein écran (`$mod+f`), Alt+Tab peut passer à l'écran voisin (Sway ignore alors `focus_wrapping`, sans parade native).
+  Espace vide : reste en place (banc).
 - Revue en boucle (Antigravity, sous-agent `code-reviewer`), passe 1 — reproduits puis corrigés : sous Sway multi-écran,
   `focus prev` depuis la première fenêtre passait à l'écran voisin ; sous Hyprland, une flottante de l'espace recevait
   l'agrandissement (cycle limité aux pavées quand une fenêtre est agrandie) ; la première version retirait puis rendait aussi
   le plein écran, seul l'agrandissement est désormais transmis (ta demande). Non reproduits : focus bloqué depuis une flottante
   au-dessus d'une fenêtre agrandie ; focus rendu par un mouvement de souris après Alt+Tab (`follow_mouse`, au pointeur simulé
   seulement). Passe 2 — reproduits : sous Sway, Alt+Tab sans effet depuis une flottante (corrigé : `focus tiling` d'abord) ;
-  en plein écran, passage à l'écran voisin (limite notée ci-dessus).
+  en plein écran, passage à l'écran voisin (limite notée ci-dessus). Passe 3 : plus que du négligeable (formulations corrigées ;
+  espace vide sous Sway vérifié sur banc : aucun saut d'écran). Revue close.
 - Vérifié sur banc : Hyprland imbriqué, 3 fenêtres GTK pavées et une flottante (mosaïque, agrandie avec tour complet dans les deux
   sens, focus sur la flottante, plein écran, fenêtre seule agrandie qui le reste, espace vide) ; Sway headless à 1 et 2 sorties
   (mosaïque, onglets, bords, flottante, plein écran, dans les deux sens) ; vraies touches par clavier virtuel
