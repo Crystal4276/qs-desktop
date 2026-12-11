@@ -19,6 +19,7 @@ OverlayPopup {
 
     property string query: ""
     property string selectedId: ""
+    property int hoveredWorkspace: -1    // espace vide survolé à la souris (-1 sinon) ; mutuellement exclusif avec selectedId
     property var hoverFrom: null         // référence du survol : premier depuis l'ouverture, puis dernière sélection par la souris
     property bool selectFocused: false   // à l'ouverture : la fenêtre focalisée, dès qu'elle est dans la liste (relue après l'ouverture)
     property string focusedId: ""        // Hyprland : fenêtre active à l'ouverture (Sway : lue dans l'arbre)
@@ -99,18 +100,19 @@ OverlayPopup {
         const headH = root.labels.some(l => l !== "") ? header.implicitHeight + T.workspaceGap : 0;
         // Sous le dernier espace : la marge, ou la place de l'icône et du titre d'une fenêtre qui touche son bas.
         const bottom = Math.max(T.margin, T.iconSize / 2 + T.iconPadding + T.captionGap + caption.implicitHeight + 2 * T.pillPaddingV);
+        const workH = o => o.height > Theme.bar.exclusiveZone ? o.height - Theme.bar.exclusiveZone : o.height;
         const totalWidth = outs.reduce((sum, o) => sum + o.width, 0);
         let s = (width - 2 * T.margin - T.columnGap * (outs.length - 1)) / totalWidth;
         for (const o of outs) {
             const k = (placed[o.name] ?? []).length;
             if (k > 0)
-                s = Math.min(s, (height - top - bottom - headH - T.workspaceGap * (k - 1)) / (k * o.height));
+                s = Math.min(s, (height - top - bottom - headH - T.workspaceGap * (k - 1)) / (k * workH(o)));
         }
         if (s <= 0)
             return { scale: 0, top: 0, columns: [] };
         let x = (width - totalWidth * s - T.columnGap * (outs.length - 1)) / 2;
         const columns = outs.map((o, i) => {
-            const w = Math.floor(o.width * s), h = Math.floor(o.height * s);
+            const w = Math.floor(o.width * s), h = Math.floor(workH(o) * s);
             const column = {
                 label: labels[i],
                 x: Math.round(x),
@@ -125,29 +127,55 @@ OverlayPopup {
         return { scale: s, top: top, columns: columns };
     }
 
-    // Fenêtres placées, dans l'ordre de Tab (colonne, espace, haut puis gauche), réduites à leur espace (flottante qui déborde).
+    // Fenêtres placées, dans l'ordre de Tab (colonne, espace, haut puis gauche), mappées depuis l'emprise utile de l'espace
+    // (englobant des tuiles visibles, sinon zone utile sous la barre) vers la miniature : aucune bande vide au-dessus.
     // { key (id de la fenêtre), window, workspace, wsX, wsY, wsWidth, wsOutput, wsScale, x, y (dans la miniature), wx, wy
     // (dans la vue), width, height, cx, cy (centre, dans la vue) }. Indépendant de `query` : frapper ne recrée ni ne retrie rien.
-    readonly property var entries: {
-        const s = layout.scale;
+    readonly property var scene: {
+        const boxes = {};
         const list = [];
         for (const column of layout.columns)
-            for (const ws of column.workspaces)
-                for (const w of Windows.windows.filter(w => w.workspace === ws.number).sort((a, b) => a.y - b.y || a.x - b.x)) {
-                    const x0 = Math.max(0, w.x), y0 = Math.max(0, w.y);
-                    const x1 = Math.min(ws.output.width, w.x + w.width), y1 = Math.min(ws.output.height, w.y + w.height);
+            for (const ws of column.workspaces) {
+                const wsWins = Windows.windows.filter(w => w.workspace === ws.number).sort((a, b) => a.y - b.y || a.x - b.x);
+                const tiled = wsWins.filter(w => !w.floating && !w.hidden);
+                let box = null;
+                if (tiled.length > 0) {
+                    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+                    for (const w of tiled) {
+                        bx0 = Math.min(bx0, Math.max(0, w.x));
+                        by0 = Math.min(by0, Math.max(0, w.y));
+                        bx1 = Math.max(bx1, Math.min(ws.output.width, w.x + w.width));
+                        by1 = Math.max(by1, Math.min(ws.output.height, w.y + w.height));
+                    }
+                    if (bx1 > bx0 && by1 > by0)
+                        box = { x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0 };
+                }
+                if (!box) {
+                    const area = !wsWins.some(w => w.fullscreen) ? wsWins.find(w => w.area)?.area : null;
+                    box = area && area.width > 0 && area.height > 0 ? area : { x: 0, y: 0, width: ws.output.width, height: ws.output.height };
+                }
+                boxes[ws.number] = box;
+                const sx = ws.width / box.width, sy = ws.height / box.height;
+                for (const w of wsWins) {
+                    const x0 = Math.max(box.x, w.x), y0 = Math.max(box.y, w.y);
+                    const x1 = Math.min(box.x + box.width, w.x + w.width), y1 = Math.min(box.y + box.height, w.y + w.height);
                     if (x1 <= x0 || y1 <= y0)
                         continue;
+                    const lx = (x0 - box.x) * sx, ly = (y0 - box.y) * sy;
+                    const lw = (x1 - x0) * sx, lh = (y1 - y0) * sy;
                     list.push({
                         key: w.id, window: w, workspace: ws.number,
                         wsX: ws.x, wsY: ws.y, wsWidth: ws.width, wsOutput: ws.output.name, wsScale: ws.output.scale ?? 1,
-                        x: x0 * s, y: y0 * s, wx: ws.x + x0 * s, wy: ws.y + y0 * s,
-                        width: (x1 - x0) * s, height: (y1 - y0) * s,
-                        cx: ws.x + (x0 + x1) / 2 * s, cy: ws.y + (y0 + y1) / 2 * s
+                        x: lx, y: ly, wx: ws.x + lx, wy: ws.y + ly,
+                        width: lw, height: lh,
+                        cx: ws.x + lx + lw / 2, cy: ws.y + ly + lh / 2
                     });
                 }
-        return list;
+            }
+        return { boxes: boxes, entries: list };
     }
+    readonly property var entries: scene.entries
+    readonly property var workspaceBoxes: scene.boxes
     readonly property var selectedEntry: entries.find(e => e.window.id === selectedId) ?? null   // null : fenêtre fermée entre-temps
     readonly property var flatWorkspaces: [].concat(...layout.columns.map(c => c.workspaces))
     readonly property var visibleCounts: {
@@ -158,16 +186,18 @@ OverlayPopup {
         return counts;
     }
 
-    // Sway : espace affiché sur son écran ; sur l'écran de la vue, celui de l'ouverture seulement (affiché ensuite : la capture
-    // montrerait la vue elle-même, tuiles à la place).
+    // Sway : espace non vide affiché sur son écran (un espace vide montre directement son fond d'écran, sans barre) ;
+    // sur l'écran de la vue, celui de l'ouverture seulement (affiché ensuite : la capture montrerait la vue elle-même, tuiles à la place).
     function isScreenCaptured(number: int, outputName: string): bool {
         if (!Compositor.isSway)
             return false;
         const info = Compositor.workspaces.find(w => w.number === number);
-        return (info?.visible ?? false) && (outputName !== screen?.name || number === frozenNumber);
+        return (info?.visible ?? false) && !(info?.empty ?? true) && (outputName !== screen?.name || number === frozenNumber);
     }
 
     onEntriesChanged: {
+        if (hoveredWorkspace !== -1 && (visibleCounts[hoveredWorkspace] ?? 0) > 0)
+            hoveredWorkspace = -1;
         if (dragId !== "" && dragEntry === null)
             cancelDrag();
         if (pendingDropId !== "" && (!entries.some(e => e.window.id === pendingDropId)
@@ -181,6 +211,7 @@ OverlayPopup {
         const id = focusedEntryId();
         if (id !== "" || focusedId === "") {   // Hyprland : attendue jusqu'à ce que la relecture l'ajoute
             selectFocused = false;
+            hoveredWorkspace = -1;
             selectedId = id;
         }
     }
@@ -190,6 +221,8 @@ OverlayPopup {
     }
     onQueryChanged: {
         selectFocused = false;
+        if (query !== "")
+            hoveredWorkspace = -1;
         selectedId = query === "" ? selectedId : entries.find(e => Windows.matches(e.window, query))?.window.id ?? "";
     }
 
@@ -200,6 +233,9 @@ OverlayPopup {
         prepareOpen(null);   // les autres popups se ferment (OverlayPopup)
         input.text = "";
         dragId = "";
+        hoveredWorkspace = -1;
+        pendingShow = null;
+        pendingShowTimer.stop();
         pendingDropId = "";
         pendingDropWorkspace = -1;
         dropHoldTimer.stop();
@@ -264,7 +300,29 @@ OverlayPopup {
             return;
         hoverFrom = at;
         selectFocused = false;
+        hoveredWorkspace = -1;
         selectedId = entry.window.id;
+    }
+
+    // Survol d'un espace vide : même règle de mouvement que `hover`, et désélectionne toute fenêtre (un seul highlight à la fois).
+    function hoverEmpty(number: int, at: point): void {
+        if (dragging)
+            return;
+        if (hoverFrom === null) {
+            hoverFrom = at;
+            return;
+        }
+        if (Math.abs(at.x - hoverFrom.x) + Math.abs(at.y - hoverFrom.y) < 2)
+            return;
+        hoverFrom = at;
+        selectFocused = false;
+        selectedId = "";
+        hoveredWorkspace = number;
+    }
+
+    function leaveEmpty(number: int): void {
+        if (hoveredWorkspace === number)
+            hoveredWorkspace = -1;
     }
 
     function workspaceAt(at: point): var {
@@ -279,6 +337,7 @@ OverlayPopup {
         pendingDropId = "";
         pendingDropWorkspace = -1;
         dropHoldTimer.stop();
+        hoveredWorkspace = -1;
         dragOffset = Qt.point(pressAt.x - entry.wx, pressAt.y - entry.wy);
         dragPos = at;
         dragId = entry.window.id;
@@ -353,7 +412,54 @@ OverlayPopup {
         return missing;
     }
 
+    function highlights(): var {
+        const list = [];
+        for (let i = 0; i < thumbs.count; i++) {
+            const item = thumbs.itemAt(i);
+            if (item?.highlighted)
+                list.push(`ws:${item.workspace.number}`);
+        }
+        for (let i = 0; i < windowThumbs.count; i++) {
+            const item = windowThumbs.itemAt(i);
+            if (item?.highlighted)
+                list.push(`win:${item.entry.window.title}`);
+        }
+        return list;
+    }
+
+    property var pendingShow: null
+
+    function flushPendingShow(): void {
+        const w = pendingShow;
+        if (!w)
+            return;
+        pendingShow = null;
+        pendingShowTimer.stop();
+        if (!Session.lockActive)
+            Windows.show(w);
+    }
+
+    Timer {
+        id: pendingShowTimer
+        interval: 80
+        onTriggered: root.flushPendingShow()
+    }
+
+    // Hyprland : attendre le retrait effectif de la surface Overlay (clavier exclusif) avant `Windows.show`, sinon sur le même
+    // écran `hl.dsp.window.fullscreen` n'a aucune fenêtre active et ne transfère pas l'agrandissement.
+    Item {
+        id: focusProbe
+        readonly property bool active: Window.active
+        onActiveChanged: if (!active && root.pendingShow) Qt.callLater(root.flushPendingShow)
+    }
+
     function accept(entry: var): void {
+        if (Compositor.isHyprland && focusProbe.active) {
+            pendingShow = entry.window;
+            pendingShowTimer.restart();
+            close();
+            return;
+        }
         close();
         Windows.show(entry.window);
     }
@@ -365,6 +471,7 @@ OverlayPopup {
             return;
         const i = found.findIndex(e => e.window.id === selectedId);
         selectFocused = false;
+        hoveredWorkspace = -1;
         selectedId = found[i >= 0 ? (i + direction + found.length) % found.length : direction > 0 ? 0 : found.length - 1].window.id;
     }
 
@@ -390,6 +497,7 @@ OverlayPopup {
         }
         if (best) {
             selectFocused = false;
+            hoveredWorkspace = -1;
             selectedId = best.window.id;
         }
     }
@@ -408,6 +516,11 @@ OverlayPopup {
         case Qt.Key_Enter:
             if (selectedEntry)
                 accept(selectedEntry);
+            else if (hoveredWorkspace > 0) {
+                const ws = hoveredWorkspace;
+                close();
+                Outputs.focus(ws);
+            }
             break;
         case Qt.Key_Tab:
             step(1);
@@ -439,6 +552,7 @@ OverlayPopup {
     frameItem: search
     onClosing: {
         cancelDrag();
+        hoveredWorkspace = -1;
         pendingDropId = "";
         pendingDropWorkspace = -1;
         dropHoldTimer.stop();
@@ -498,6 +612,10 @@ OverlayPopup {
     Rectangle {
         anchors.fill: parent
         color: Theme.overview.veil
+
+        HoverHandler {
+            onPointChanged: if (hovered && root.visible && root.hoverFrom === null) root.hoverFrom = point.position
+        }
     }
 
     // Recherche : pilule en haut, centrée.
@@ -595,7 +713,8 @@ OverlayPopup {
             required property var modelData
             workspace: modelData
             visibleCount: root.visibleCounts[modelData.number] ?? 0
-            hasSelected: root.selectedEntry?.workspace === modelData.number
+            hovered: root.hoveredWorkspace === modelData.number
+            contentBox: root.workspaceBoxes[modelData.number] ?? null
             active: root.opening || root.visible || showDelay.running
             frozen: modelData.output.name === root.screen?.name
             screenCapture: root.isScreenCaptured(modelData.number, modelData.output.name)
@@ -604,6 +723,8 @@ OverlayPopup {
             dragging: root.dragging || root.pendingDropId !== ""
             dropTarget: (root.dragging ? root.dropWorkspace : root.pendingDropWorkspace) === modelData.number
             onCaptureReadyChanged: if (captureReady) root.tryShow()
+            onEmptyHovered: at => root.hoverEmpty(modelData.number, at)
+            onEmptyExited: root.leaveEmpty(modelData.number)
             onEmptyClicked: {
                 root.close();
                 Outputs.focus(modelData.number);

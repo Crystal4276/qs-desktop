@@ -41,6 +41,7 @@ Scope {
             return JSON.stringify({
                 screen: view.screen?.name ?? "",
                 selected: view.selectedEntry?.window.title ?? "",
+                highlights: view.highlights(),
                 missingPreviews: view.missingPreviews(),
                 workspaces: view.flatWorkspaces.map(w => ({ number: w.number, x: w.x, y: w.y, width: w.width, height: w.height })),
                 windows: view.entries.map(e => ({ title: e.window.title, workspace: e.workspace, x: e.wx, y: e.wy, width: e.width, height: e.height }))

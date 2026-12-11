@@ -122,16 +122,31 @@ Singleton {
     }
 
     // Focus sur la fenêtre (son espace de travail est affiché) et pointeur au centre de sa place réelle (sans toucher au réglage
-    // de déplacement du pointeur du compositeur).
+    // de déplacement du pointeur du compositeur). Hyprland : si une autre fenêtre est maximisée (fullscreen == 1) sur le même
+    // espace et que la fenêtre choisie est pavée, l'agrandissement lui est transmis (comme Alt+Tab dans binds.lua).
     function show(w: var): void {
         if (Compositor.isSway) {
             I3.dispatch(`[con_id=${w.id}] focus; seat - cursor set ${w.centerX} ${w.centerY}`);   // depuis l'origine de la disposition
             return;
         }
-        const ipc = Hyprland.toplevels.values.find(t => t.address === w.id)?.lastIpcObject ?? {};
-        const calls = [`hl.dsp.focus({ window = "address:0x${w.id}" })`];
-        if (ipc.at && ipc.size)
-            calls.push(`hl.dsp.cursor.move({ x = ${Math.round(ipc.at[0] + ipc.size[0] / 2)}, y = ${Math.round(ipc.at[1] + ipc.size[1] / 2)} })`);
+        const toplevels = Hyprland.toplevels.values;
+        const ipc = toplevels.find(t => t.address === w.id)?.lastIpcObject ?? {};
+        const maxWin = !w.floating ? toplevels.find(t => t.address !== w.id
+            && t.lastIpcObject.workspace?.id === w.workspace && t.lastIpcObject.fullscreen === 1) : null;
+        const calls = [];
+        if (maxWin) {
+            calls.push(
+                `hl.dsp.focus({ window = "address:0x${maxWin.address}" })`,
+                `hl.dsp.window.fullscreen({ mode = "maximized" })`,
+                `hl.dsp.focus({ window = "address:0x${w.id}" })`,
+                `hl.dsp.window.fullscreen({ mode = "maximized" })`
+            );
+        } else {
+            calls.push(`hl.dsp.focus({ window = "address:0x${w.id}" })`);
+        }
+        const rect = maxWin ? maxWin.lastIpcObject : ipc;
+        if (rect.at && rect.size)
+            calls.push(`hl.dsp.cursor.move({ x = ${Math.round(rect.at[0] + rect.size[0] / 2)}, y = ${Math.round(rect.at[1] + rect.size[1] / 2)} })`);
         Compositor.hyprlandBatch(calls, "fenêtre choisie");
     }
 

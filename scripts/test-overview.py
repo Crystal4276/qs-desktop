@@ -65,8 +65,8 @@ try:
         workspaces = (1, 4, 7, 3)   # premier, deuxième, troisième (2 fenêtres), vide
     else:
         (work / "hyprland.lua").write_text("hl.config({misc={disable_hyprland_logo=true,disable_splash_rendering=true,"
-            "disable_autoreload=true},ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},"
-            "cursor={no_warps=true}})\n")   # no_warps : comme la vraie config
+            "disable_autoreload=true,on_focus_under_fullscreen=0},ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},"
+            "cursor={no_warps=true}})\n")   # on_focus_under_fullscreen=0 et no_warps : comme la vraie config
         parent = dict(os.environ)
         session = subprocess.Popen(["Hyprland", "-c", str(work / "hyprland.lua")], stdout=(work / "session.log").open("w"),
                                    env=dict(env, AQ_BACKEND="wayland", WAYLAND_DISPLAY=str(Path(parent["XDG_RUNTIME_DIR"]) / parent["WAYLAND_DISPLAY"])),
@@ -184,7 +184,7 @@ try:
     def windows():
         if kind != "sway":
             return [{"id": w["address"].removeprefix("0x"), "title": w["title"], "workspace": w["workspace"]["id"],
-                     "rect": (*w["at"], *w["size"]), "focused": w["focusHistoryID"] == 0}
+                     "rect": (*w["at"], *w["size"]), "focused": w["focusHistoryID"] == 0, "fullscreen": w["fullscreen"]}
                     for w in json.loads(c("clients", "-j"))]
         found, stack = [], [(json.loads(c("-r", "-t", "get_tree")), None)]
         while stack:
@@ -194,10 +194,13 @@ try:
             if node.get("shell"):
                 r = node["rect"]
                 found.append({"id": str(node["id"]), "title": node["name"], "workspace": ws,
-                              "rect": (r["x"], r["y"], r["width"], r["height"]), "focused": node["focused"]})
+                              "rect": (r["x"], r["y"], r["width"], r["height"]), "focused": node["focused"],
+                              "fullscreen": node.get("fullscreen_mode", 0)})
             for ch in node.get("nodes", []) + node.get("floating_nodes", []):
                 stack.append((ch, ws))
         return found
+    def fullscreen_mode(title):
+        return next((w["fullscreen"] for w in windows() if w["title"] == title), None)
     def window_workspace(title):
         return next((w["workspace"] for w in windows() if w["title"] == title), None)
     def workspace_output(n):
@@ -277,22 +280,49 @@ try:
         check("pointeur au centre de la fenêtre", abs(pos["x"] - (x + w / 2)) <= 1 and abs(pos["y"] - (y + h / 2)) <= 1,
               f"{pos} au lieu de {(x + w / 2, y + h / 2)}")
 
-    # Clic sur une fenêtre ; clic sur le vide d'un espace.
+    # Clic sur une fenêtre ; survol fenêtre → espace vide (un seul highlight) ; fenêtre seule sans bande vide au-dessus.
     focus_workspace(first)
     ipc("overview", "open"); time.sleep(.8)
-    target = next(item for item in view()["windows"] if item["title"] == "Outlook Inbox")
+    data = view()
+    target = next(item for item in data["windows"] if item["title"] == "Outlook Inbox")
+    second_ws = next(item for item in data["workspaces"] if item["number"] == second)
+    check("fenêtre seule : remplit la miniature sans bande vide",
+          all(abs(target[k] - second_ws[k]) <= 1 for k in ("x", "y", "width", "height")),
+          f"{[round(target[k]) for k in ('x', 'y', 'width', 'height')]} vs {[round(second_ws[k]) for k in ('x', 'y', 'width', 'height')]}")
+    third_ws = next(item for item in data["workspaces"] if item["number"] == third)
+    third_wins = [item for item in data["windows"] if item["workspace"] == third]
+    check("deux fenêtres : collées au haut et au bas sans bande vide",
+          all(abs(w["y"] - third_ws["y"]) <= 1 and abs((w["y"] + w["height"]) - (third_ws["y"] + third_ws["height"])) <= 1 for w in third_wins),
+          f"{[(round(w['y']), round(w['y'] + w['height'])) for w in third_wins]} vs {(round(third_ws['y']), round(third_ws['y'] + third_ws['height']))}")
     for dx in (0, 6):   # survol : sélection après un vrai mouvement
         pointer.motion_absolute(ms(), int(target["cx"]) + dx - box[0], int(target["cy"]) - box[1], extent[0], extent[1]); pointer.frame()
         display.roundtrip(); time.sleep(.3)
     shoot("hover-single")
+    check("survol fenêtre seule : un seul highlight", view()["highlights"] == ["win:Outlook Inbox"], view()["highlights"])
+    slot = next(item for item in view()["workspaces"] if item["number"] == empty)
+    for dx in (0, 6):
+        pointer.motion_absolute(ms(), int(slot["cx"]) + dx - box[0], int(slot["cy"]) - box[1], extent[0], extent[1]); pointer.frame()
+        display.roundtrip(); time.sleep(.25)
+    shoot("hover-empty")
+    empty_data = view()
+    check("survol fenêtre → espace vide : un seul highlight (l'espace vide)",
+          empty_data["highlights"] == [f"ws:{empty}"] and empty_data["selected"] == "",
+          f"highlights={empty_data['highlights']} selected={empty_data['selected']!r}")
+    origin = layout[empty_data["screen"]]
+    pointer.motion_absolute(ms(), int(origin["x"] + 8) - box[0], int(origin["y"] + 8) - box[1], extent[0], extent[1]); pointer.frame()
+    display.roundtrip(); time.sleep(.25)
+    check("sortie espace vide vers marge : aucun highlight", view()["highlights"] == [], view()["highlights"])
     click(target["cx"], target["cy"])
     check("clic sur une fenêtre : focus", active() == "Outlook Inbox", active())
     check(f"clic sur une fenêtre : espace {second}", active_workspace() == second, active_workspace())
+    # Pointeur immobile déjà sur l'espace vide à l'ouverture : la fenêtre focalisée garde seule le highlight.
+    pointer.motion_absolute(ms(), int(slot["cx"]) - box[0], int(slot["cy"]) - box[1], extent[0], extent[1]); pointer.frame()
+    display.roundtrip(); time.sleep(.2)
+    focused_before = active()
     ipc("overview", "open"); time.sleep(.8)
-    slot = next(item for item in view()["workspaces"] if item["number"] == empty)
-    pointer.motion_absolute(ms(), int(slot["cx"]) - box[0], int(slot["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip()
-    time.sleep(.4)
-    shoot("hover-empty")
+    immobile_data = view()
+    check("ouverture pointeur immobile sur espace vide : un seul highlight (fenêtre focalisée)",
+          immobile_data["highlights"] == [f"win:{focused_before}"], f"{immobile_data['highlights']} au lieu de ['win:{focused_before}']")
     click(slot["cx"], slot["cy"])
     check(f"clic sur le vide : espace {empty} affiché", active_workspace() == empty, active_workspace())
 
@@ -357,6 +387,49 @@ try:
     else:
         check("fenêtre maximisée : place de tuile", all(abs(pane[k] - tiled[k]) <= 3 for k in ("x", "y", "width", "height")),
               f"{[round(pane[k]) for k in ('x', 'y', 'width', 'height')]} au lieu de {[round(tiled[k]) for k in ('x', 'y', 'width', 'height')]}")
+        # Clic sur l'autre fenêtre (non maximisée) : prend le focus ET devient celle qui est maximisée.
+        qemu = next(w for w in view()["windows"] if w["title"] == "Windows 11 on QEMU")
+        click(qemu["cx"], qemu["cy"]); time.sleep(.6)
+        check("clic sur fenêtre non maximisée (même espace) : focus", active() == "Windows 11 on QEMU", active())
+        check("clic sur fenêtre non maximisée (même espace) : devient maximisée",
+              fullscreen_mode("Windows 11 on QEMU") == 1 and fullscreen_mode("Left pane") == 0,
+              f"qemu={fullscreen_mode('Windows 11 on QEMU')} left={fullscreen_mode('Left pane')}")
+        qx, qy, qw, qh = rect("Windows 11 on QEMU")
+        pos = json.loads(c("cursorpos", "-j"))
+        check("clic sur fenêtre non maximisée : pointeur au centre de la zone maximisée",
+              abs(pos["x"] - (qx + qw / 2)) <= 2 and abs(pos["y"] - (qy + qh / 2)) <= 2,
+              f"{pos} au lieu de {(qx + qw / 2, qy + qh / 2)}")
+        # Depuis un autre espace, clic sur la fenêtre non maximisée (Left pane) : bascule l'agrandissement vers Left pane.
+        focus_workspace(first)
+        ipc("overview", "open"); time.sleep(.8)
+        pane2 = next(w for w in view()["windows"] if w["title"] == "Left pane")
+        click(pane2["cx"], pane2["cy"]); time.sleep(.6)
+        check("clic sur fenêtre non maximisée (autre espace) : focus", active() == "Left pane", active())
+        check("clic sur fenêtre non maximisée (autre espace) : devient maximisée",
+              fullscreen_mode("Left pane") == 1 and fullscreen_mode("Windows 11 on QEMU") == 0,
+              f"left={fullscreen_mode('Left pane')} qemu={fullscreen_mode('Windows 11 on QEMU')}")
+        # Clic sur la fenêtre déjà maximisée : reste maximisée.
+        ipc("overview", "open"); time.sleep(.8)
+        pane3 = next(w for w in view()["windows"] if w["title"] == "Left pane")
+        click(pane3["cx"], pane3["cy"]); time.sleep(.6)
+        check("clic sur fenêtre déjà maximisée : reste maximisée",
+              active() == "Left pane" and fullscreen_mode("Left pane") == 1,
+              f"active={active()} fs={fullscreen_mode('Left pane')}")
+        # Clic sur une fenêtre flottante au-dessus d'une fenêtre maximisée : focus sans maximiser la flottante.
+        c("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })'); time.sleep(.2)
+        c("dispatch", 'hl.dsp.focus({ window = "title:Windows 11 on QEMU" })')
+        c("dispatch", 'hl.dsp.window.float({ action = "toggle" })')
+        c("dispatch", 'hl.dsp.window.center()')
+        c("dispatch", 'hl.dsp.focus({ window = "title:Left pane" })')
+        c("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })'); time.sleep(.4)
+        ipc("overview", "open"); time.sleep(.8)
+        flt_over = next(w for w in view()["windows"] if w["title"] == "Windows 11 on QEMU")
+        click(flt_over["cx"], flt_over["cy"]); time.sleep(.6)
+        check("clic sur flottante avec maximisée dessous : focus sans maximiser la flottante",
+              active() == "Windows 11 on QEMU" and fullscreen_mode("Windows 11 on QEMU") == 0 and fullscreen_mode("Left pane") == 1,
+              f"active={active()} qemu={fullscreen_mode('Windows 11 on QEMU')} left={fullscreen_mode('Left pane')}")
+        c("dispatch", 'hl.dsp.window.float({ action = "toggle" })')
+        c("dispatch", 'hl.dsp.focus({ window = "title:Left pane" })'); time.sleep(.3)
     key("esc"); time.sleep(.3)
     c('[title="^Left pane"] fullscreen disable') if kind == "sway" else c("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })')
     time.sleep(.3)

@@ -10,6 +10,31 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Vue d'ensemble : survol unique, miniatures sans bande vide, bascule d'agrandissement (2026-12-11)
+
+- Tes trois demandes sur la vue d'ensemble (`modules/overview/`, `services/Windows.qml`) :
+  1. **Un seul highlight à la fois** : passer du survol d'une fenêtre (ou d'un espace à une fenêtre) vers un espace vide laissait deux
+     cadres verts en même temps (`emptyArea.containsMouse` local dans `WorkspaceThumb` ne désélectionnait pas `selectedId`).
+     Corrigé : `hoveredWorkspace` dans `OverviewWindow.qml` est mutuellement exclusif avec `selectedId` (même garde de mouvement
+     `hoverFrom` contre un pointeur immobile à l'ouverture ; Entrée sur un espace vide survolé y mène aussi).
+  2. **Miniatures sans bande vide au-dessus des fenêtres** : la zone réservée de la barre créait une bande de fond d'écran au-dessus
+     de chaque fenêtre. Deux cas nets désormais : un espace avec fenêtres n'affiche plus que ses fenêtres (pas de fond d'écran ni de
+     cadre d'espace dessous ; emprise utile mappée sur toute la miniature, hauteur calculée sans `Theme.bar.exclusiveZone`, capture
+     d'écran Sway recadrée de même ; rayon `Theme.overview.radius` pour une fenêtre pavée seule afin de rester alignée avec les
+     espaces vides), un espace vide n'affiche que son fond d'écran (recadré sous la barre).
+  3. **Clic sur une fenêtre non maximisée dans un espace avec une fenêtre maximisée (Hyprland)** : `Windows.show` détecte la fenêtre
+     maximisée (`fullscreen == 1`) du même espace et transfère atomiquement l'agrandissement vers la fenêtre pavée choisie
+     (restauration, focus, agrandissement, pointeur au centre de la zone maximisée ; une fenêtre flottante cliquée prend le focus sans
+     être maximisée). Sous Hyprland, `OverviewWindow.accept` attend le retrait effectif de la surface Overlay (clavier exclusif,
+     `!Window.active`) avant d'envoyer le lot IPC, supprimant la course sur le même écran où `hl.dsp.window.fullscreen` n'avait plus
+     de fenêtre active.
+- Vérifié sur banc (`scripts/test-overview.py`, `on_focus_under_fullscreen = 0` aligné sur `dotfiles/hypr/lua/input.lua`) : Sway
+  **50/50 PASS**, Hyprland **56/56 PASS** (0 coupure screencopy, test de robustesse 10/10 bascules maximisées consécutives avec
+  animations activées, captures vérifiées sur les deux compositeurs), 0 avertissement QML nouveau. Bureau réel (Hyprland) rechargé
+  au même PID sans avertissement, IPC vérifiée.
+- À tester à la main : passage du pointeur d'une fenêtre vers un espace vide, rendu des espaces occupés/vides, clic sur la fenêtre
+  non maximisée dans un espace avec une fenêtre maximisée (`Super+Tab`).
+
 ## Vue d'ensemble : glisser-déposer entre espaces (2026-12-11)
 
 - Ta demande : déplacer une fenêtre vers un autre espace à la souris depuis la vue d'ensemble (choix : option A, ouverture habituelle

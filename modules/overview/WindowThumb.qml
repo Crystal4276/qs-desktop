@@ -26,6 +26,8 @@ Item {
     required property point dragOffset   // décalage du point de saisie par rapport au coin haut-gauche
 
     readonly property bool lifted: dragged || held
+    readonly property bool highlighted: lifted || (selected && !dragging)
+    readonly property int cornerRadius: framed || entry.window.floating ? Theme.overview.windowRadius : Theme.overview.radius
     readonly property bool preview: entry.window.toplevel !== null && entry.window.toplevel !== undefined
     readonly property bool tile: !preview && (!underCapture || lifted)
     readonly property bool previewReady: !preview || previewView.hasContent
@@ -116,14 +118,14 @@ Item {
     RectangularShadow {
         anchors.fill: parent
         visible: root.lifted || !root.underCapture
-        radius: Theme.overview.windowRadius
+        radius: root.cornerRadius
         blur: Theme.overview.shadowBlur
         color: Theme.overview.shadow
     }
 
     ClippingRectangle {
         anchors.fill: parent
-        radius: Theme.overview.windowRadius
+        radius: root.cornerRadius
         color: root.tile || (root.preview && !previewView.hasContent) ? Theme.overview.tile : "transparent"
 
         // Fenêtre maximisée montrée à sa place de tuile : aperçu à l'échelle des autres, coupé (pas écrasé).
@@ -198,7 +200,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         visible: root.tile
-        radius: Theme.overview.windowRadius
+        radius: root.cornerRadius
         color: "transparent"
         border.width: Theme.overview.tileBorderWidth
         border.color: Theme.overview.tileBorder
@@ -207,8 +209,8 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -Theme.overview.selectedBorder
-        visible: root.lifted || (root.selected && root.framed && !root.dragging)
-        radius: Theme.squareSurfaceCorners ? 0 : Theme.overview.windowRadius + Theme.overview.selectedBorder
+        visible: root.highlighted
+        radius: Theme.squareSurfaceCorners ? 0 : root.cornerRadius + Theme.overview.selectedBorder
         color: "transparent"
         border.width: Theme.overview.selectedBorder
         border.color: Theme.overview.current
@@ -218,6 +220,7 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: root.dragged ? Qt.ClosedHandCursor : Qt.ArrowCursor
+        onEntered: if (!pressed && !root.dragging) root.hovered(mapToItem(null, mouseX, mouseY))
         onPressed: mouse => root.onPointerPressed(mapToItem(null, mouse.x, mouse.y))
         onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
         onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))
@@ -248,6 +251,7 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: root.dragged ? Qt.ClosedHandCursor : Qt.ArrowCursor
+            onEntered: if (!pressed && !root.dragging) root.hovered(mapToItem(null, mouseX, mouseY))
             onPressed: mouse => root.onPointerPressed(mapToItem(null, mouse.x, mouse.y))
             onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
             onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))
