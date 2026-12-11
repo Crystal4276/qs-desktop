@@ -103,8 +103,8 @@ icône ↔ carte 300 ms, fermeture automatique 2 s.
 
 Composants propres : calendrier (`Theme.calendar` ; sous le mois, les prochains rendez-vous : pastille `eventDot` à la couleur du
 calendrier **dans Thunderbird** — seule couleur venue d'ailleurs que la charte, ton choix du 2026-12-11 ; `text` sans couleur —,
-jour et heure en `weekday`, titre en `text` coupé à la largeur du mois ; jours occupés surlignés en `eventDay`, le vert
-d'aujourd'hui à 25 %, à valider), Wi-Fi (`Theme.wifi`, glyphe dessiné sur la géométrie Papirus), batterie sur secteur
+jour et heure en `weekday`, titre en `text` coupé à la largeur du mois ; sous chaque jour occupé, un point `dayDot` par
+calendrier, à sa couleur — `otherMonth` hors du mois, `todayText` sur aujourd'hui —, à valider), Wi-Fi (`Theme.wifi`, glyphe dessiné sur la géométrie Papirus), batterie sur secteur
 (prise en badge, voir plus haut), Bluetooth
 (`Theme.bluetooth`), panneau réseau (`Theme.network`, graphe du trafic), curseurs (`Theme.slider`), niveau des entrées audio
 (`Theme.levelMeter`), panneau de réglages (`Theme.quickSettings`), croix d'effacement des champs de recherche.

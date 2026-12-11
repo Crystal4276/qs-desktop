@@ -3136,12 +3136,13 @@ du cache, récurrences, fuseaux) sert aussi au bureau par `python3 -m mcp_thunde
 - Laptop : `git pull` dans `~/mcp-thunderbird` et ici.
 - **À vérifier à la main** : survol de l'horloge → rendez-vous sous le mois ; lisibilité des titres coupés (largeur du mois).
 
-## Calendrier : jours occupés surlignés (2026-12-11)
+## Calendrier : jours occupés marqués (2026-12-11)
 
-À ta demande : dans le mois, chaque jour qui a un rendez-vous (sur les 30 jours que lit l'agenda) est surligné en vert
-transparent (`Theme.calendar.eventDay` = `green` à 25 %, comme le remplissage du graphe réseau ; **à valider**). Aujourd'hui garde
-son vert plein. `mcp_thunderbird.agenda` rend désormais tous les rendez-vous par défaut (commit dans ce dépôt-là) ; la carte en
+À ta demande : chaque jour qui a un rendez-vous (sur les 30 jours que lit l'agenda) est marqué dans le mois. Premier essai, un carré
+vert transparent : refusé (« très moche »). Retenu : sous le numéro, un point par calendrier à sa couleur dans Thunderbird
+(`Theme.calendar.dayDot` = 5 px, espacés de 2,5, à 5 px sous la ligne de base ; **à valider**), gris hors du mois, sombre sur le
+vert d'aujourd'hui. `mcp_thunderbird.agenda` rend désormais tous les rendez-vous par défaut (commit dans ce dépôt-là) ; la carte en
 liste trois. Jours d'un rendez-vous : du jour de début à celui de fin, journée entière incluse, fin à minuit exclue.
-- Banc Sway headless sans avertissement : faux agenda (journée entière, trois jours, fin à minuit → jours attendus exactement),
-  vrai agenda. Captures `.shots/agenda/days-fake.png`, `days-real.png`. Bureau réel rechargé sans avertissement.
-- **À vérifier à la main** : teinte du surlignage sur ton écran.
+- Banc Sway headless sans avertissement : faux agenda (deux calendriers le même jour → deux points, journée entière, trois jours,
+  fin à minuit), vrai agenda. Captures `.shots/agenda/dots-fake.png`, `dots-real.png`. Bureau réel rechargé sans avertissement.
+- **À vérifier à la main** : taille et lisibilité des points sur tes écrans.

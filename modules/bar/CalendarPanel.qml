@@ -8,8 +8,8 @@ import qs.services
 // comme celles du tray (Panel.qml) : aperçu du mois en cours au survol, épinglée au clic, mêmes fermetures.
 // Épinglée : flèches (clic ou clavier) et molette changent de mois, clic sur le titre : retour au mois en cours.
 // Semaine selon la locale du système (dimanche en premier pour en_US, comme Waybar).
-// Sous le mois : les trois prochains rendez-vous de Thunderbird (services/Agenda.qml), relus à chaque ouverture ; jours occupés
-// surlignés dans le mois.
+// Sous le mois : les trois prochains rendez-vous de Thunderbird (services/Agenda.qml), relus à chaque ouverture ; sous chaque
+// jour occupé, un point par calendrier.
 Panel {
     id: root
 
@@ -126,25 +126,45 @@ Panel {
                     required property date modelData
                     readonly property bool inMonth: modelData.getMonth() === root.month.getMonth()
                     readonly property bool isToday: modelData.toDateString() === root.today.toDateString()
-                    readonly property bool hasEvent: Agenda.days[modelData.toDateString()] === true
+                    readonly property var calendars: Agenda.days[modelData.toDateString()] ?? []
 
                     Layout.preferredWidth: Theme.calendar.cell
                     Layout.preferredHeight: Theme.calendar.cell
 
                     Rectangle {
                         anchors.fill: parent
-                        visible: day.isToday || day.hasEvent
+                        visible: day.isToday
                         radius: Theme.calendar.todayRadius
-                        color: day.isToday ? Theme.calendar.today : Theme.calendar.eventDay
+                        color: Theme.calendar.today
                     }
 
                     Text {
+                        id: number
+
                         anchors.centerIn: parent
                         text: day.modelData.getDate()
                         font.family: Theme.font.text
                         font.pixelSize: Theme.calendar.fontSize
                         font.bold: day.isToday
                         color: day.isToday ? Theme.calendar.todayText : day.inMonth ? Theme.calendar.text : Theme.calendar.otherMonth
+                    }
+
+                    // Rendez-vous ce jour-là : un point par calendrier, à sa couleur dans Thunderbird (gris hors du mois, sombre sur aujourd'hui).
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: number.baseline
+                        anchors.topMargin: Theme.calendar.dayDot
+                        spacing: Theme.calendar.dayDot / 2
+                        Repeater {
+                            model: day.calendars
+                            Rectangle {
+                                required property string modelData
+                                width: Theme.calendar.dayDot
+                                height: Theme.calendar.dayDot
+                                radius: Theme.calendar.dayDot / 2
+                                color: day.isToday ? Theme.calendar.todayText : !day.inMonth ? Theme.calendar.otherMonth : modelData || Theme.calendar.text
+                            }
+                        }
                     }
                 }
             }

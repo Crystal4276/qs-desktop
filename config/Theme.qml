@@ -131,7 +131,7 @@ Singleton {
         readonly property color otherMonth: root.color.surface2
         readonly property color today: root.color.green
         readonly property color todayText: root.color.mantle
-        readonly property color eventDay: Qt.alpha(root.color.green, 0.25)   // jour avec un rendez-vous : vert d'aujourd'hui, transparent (nouveau, à valider)
+        readonly property int dayDot: 5   // point sous un jour avec rendez-vous, un par calendrier, espacé de sa taille (nouveau, à valider)
         readonly property int eventDot: root.network.dotSize   // pastille du calendrier Thunderbird d'un rendez-vous, comme les appareils du panneau réseau
     }
 
