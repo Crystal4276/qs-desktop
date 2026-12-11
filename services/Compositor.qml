@@ -716,7 +716,7 @@ Singleton {
                 }
             }
             // Keep fallback occupancy fresh if an otherwise correctly placed workspace is still absent natively.
-            if (["openwindow", "closewindow", "movewindowv2"].includes(event.name)
+            if (["openwindow", "closewindow", "movewindowv2", "fullscreen"].includes(event.name)
                     && root.workspaceSnapshot.some(w => !Hyprland.workspaces.values.some(n => n.id === w.id && n.monitor)))
                 root.requestWorkspaceSnapshot();
             if (event.name === "createworkspacev2") {

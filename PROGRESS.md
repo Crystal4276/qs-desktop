@@ -26,8 +26,9 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   bloquant. Constats de fraîcheur testés sur banc avant toute correction, non reproduits (Quickshell suit bien ces cas) :
   client qui s'agrandit lui-même puis se ferme sur l'écran non focalisé, plein écran fermé hors focus, rafale de deux
   déplacements, fenêtre ramenée puis restaurée aussitôt. Retenus : repaint du halo simplifié, couleur renommée
-  `Theme.module.layoutIndicator`, commentaire du `clip` corrigé. Non testé : espace de repli (perdu par Quickshell au démarrage)
-  agrandi ensuite, cas rare.
+  `Theme.module.layoutIndicator`, commentaire du `clip` corrigé. Passe croisée (Gemini Neon, `code-reviewer`) : constat sur
+  l'espace de repli (`workspaceSnapshot` non relu sur `fullscreen`) reproduit sur banc (simulation d'un espace perdu au
+  démarrage) puis corrigé (`Compositor.qml`) ; garde `if (visible)` ajoutée dans `GlowGlyph.qml`, commentaires mis à jour.
 - À tester à la main : `Super+Tab` sur les trois écrans, en mosaïque puis agrandi.
 
 ## Alt+Tab dans l'espace (2026-12-11)
@@ -53,7 +54,9 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   au-dessus d'une fenêtre agrandie ; focus rendu par un mouvement de souris après Alt+Tab (`follow_mouse`, au pointeur simulé
   seulement). Passe 2 — reproduits : sous Sway, Alt+Tab sans effet depuis une flottante (corrigé : `focus tiling` d'abord) ;
   en plein écran, passage à l'écran voisin (limite notée ci-dessus). Passe 3 : plus que du négligeable (formulations corrigées ;
-  espace vide sous Sway vérifié sur banc : aucun saut d'écran). Revue close.
+  espace vide sous Sway vérifié sur banc : aucun saut d'écran). Passe croisée (Gemini Neon, `code-reviewer`) : 6 combinaisons
+  flottante au-dessus d'une pavée agrandie (A/B/C × Alt+Tab et Alt+Maj+Tab) testées sur banc, non reproduites (`cycle_next`
+  saute nativement les pavées cachées et cible la fenêtre agrandie). Revue close.
 - Vérifié sur banc : Hyprland imbriqué, 3 fenêtres GTK pavées et une flottante (mosaïque, agrandie avec tour complet dans les deux
   sens, focus sur la flottante, plein écran, fenêtre seule agrandie qui le reste, espace vide) ; Sway headless à 1 et 2 sorties
   (mosaïque, onglets, bords, flottante, plein écran, dans les deux sens) ; vraies touches par clavier virtuel

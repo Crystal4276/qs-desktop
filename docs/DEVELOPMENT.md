@@ -53,7 +53,7 @@ l'outil de revue change : utiliser celui du harness où l'on tourne. En cas de d
 - Antigravity : plugin `agent-skills` d'Addy Osmani (open source, pas un produit Google), installé hors dépôt, par machine :
   `agy plugin install https://github.com/addyosmani/agent-skills.git` (`~/.gemini/config/plugins/`, aucun hook actif). Son
   raccourci `/review` n'apparaît pas dans agy 1.x (limite connue de la conversion des commandes) : nom complet ci-dessus.
-- Quel que soit l'outil : donner la cible exacte (branche contre son point de départ sur `master`, `git merge-base`), les fichiers
+- Quel que soit l'outil : donner la cible exacte (plage de commits `A..B` sur `master`, ou branche contre `master` via `git merge-base`), les fichiers
   entiers et les règles de `CLAUDE.md` (charte, natif d'abord, règle 6) ; la revue ne touche ni au bureau réel ni au compositeur.
   Puis méthode du point 6 : chaque constat reproduit sur banc avant correction.
 

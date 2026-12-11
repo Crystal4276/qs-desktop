@@ -13,8 +13,8 @@ Text {
     font.family: Theme.font.icons
     font.pixelSize: Theme.font.workspaceGlyph
 
-    onColorChanged: halo.requestPaint()
-    onTextChanged: halo.requestPaint()
+    onColorChanged: if (halo.visible) halo.requestPaint()
+    onTextChanged: if (halo.visible) halo.requestPaint()
 
     Canvas {
         id: halo
@@ -28,10 +28,10 @@ Text {
         width: root.width + 2 * margin
         height: root.height + 2 * margin
 
-        onVisibleChanged: requestPaint()
-        onAvailableChanged: requestPaint()
-        onWidthChanged: requestPaint()
-        onHeightChanged: requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
+        onAvailableChanged: if (visible) requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onHeightChanged: if (visible) requestPaint()
 
         onPaint: {
             const ctx = getContext("2d");
