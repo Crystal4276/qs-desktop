@@ -15,7 +15,7 @@ Item {
     required property var workspace       // { number, x, y, width, height, output } (OverviewWindow.layout)
     required property var entries         // fenêtres de cet espace (OverviewWindow.entries)
     required property string selectedId
-    required property bool active         // vue ouverte
+    required property bool active         // vue ouverte (ou sur le point de l'être) : captures en cours
     required property bool frozen         // écran de la vue (capture d'une seule image, avant l'affichage)
 
     readonly property var info: Compositor.workspaces.find(w => w.number === workspace.number) ?? null
@@ -38,12 +38,8 @@ Item {
     signal windowHovered(var entry, point at)
     signal emptyClicked
 
-    // Écran de la vue (Sway) : nouvelle image, prise avant l'affichage de la vue. Capture tout juste créée : sa première image
-    // est déjà demandée (ScreencopyView la prend en créant son contexte).
-    function capture(): void {
-        if (screenCapture && frozen && screenView.hasContent)
-            screenView.captureFrame();
-    }
+    // Écran de la vue (Sway) : image prise à l'ouverture, avant l'affichage (ScreencopyView en prend une en créant son contexte,
+    // la source n'étant posée que vue ouverte : l'image est neuve).
     readonly property bool captureReady: !(screenCapture && frozen) || screenView.hasContent
 
     x: workspace.x
@@ -81,7 +77,7 @@ Item {
             id: screenView
             anchors.fill: parent
             visible: root.screenCapture
-            captureSource: root.screenCapture ? Quickshell.screens.find(s => s.name === root.workspace.output.name) ?? null : null
+            captureSource: root.screenCapture && root.active ? Quickshell.screens.find(s => s.name === root.workspace.output.name) ?? null : null
             live: root.active && !root.frozen
         }
 

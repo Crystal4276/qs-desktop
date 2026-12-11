@@ -17,7 +17,7 @@ OverlayPopup {
 
     property string query: ""
     property string selectedId: ""
-    property var hoverFrom: null         // premier survol depuis l'ouverture (position) : la sélection attend un vrai mouvement
+    property var hoverFrom: null         // position du survol précédent (null : aucun depuis l'ouverture)
     property bool selectFocused: false   // à l'ouverture : la fenêtre focalisée, dès que la liste (Sway) est relue
 
     // Écrans dans l'ordre physique et en-têtes de position (aucun nom d'écran en dur).
@@ -58,12 +58,14 @@ OverlayPopup {
             return { scale: 0, top: 0, columns: [] };
         const top = T.margin + T.searchHeight + T.workspaceGap;
         const headH = outs.length > 1 ? header.implicitHeight + T.workspaceGap : 0;
+        // Sous le dernier espace : la marge, ou la place de l'icône et du titre d'une fenêtre qui touche son bas.
+        const bottom = Math.max(T.margin, T.iconSize / 2 + T.iconPadding + T.captionGap + caption.implicitHeight + 2 * T.pillPaddingV);
         const totalWidth = outs.reduce((sum, o) => sum + o.width, 0);
         let s = (width - 2 * T.margin - T.columnGap * (outs.length - 1)) / totalWidth;
         for (const o of outs) {
             const k = (placed[o.name] ?? []).length;
             if (k > 0)
-                s = Math.min(s, (height - top - T.margin - headH - T.workspaceGap * (k - 1)) / (k * o.height));
+                s = Math.min(s, (height - top - bottom - headH - T.workspaceGap * (k - 1)) / (k * o.height));
         }
         if (s <= 0)
             return { scale: 0, top: 0, columns: [] };
@@ -125,10 +127,8 @@ OverlayPopup {
         Windows.refresh();
         selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
         selectFocused = selectedId === "";
-        // Sway : image de l'écran de la vue prise avant l'affichage (WorkspaceThumb.capture), affichage juste après.
+        // Sway : captures démarrées (`active`) ; affichage une fois l'image de l'écran de la vue prise (WorkspaceThumb.captureReady).
         if (Compositor.isSway) {
-            for (let i = 0; i < thumbs.count; i++)
-                thumbs.itemAt(i).capture();
             showWaits = 0;
             showDelay.restart();
         } else {
@@ -136,15 +136,13 @@ OverlayPopup {
         }
     }
 
-    // Survol d'une fenêtre (`at` : dans la vue). Une fenêtre apparue sous le pointeur immobile ne prend pas la sélection
-    // (la fenêtre focalisée la garde) ; une fenêtre écartée par la recherche non plus.
+    // Survol d'une fenêtre (`at` : dans la vue). Sélection seulement si le pointeur a bougé depuis le survol précédent : ni la
+    // fenêtre apparue sous le pointeur immobile (la fenêtre focalisée garde la sélection), ni les survols synthétiques de Qt
+    // quand la scène change (Tab, aperçus) ; pas non plus une fenêtre écartée par la recherche.
     function hover(entry: var, at: point): void {
-        if (hoverFrom === null || hoverFrom.x >= 0 && Math.abs(at.x - hoverFrom.x) + Math.abs(at.y - hoverFrom.y) < 2) {
-            hoverFrom = hoverFrom ?? at;
-            return;
-        }
-        hoverFrom = Qt.point(-1, -1);   // le pointeur a bougé
-        if (entry.matches)
+        const moved = hoverFrom !== null && Math.abs(at.x - hoverFrom.x) + Math.abs(at.y - hoverFrom.y) >= 2;
+        hoverFrom = at;
+        if (moved && entry.matches)
             selectedId = entry.window.id;
     }
 
@@ -174,7 +172,7 @@ OverlayPopup {
         if (found.length === 0)
             return;
         const i = found.findIndex(e => e.window.id === selectedId);
-        selectedId = found[i < 0 ? 0 : (i + direction + found.length) % found.length].window.id;
+        selectedId = found[i >= 0 ? (i + direction + found.length) % found.length : direction > 0 ? 0 : found.length - 1].window.id;
     }
 
     // Fenêtre trouvée la plus proche dans la direction (dx, dy) : distance dans l'axe, plus le double de l'écart sur l'autre axe.
@@ -351,6 +349,14 @@ OverlayPopup {
         font.bold: true
     }
 
+    Text {
+        id: caption
+        visible: false
+        text: "Ag"
+        font.family: Theme.font.text
+        font.pointSize: Theme.overview.captionPt
+    }
+
     Repeater {
         model: root.layout.columns
 
@@ -384,7 +390,7 @@ OverlayPopup {
             workspace: modelData
             entries: root.entries.filter(e => e.workspace === modelData.number)
             selectedId: root.selectedId
-            active: root.visible
+            active: root.visible || showDelay.running
             frozen: modelData.output.name === root.screen?.name
             onWindowClicked: entry => root.accept(entry)
             onWindowHovered: (entry, at) => root.hover(entry, at)

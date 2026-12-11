@@ -38,7 +38,10 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 - Revue (2026-12-11), corrigé : ouverture en attente (Sway) annulée par Super, `overview close` ou un autre popup ; survol
   d'une fenêtre écartée par la recherche sans effet ; la fenêtre apparue sous le pointeur immobile ne prend plus la sélection ;
   espace déplacé à la main dans la colonne de son écran (test Sway) ; disposition calculée d'après l'écran, avant l'affichage,
-  et vue Sway affichée quand l'image de son écran est prête (300 ms au plus) ; bordures dans `Theme.overview`. Mesuré et
+  et vue Sway affichée quand l'image de son écran est prête (300 ms au plus) ; bordures dans `Theme.overview`. Passe 2 : clic sur l'icône (sous la fenêtre) ; place du titre sous le dernier
+  espace d'une colonne ; captures Sway seulement vue ouverte (image de l'écran de la vue forcément neuve) ; survols
+  synthétiques de Qt sans effet ; « - » seul ignoré ; Maj+Tab sans sélection : la dernière ; banc Hyprland lançable hors
+  d'Hyprland. Mesuré et
   accepté tel quel (ta décision) : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue,
   les compositeurs n'annulant « Super seul » que sur une autre touche.
 - À tester à la main : Super seul et Super+touche sous Hyprland et sous Sway ; sous Sway, capture des écrans (figée pour l'écran

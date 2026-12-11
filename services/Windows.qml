@@ -55,7 +55,7 @@ Singleton {
     // Recherche : tous les mots, sans casse, dans titre, nom et app_id ; « -mot » exclut.
     function matches(w: var, query: string): bool {
         const fields = [w.title, w.name, w.appId].map(f => f.toLowerCase());
-        return query.toLowerCase().split(" ").filter(t => t !== "").every(t => {
+        return query.toLowerCase().split(" ").filter(t => t !== "" && t !== "-").every(t => {
             const exclude = t.startsWith("-");
             return fields.some(f => f.includes(exclude ? t.slice(1) : t)) !== exclude;
         });

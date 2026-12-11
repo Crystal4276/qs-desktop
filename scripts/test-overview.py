@@ -74,7 +74,7 @@ try:
         signature = until(lambda: list((runtime / "hypr").glob("*/.socket.sock")))[0].parent.name
         env.update(HYPRLAND_INSTANCE_SIGNATURE=signature, WAYLAND_DISPLAY=until(lambda: [p for p in runtime.glob("wayland-*") if p.is_socket()])[0].name)
         time.sleep(1)
-        for w in json.loads(run("hyprctl", "clients", "-j", env=parent)):
+        for w in json.loads(run("hyprctl", "clients", "-j", env=parent)) if parent.get("HYPRLAND_INSTANCE_SIGNATURE") else []:
             if w["pid"] == session.pid:
                 run("hyprctl", "dispatch", f'hl.dsp.window.move({{window="address:{w["address"]}",workspace="special:qs-overview-test",follow=false}})', env=parent)
         c = lambda *a: run("hyprctl", *a, env=env)

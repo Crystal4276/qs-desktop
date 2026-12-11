@@ -117,6 +117,13 @@ Item {
             implicitSize: Theme.overview.iconSize
             source: Icons.iconSource(root.entry.window.icon)
         }
+
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            onPositionChanged: mouse => root.hovered(mapToItem(null, mouse.x, mouse.y))
+            onClicked: root.clicked()
+        }
     }
 
     Rectangle {
