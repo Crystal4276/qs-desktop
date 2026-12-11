@@ -35,14 +35,16 @@ Item {
     }
 
     signal windowClicked(var entry)
-    signal windowHovered(var entry)
+    signal windowHovered(var entry, point at)
     signal emptyClicked
 
-    // Écran de la vue (Sway) : nouvelle image, prise avant l'affichage de la vue.
+    // Écran de la vue (Sway) : nouvelle image, prise avant l'affichage de la vue. Capture tout juste créée : sa première image
+    // est déjà demandée (ScreencopyView la prend en créant son contexte).
     function capture(): void {
-        if (screenCapture && frozen)
+        if (screenCapture && frozen && screenView.hasContent)
             screenView.captureFrame();
     }
+    readonly property bool captureReady: !(screenCapture && frozen) || screenView.hasContent
 
     x: workspace.x
     y: workspace.y
@@ -111,7 +113,7 @@ Item {
             underCapture: root.screenCapture
             captionWidth: root.width
             onClicked: root.windowClicked(modelData)
-            onHovered: root.windowHovered(modelData)
+            onHovered: at => root.windowHovered(modelData, at)
         }
     }
 

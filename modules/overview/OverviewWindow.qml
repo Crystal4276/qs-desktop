@@ -17,6 +17,7 @@ OverlayPopup {
 
     property string query: ""
     property string selectedId: ""
+    property var hoverFrom: null         // premier survol depuis l'ouverture (position) : la sélection attend un vrai mouvement
     property bool selectFocused: false   // à l'ouverture : la fenêtre focalisée, dès que la liste (Sway) est relue
 
     // Écrans dans l'ordre physique et en-têtes de position (aucun nom d'écran en dur).
@@ -30,9 +31,29 @@ OverlayPopup {
     // Une seule échelle pour toutes les miniatures : la plus grande qui fait tenir les colonnes côte à côte et chaque colonne
     // (en-tête + espaces empilés) sous la recherche. { scale, top, columns: [{ label, x, width, workspaces: [{ number, x, y,
     // width, height, output }] }] }, en px logiques de la vue.
+    // Espaces de chaque écran : là où ils sont (un espace déplacé à la main suit son écran), sinon leur bloc (Outputs.blocks).
+    readonly property var placed: {
+        const home = {};
+        for (const name in Outputs.blocks)
+            for (const n of Outputs.blocks[name])
+                home[n] = name;
+        const result = {};
+        for (const n in home) {
+            const on = Compositor.workspaces.find(w => w.number === Number(n))?.output;
+            const name = outputs.some(o => o.name === on) ? on : home[n];
+            (result[name] = result[name] ?? []).push(Number(n));
+        }
+        return result;
+    }
+
+    // Taille de l'écran de la vue (celle de la fenêtre plein écran), connue dès l'ouverture, avant l'affichage.
+    readonly property real viewWidth: screen?.width ?? 0
+    readonly property real viewHeight: screen?.height ?? 0
+
     readonly property var layout: {
         const T = Theme.overview;
         const outs = outputs;
+        const width = viewWidth, height = viewHeight;
         if (outs.length === 0 || width <= 0 || height <= 0)
             return { scale: 0, top: 0, columns: [] };
         const top = T.margin + T.searchHeight + T.workspaceGap;
@@ -40,11 +61,11 @@ OverlayPopup {
         const totalWidth = outs.reduce((sum, o) => sum + o.width, 0);
         let s = (width - 2 * T.margin - T.columnGap * (outs.length - 1)) / totalWidth;
         for (const o of outs) {
-            const k = (Outputs.blocks[o.name] ?? []).length;
+            const k = (placed[o.name] ?? []).length;
             if (k > 0)
                 s = Math.min(s, (height - top - T.margin - headH - T.workspaceGap * (k - 1)) / (k * o.height));
         }
-        if (s <= 0)   // fenêtre pas encore à sa taille
+        if (s <= 0)
             return { scale: 0, top: 0, columns: [] };
         let x = (width - totalWidth * s - T.columnGap * (outs.length - 1)) / 2;
         const columns = outs.map((o, i) => {
@@ -53,7 +74,7 @@ OverlayPopup {
                 label: labels[i],
                 x: Math.round(x),
                 width: w,
-                workspaces: (Outputs.blocks[o.name] ?? []).slice().sort((a, b) => a - b).map((n, j) => ({
+                workspaces: (placed[o.name] ?? []).slice().sort((a, b) => a - b).map((n, j) => ({
                     number: n, x: Math.round(x), y: top + headH + j * (h + T.workspaceGap), width: w, height: h, output: o
                 }))
             };
@@ -100,6 +121,7 @@ OverlayPopup {
         screen = Outputs.focusedScreen();
         prepareOpen(null);   // les autres popups se ferment (OverlayPopup)
         input.text = "";
+        hoverFrom = null;
         Windows.refresh();
         selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
         selectFocused = selectedId === "";
@@ -107,10 +129,23 @@ OverlayPopup {
         if (Compositor.isSway) {
             for (let i = 0; i < thumbs.count; i++)
                 thumbs.itemAt(i).capture();
+            showWaits = 0;
             showDelay.restart();
         } else {
             show();
         }
+    }
+
+    // Survol d'une fenêtre (`at` : dans la vue). Une fenêtre apparue sous le pointeur immobile ne prend pas la sélection
+    // (la fenêtre focalisée la garde) ; une fenêtre écartée par la recherche non plus.
+    function hover(entry: var, at: point): void {
+        if (hoverFrom === null || hoverFrom.x >= 0 && Math.abs(at.x - hoverFrom.x) + Math.abs(at.y - hoverFrom.y) < 2) {
+            hoverFrom = hoverFrom ?? at;
+            return;
+        }
+        hoverFrom = Qt.point(-1, -1);   // le pointeur a bougé
+        if (entry.matches)
+            selectedId = entry.window.id;
     }
 
     function show(): void {
@@ -218,10 +253,20 @@ OverlayPopup {
         }
     }
 
+    property int showWaits: 0
     Timer {
         id: showDelay
         interval: 100
-        onTriggered: root.show()
+        onTriggered: {
+            let ready = true;
+            for (let i = 0; i < thumbs.count; i++)
+                ready = ready && (thumbs.itemAt(i)?.captureReady ?? true);
+            if (!ready && ++root.showWaits < 3) {
+                restart();
+                return;
+            }
+            root.show();
+        }
     }
 
     // Fond : fond d'écran de cet écran, flouté, sous un voile (comme l'écran de verrouillage).
@@ -342,10 +387,7 @@ OverlayPopup {
             active: root.visible
             frozen: modelData.output.name === root.screen?.name
             onWindowClicked: entry => root.accept(entry)
-            onWindowHovered: entry => {
-                if (entry.matches)   // fenêtre écartée par la recherche : pas sélectionnée au survol
-                    root.selectedId = entry.window.id;
-            }
+            onWindowHovered: (entry, at) => root.hover(entry, at)
             onEmptyClicked: {
                 root.close();
                 Outputs.focus(modelData.number);

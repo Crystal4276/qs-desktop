@@ -274,6 +274,17 @@ try:
     check("Échap : vue fermée", not is_open())
     check("Échap : focus inchangé", active() == before, active())
 
+    # Sway : espace déplacé à la main sur un autre écran : dans la colonne de cet écran, ses fenêtres comprises.
+    if kind == "sway":
+        focus_workspace(second)
+        c(f"move workspace to output {outs[1]}"); time.sleep(.3)
+        ipc("overview", "open"); time.sleep(.8)
+        data = view()
+        x = {w["number"]: w["x"] for w in data["workspaces"]}
+        check(f"espace {second} déplacé : colonne de son écran", x[second] == x[first], x)
+        check(f"espace {second} déplacé : fenêtre présente", any(w["title"] == "Outlook Inbox" for w in data["windows"]))
+        key("esc"); time.sleep(.3)
+
     print("--- WARN / ERROR de Quickshell ---")
     print("\n".join(l for l in (work / "qs.log").read_text().splitlines() if " WARN" in l or "ERROR" in l) or "(aucun)")
 finally:

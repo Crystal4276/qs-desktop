@@ -22,7 +22,7 @@ Item {
     readonly property bool tile: !preview && !underCapture
 
     signal clicked
-    signal hovered
+    signal hovered(point at)   // `at` : dans la vue
 
     x: entry.x
     y: entry.y
@@ -97,7 +97,7 @@ Item {
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
-        onEntered: root.hovered()
+        onPositionChanged: mouse => root.hovered(mapToItem(null, mouse.x, mouse.y))
         onClicked: root.clicked()
     }
 

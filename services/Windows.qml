@@ -61,7 +61,8 @@ Singleton {
         });
     }
 
-    // Focus sur la fenêtre (son espace de travail est affiché) et pointeur au centre de la fenêtre.
+    // Focus sur la fenêtre (son espace de travail est affiché) et pointeur au centre de la fenêtre. Sway : `mouse_warping`
+    // remis à `output`, sa valeur par défaut, que dotfiles/sway ne change pas (à suivre si elle change un jour).
     function show(w: var): void {
         if (Compositor.isSway) {
             I3.dispatch(`mouse_warping container; [con_id=${w.id}] focus; mouse_warping output`);
