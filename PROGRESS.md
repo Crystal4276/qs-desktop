@@ -3146,3 +3146,13 @@ liste trois. Jours d'un rendez-vous : du jour de début à celui de fin, journé
 - Banc Sway headless sans avertissement : faux agenda (deux calendriers le même jour → deux points, journée entière, trois jours,
   fin à minuit), vrai agenda. Captures `.shots/agenda/dots-fake.png`, `dots-real.png`. Bureau réel rechargé sans avertissement.
 - **À vérifier à la main** : taille et lisibilité des points sur tes écrans.
+
+## Calendrier : rendez-vous du jour cliqué (2026-12-11)
+
+À ta demande : par défaut, les trois prochains rendez-vous ; un clic sur un jour montre les siens (heure seule, « All day »,
+« Nothing planned » s'il n'y en a pas), contour vert sur le jour choisi (`Theme.calendar.selected`, 1 px). Nouveau clic, autre mois,
+titre ou fermeture : retour aux prochains. Pour les jours passés, `mcp_thunderbird.agenda` lit maintenant 30 jours avant et après
+(le tri « à venir » passe dans `Agenda.upcoming`) ; les points apparaissent donc aussi sur les jours passés.
+- Banc Sway headless sans avertissement, vrai agenda, jour choisi par la sonde IPC de la copie : défaut, jour à venir, jour passé,
+  jour vide. Capture `.shots/agenda/sel-all.png`. Bureau réel rechargé sans avertissement.
+- **À vérifier à la main** : vrai clic sur un jour (aperçu au survol puis clic, et carte déjà épinglée).

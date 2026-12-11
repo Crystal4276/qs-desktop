@@ -5,47 +5,50 @@ import Quickshell
 import Quickshell.Io
 import qs.config
 
-// Prochains rendez-vous de Thunderbird, sous le mois de la carte du calendrier (ARCHITECTURE.md § 7.17) :
-// `Settings.agendaCommand` (mcp-thunderbird : `python3 -m mcp_thunderbird.agenda`) relue à chaque ouverture de la carte.
+// Rendez-vous de Thunderbird pour la carte du calendrier (ARCHITECTURE.md § 7.17) : `Settings.agendaCommand`
+// (mcp-thunderbird : `python3 -m mcp_thunderbird.agenda`, 30 jours avant et après) relue à chaque ouverture de la carte.
 // Sans commande, ou si elle échoue : aucun rendez-vous (section masquée).
-// La commande donne tous les rendez-vous à venir : la carte en liste trois et marque les jours de tous (`days`).
 Singleton {
     id: root
 
-    // [{ title, start, end, all_day, color }] : dates ISO, `start` seule date pour un événement d'une journée entière.
+    // [{ title, start, end, all_day, color }] : dates ISO, date seule pour un événement d'une journée entière.
     property var events: []
+    // Pas encore finis à la lecture (en cours compris).
+    property var upcoming: []
 
-    // Jours occupés, clés `Date.toDateString()` → couleurs de leurs calendriers (une fois chacune) : du jour de début d'un
-    // rendez-vous à celui de sa fin (fin exclue).
+    // Rendez-vous de chaque jour, clés `Date.toDateString()` : du jour de début à celui de fin (fin exclue).
     readonly property var days: {
         const out = {};
         for (const e of events) {
-            const end = start(e.end, e.all_day);
-            if (e.all_day)
-                end.setDate(end.getDate() + 1);   // journée entière : dernier jour inclus
-            const d = start(e.start, e.all_day);
+            const last = end(e);
+            const d = start(e);
             d.setHours(0, 0, 0, 0);
             do {
                 const key = d.toDateString();
-                const colors = out[key] ?? (out[key] = []);
-                if (!colors.includes(e.color))
-                    colors.push(e.color);
+                (out[key] ?? (out[key] = [])).push(e);
                 d.setDate(d.getDate() + 1);
-            } while (d < end);
+            } while (d < last);
         }
         return out;
     }
 
-    // Date ISO d'un rendez-vous ; journée entière : date seule, lue comme une date locale.
-    function start(iso: string, allDay: bool): date {
-        return new Date(allDay ? iso + "T00:00" : iso);
+    // Début et fin d'un rendez-vous ; journée entière : dates locales, dernier jour inclus.
+    function start(e: var): date {
+        return new Date(e.all_day ? e.start + "T00:00" : e.start);
+    }
+
+    function end(e: var): date {
+        const d = new Date(e.all_day ? e.end + "T00:00" : e.end);
+        if (e.all_day)
+            d.setDate(d.getDate() + 1);
+        return d;
     }
 
     function refresh(): void {
         if (Settings.agendaCommand)
             read.running = true;
         else
-            events = [];
+            events = upcoming = [];
     }
 
     Process {
@@ -58,6 +61,8 @@ Singleton {
                 } catch (e) {
                     root.events = [];   // échec : sortie vide
                 }
+                const now = new Date();
+                root.upcoming = root.events.filter(e => root.end(e) > now);
             }
         }
     }

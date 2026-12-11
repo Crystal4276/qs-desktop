@@ -9,17 +9,25 @@ import qs.services
 // Épinglée : flèches (clic ou clavier) et molette changent de mois, clic sur le titre : retour au mois en cours.
 // Semaine selon la locale du système (dimanche en premier pour en_US, comme Waybar).
 // Sous le mois : les trois prochains rendez-vous de Thunderbird (services/Agenda.qml), relus à chaque ouverture ; sous chaque
-// jour occupé, un point par calendrier.
+// jour occupé, un point par calendrier. Clic sur un jour : ses rendez-vous à la place ; nouveau clic, changement de mois ou
+// fermeture : retour aux prochains.
 Panel {
     id: root
 
     // Mois affiché : décalage par rapport au mois en cours.
     property int monthOffset: 0
+    // Jour choisi (null : prochains rendez-vous) et rendez-vous listés.
+    property var selected: null
+    readonly property var shown: selected ? Agenda.days[selected.toDateString()] ?? [] : Agenda.upcoming.slice(0, 3)
 
     frameWidth: Math.ceil(frameItem.bodyWidth) + 2 * Theme.panel.padding
     initialFocus: content
 
-    onPinnedChanged: monthOffset = 0
+    onPinnedChanged: {
+        monthOffset = 0;
+        selected = null;
+    }
+    onMonthOffsetChanged: selected = null
     onVisibleChanged: if (visible) Agenda.refresh()
 
     SystemClock {
@@ -78,7 +86,10 @@ Panel {
                 color: Theme.calendar.title
                 TapHandler {
                     enabled: root.pinned
-                    onTapped: root.monthOffset = 0
+                    onTapped: {
+                        root.monthOffset = 0;
+                        root.selected = null;
+                    }
                 }
             }
 
@@ -126,7 +137,8 @@ Panel {
                     required property date modelData
                     readonly property bool inMonth: modelData.getMonth() === root.month.getMonth()
                     readonly property bool isToday: modelData.toDateString() === root.today.toDateString()
-                    readonly property var calendars: Agenda.days[modelData.toDateString()] ?? []
+                    readonly property bool isSelected: modelData.toDateString() === root.selected?.toDateString()
+                    readonly property var calendars: (Agenda.days[modelData.toDateString()] ?? []).map(e => e.color).filter((c, i, all) => all.indexOf(c) === i)
 
                     Layout.preferredWidth: Theme.calendar.cell
                     Layout.preferredHeight: Theme.calendar.cell
@@ -136,6 +148,19 @@ Panel {
                         visible: day.isToday
                         radius: Theme.calendar.todayRadius
                         color: Theme.calendar.today
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: day.isSelected && !day.isToday
+                        radius: Theme.calendar.todayRadius
+                        color: "transparent"
+                        border.width: Theme.panel.border
+                        border.color: Theme.calendar.selected
+                    }
+
+                    TapHandler {
+                        onTapped: root.selected = day.isSelected ? null : day.modelData
                     }
 
                     Text {
@@ -170,14 +195,15 @@ Panel {
             }
         }
 
-        // Rendez-vous : pastille de la couleur du calendrier dans Thunderbird, jour et heure, titre coupé à la largeur du mois.
+        // Rendez-vous : pastille de la couleur du calendrier dans Thunderbird, jour et heure (heure seule pour le jour choisi),
+        // titre coupé à la largeur du mois.
         Repeater {
-            model: Agenda.events.slice(0, 3)
+            model: root.shown
             RowLayout {
                 id: event
 
                 required property var modelData
-                readonly property date start: Agenda.start(modelData.start, modelData.all_day)
+                readonly property date start: Agenda.start(modelData)
                 readonly property int days: Math.round((new Date(start).setHours(0, 0, 0, 0) - new Date(root.today).setHours(0, 0, 0, 0)) / 86400000)
 
                 Layout.preferredWidth: grid.implicitWidth
@@ -191,8 +217,10 @@ Panel {
                 }
 
                 Text {
-                    text: (event.days <= 0 ? "Today" : event.days === 1 ? "Tomorrow" : event.start.toLocaleDateString(Qt.locale(), "ddd d"))
-                          + (event.modelData.all_day ? "" : " " + event.start.toLocaleTimeString(Qt.locale(), "HH:mm"))
+                    readonly property string time: event.start.toLocaleTimeString(Qt.locale(), "HH:mm")
+                    text: root.selected ? (event.modelData.all_day ? "All day" : time)
+                                        : (event.days <= 0 ? "Today" : event.days === 1 ? "Tomorrow" : event.start.toLocaleDateString(Qt.locale(), "ddd d"))
+                                          + (event.modelData.all_day ? "" : " " + time)
                     font.family: Theme.font.text
                     font.pixelSize: Theme.calendar.fontSize
                     color: Theme.calendar.weekday
@@ -208,6 +236,14 @@ Panel {
                     color: Theme.calendar.text
                 }
             }
+        }
+
+        Text {
+            visible: root.selected !== null && root.shown.length === 0
+            text: "Nothing planned"
+            font.family: Theme.font.text
+            font.pixelSize: Theme.calendar.fontSize
+            color: Theme.calendar.weekday
         }
     }
 }
