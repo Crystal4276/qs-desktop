@@ -19,6 +19,7 @@ Singleton {
 
     property var swayWindows: []
     property bool active: false   // vue ouverte : liste tenue à jour ; sinon vide, aucun calcul
+    readonly property bool loading: Compositor.isSway && (swayTree.running || treeAgain)
 
     readonly property var windows: {
         const list = !active ? [] : Compositor.isSway ? swayWindows : Compositor.isHyprland ? Hyprland.toplevels.values
@@ -130,8 +131,12 @@ Singleton {
             return;
         }
         const toplevels = Hyprland.toplevels.values;
-        const ipc = toplevels.find(t => t.address === w.id)?.lastIpcObject ?? {};
-        const maxWin = !w.floating ? toplevels.find(t => t.address !== w.id
+        const target = toplevels.find(t => t.address === w.id);
+        if (!target)
+            return;
+        const ipc = target.lastIpcObject ?? {};
+        const floating = ipc.floating === true;
+        const maxWin = !floating ? toplevels.find(t => t.address !== w.id
             && t.lastIpcObject.workspace?.id === w.workspace && t.lastIpcObject.fullscreen === 1) : null;
         const calls = [];
         if (maxWin) {
@@ -222,17 +227,20 @@ Singleton {
         }
     }
 
+    // Relecture sans vider `swayWindows` (utilisée après un swap ou en filet de sécurité si le compositeur tarde).
+    function sync(): void {
+        if (!active)
+            return;
+        if (Compositor.isSway)
+            readSwayTree();
+        else if (Compositor.isHyprland)
+            Hyprland.refreshToplevels();
+    }
+
     Timer {
         id: swapRefreshTimer
         interval: 30
-        onTriggered: {
-            if (!root.active)
-                return;
-            if (Compositor.isSway)
-                root.readSwayTree();
-            else if (Compositor.isHyprland)
-                Hyprland.refreshToplevels();
-        }
+        onTriggered: root.sync()
     }
 
     // Fenêtres ouvertes, fermées, déplacées relues : Sway, vue ouverte (arbre, titres compris : Compositor.watchTitles) ;

@@ -140,7 +140,10 @@ OverlayPopup {
             for (const ws of column.workspaces) {
                 const wsWins = Windows.windows.filter(w => w.workspace === ws.number).sort((a, b) => a.y - b.y || a.x - b.x);
                 const tiled = wsWins.filter(w => !w.floating && !w.hidden);
-                let box = null;
+                const workArea = wsWins.find(w => w.area)?.area ?? null;
+                const fullArea = { x: 0, y: 0, width: ws.output.width, height: ws.output.height };
+                const validArea = workArea && workArea.width > 0 && workArea.height > 0 ? workArea : fullArea;
+                let box = wsWins.some(w => w.fullscreen) ? fullArea : validArea;
                 if (tiled.length > 0) {
                     let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
                     for (const w of tiled) {
@@ -149,12 +152,9 @@ OverlayPopup {
                         bx1 = Math.max(bx1, Math.min(ws.output.width, w.x + w.width));
                         by1 = Math.max(by1, Math.min(ws.output.height, w.y + w.height));
                     }
-                    if (bx1 > bx0 && by1 > by0)
+                    // N'ajuster au rectangle des tuiles que s'il couvre l'espace utile (sinon une fenêtre pseudo-tuilée Super+P serait étirée).
+                    if (bx1 - bx0 >= validArea.width * 0.85 && by1 - by0 >= validArea.height * 0.85)
                         box = { x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0 };
-                }
-                if (!box) {
-                    const area = !wsWins.some(w => w.fullscreen) ? wsWins.find(w => w.area)?.area : null;
-                    box = area && area.width > 0 && area.height > 0 ? area : { x: 0, y: 0, width: ws.output.width, height: ws.output.height };
                 }
                 boxes[ws.number] = box;
                 const sx = ws.width / box.width, sy = ws.height / box.height;
@@ -245,8 +245,7 @@ OverlayPopup {
         input.text = "";
         dragId = "";
         hoveredWorkspace = -1;
-        pendingShow = null;
-        pendingShowTimer.stop();
+        clearPendingShow();
         clearPendingDrop();
         hoverFrom = null;
         frozenNumber = Compositor.workspaces.find(w => w.visible && w.output === screen?.name)?.number ?? -1;
@@ -282,9 +281,17 @@ OverlayPopup {
     }
 
     function tryShow(): void {
-        if (showDelay.running && bgReady && capturesReady()) {
+        if (showDelay.running && bgReady && !Windows.loading && capturesReady()) {
             showDelay.stop();
             show();
+        }
+    }
+
+    Connections {
+        target: Windows
+        function onLoadingChanged() {
+            if (!Windows.loading)
+                root.tryShow();
         }
     }
 
@@ -299,7 +306,7 @@ OverlayPopup {
     // fenêtre apparue sous le pointeur immobile (la fenêtre focalisée garde la sélection), ni les survols synthétiques de Qt
     // quand la scène change (Tab, aperçus) ; pas non plus une fenêtre écartée par la recherche.
     function hover(entry: var, at: point): void {
-        if (dragging)
+        if (dragging || pendingDropId !== "")
             return;
         if (hoverFrom === null) {
             hoverFrom = at;
@@ -314,8 +321,9 @@ OverlayPopup {
     }
 
     // Survol d'un espace vide : même règle de mouvement que `hover`, et désélectionne toute fenêtre (un seul highlight à la fois).
+    // Ignoré pendant une recherche active : frôler un espace vide ne doit pas effacer le résultat ni détourner Entrée.
     function hoverEmpty(number: int, at: point): void {
-        if (dragging)
+        if (dragging || pendingDropId !== "" || query !== "")
             return;
         if (hoverFrom === null) {
             hoverFrom = at;
@@ -372,6 +380,8 @@ OverlayPopup {
     }
 
     function cancelDrag(): void {
+        if (dragging)
+            hoverFrom = dragPos;
         dragId = "";
     }
 
@@ -412,7 +422,12 @@ OverlayPopup {
     Timer {
         id: dropHoldTimer
         interval: 250
-        onTriggered: root.clearPendingDrop()
+        onTriggered: {
+            const retrySwap = root.pendingSwapOrigin.x >= 0;
+            root.clearPendingDrop();
+            if (retrySwap)
+                Windows.sync();
+        }
     }
 
     function show(): void {
@@ -428,9 +443,10 @@ OverlayPopup {
         visible || showDelay.running ? dismiss() : open();
     }
 
-    // Fermeture, ouverture en attente (Sway) comprise.
+    // Fermeture, ouverture ou focus en attente compris.
     function dismiss(): void {
         showDelay.stop();
+        clearPendingShow();
         close();
     }
 
@@ -461,12 +477,16 @@ OverlayPopup {
 
     property var pendingShow: null
 
+    function clearPendingShow(): void {
+        pendingShow = null;
+        pendingShowTimer.stop();
+    }
+
     function flushPendingShow(): void {
         const w = pendingShow;
         if (!w)
             return;
-        pendingShow = null;
-        pendingShowTimer.stop();
+        clearPendingShow();
         if (!Session.lockActive)
             Windows.show(w);
     }
@@ -479,14 +499,10 @@ OverlayPopup {
 
     // Hyprland : attendre le retrait effectif de la surface Overlay (clavier exclusif) avant `Windows.show`, sinon sur le même
     // écran `hl.dsp.window.fullscreen` n'a aucune fenêtre active et ne transfère pas l'agrandissement.
-    Item {
-        id: focusProbe
-        readonly property bool active: Window.active
-        onActiveChanged: if (!active && root.pendingShow) Qt.callLater(root.flushPendingShow)
-    }
+    onKeyboardActiveChanged: if (!keyboardActive && pendingShow) Qt.callLater(flushPendingShow)
 
     function accept(entry: var): void {
-        if (Compositor.isHyprland && focusProbe.active) {
+        if (Compositor.isHyprland && keyboardActive) {
             pendingShow = entry.window;
             pendingShowTimer.restart();
             close();
@@ -590,12 +606,14 @@ OverlayPopup {
         input.text = "";
     }
 
-    // Autre popup ouvert pendant l'attente (Sway) : ouverture abandonnée.
+    // Autre popup ouvert pendant l'attente : ouverture ou focus différé abandonnés.
     Connections {
         target: BarState
         function onClosePopups(keep) {
-            if (!keep.includes(root))
+            if (!keep.includes(root)) {
                 showDelay.stop();
+                root.clearPendingShow();
+            }
         }
     }
 
@@ -604,7 +622,7 @@ OverlayPopup {
         id: showDelay
         interval: 50
         onTriggered: {
-            if ((!root.bgReady || !root.capturesReady()) && ++root.showWaits < 6) {
+            if ((!root.bgReady || Windows.loading || !root.capturesReady()) && ++root.showWaits < 6) {
                 restart();
                 return;
             }
@@ -746,6 +764,7 @@ OverlayPopup {
             hovered: root.hoveredWorkspace === modelData.number
             contentBox: root.workspaceBoxes[modelData.number] ?? null
             active: root.opening || root.visible || showDelay.running
+            loading: Windows.loading
             frozen: modelData.output.name === root.screen?.name
             screenCapture: root.isScreenCaptured(modelData.number, modelData.output.name)
             viewScale: root.layout.scale
@@ -794,6 +813,8 @@ OverlayPopup {
         }
     }
 
+    readonly property var workspaceGlyphs: Theme.icon.workspaces[Settings.profile] ?? []
+
     // Pastilles des glyphes d'espaces : au-dessus des fenêtres au repos (z 11–15), sous le titre sélectionné (z 30) et la fenêtre
     // en cours de glisser-déposer (z 100).
     Repeater {
@@ -805,13 +826,13 @@ OverlayPopup {
         Rectangle {
             required property var modelData
             readonly property bool shown: Compositor.workspaces.find(w => w.number === modelData.number)?.visible ?? false
-            readonly property var glyphs: Theme.icon.workspaces[Settings.profile] ?? []
-            readonly property bool hasGlyph: modelData.number >= 1 && modelData.number <= glyphs.length
+            readonly property bool hasGlyph: modelData.number >= 1 && modelData.number <= root.workspaceGlyphs.length
 
             x: modelData.x + Theme.overview.pillMargin
             y: modelData.y + Theme.overview.pillMargin
-            height: hasGlyph ? Theme.overview.glyphPx + 2 * (Theme.overview.iconPadding + Theme.overview.badgeBorderWidth) : badge.implicitHeight + 2 * Theme.overview.pillPaddingV
-            width: hasGlyph ? height : Math.max(height, badge.implicitWidth + 2 * Theme.overview.pillPaddingH)
+            height: hasGlyph ? Theme.overview.glyphPx + 2 * (Theme.overview.iconPadding + Theme.overview.badgeBorderWidth)
+                : badge.implicitHeight + 2 * (Theme.overview.pillPaddingV + Theme.overview.badgeBorderWidth)
+            width: hasGlyph ? height : Math.max(height, badge.implicitWidth + 2 * (Theme.overview.pillPaddingH + Theme.overview.badgeBorderWidth))
             radius: Theme.squareSurfaceCorners ? 0 : height / 2
             color: Theme.overview.badgeBackground
             border.width: Theme.overview.badgeBorderWidth
@@ -830,7 +851,7 @@ OverlayPopup {
                 anchors.centerIn: parent
                 anchors.horizontalCenterOffset: parent.hasGlyph && ink.width > 0 ? Math.round(implicitWidth / 2 - (ink.x + ink.width / 2)) : 0
                 anchors.verticalCenterOffset: parent.hasGlyph && ink.height > 0 ? Math.round(implicitHeight / 2 - (baselineOffset + ink.y + ink.height / 2)) : 0
-                text: parent.hasGlyph ? parent.glyphs[modelData.number - 1] : modelData.number
+                text: parent.hasGlyph ? root.workspaceGlyphs[modelData.number - 1] : String(modelData.number)
                 font.family: parent.hasGlyph ? Theme.font.icons : Theme.font.text
                 font.pixelSize: Theme.overview.glyphPx
                 font.bold: !parent.hasGlyph

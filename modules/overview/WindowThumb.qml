@@ -18,7 +18,7 @@ Item {
     required property bool selected
     required property bool active        // vue ouverte : captures en cours
     required property bool underCapture  // Sway, espace affiché : capture de l'écran dessous
-    required property bool framed        // sélection montrée sur la fenêtre (cadre, grossissement) ; seule dans son espace : sur l'espace
+    required property bool framed        // plusieurs fenêtres dans l'espace (grossissement, rayon fenêtre) ; seule : sans grossissement, rayon d'espace
     required property bool dragging      // glisser-déposer en cours dans la vue
     required property bool dragged       // cette fenêtre est celle en cours de déplacement (soulevée au-dessus de tout)
     required property bool swapTarget    // fenêtre cible survolée pour un échange dans le même espace
@@ -66,11 +66,15 @@ Item {
     property bool wasDragged: false
 
     function onPointerPressed(at: point): void {
+        if (root.held)
+            return;
         pressPos = at;
         wasDragged = false;
     }
 
     function onPointerMoved(pressed: bool, at: point): void {
+        if (root.held)
+            return;
         if (!pressed) {
             if (!root.dragging)
                 root.hovered(at);
@@ -221,7 +225,7 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: root.dragged ? Qt.ClosedHandCursor : Qt.ArrowCursor
-        onEntered: if (!pressed && !root.dragging) root.hovered(mapToItem(null, mouseX, mouseY))
+        onEntered: if (!pressed && !root.dragging && !root.held) root.hovered(mapToItem(null, mouseX, mouseY))
         onPressed: mouse => root.onPointerPressed(mapToItem(null, mouse.x, mouse.y))
         onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
         onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))
@@ -252,7 +256,7 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: root.dragged ? Qt.ClosedHandCursor : Qt.ArrowCursor
-            onEntered: if (!pressed && !root.dragging) root.hovered(mapToItem(null, mouseX, mouseY))
+            onEntered: if (!pressed && !root.dragging && !root.held) root.hovered(mapToItem(null, mouseX, mouseY))
             onPressed: mouse => root.onPointerPressed(mapToItem(null, mouse.x, mouse.y))
             onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
             onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))

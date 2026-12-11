@@ -252,11 +252,16 @@ try:
     super_combo("w")
     check("Super+W : vue pas ouverte", not is_open())
 
-    # Recherche, Entrée : focus, espace affiché, pointeur au centre.
+    # Recherche, survol d'un espace vide (ne doit pas effacer le résultat), puis Entrée : focus, espace affiché, pointeur au centre.
     ipc("overview", "open"); time.sleep(.8)
     for ch in "windows 11":
         key(ch)
     time.sleep(.4)
+    empty_slot = next(item for item in view()["workspaces"] if item["number"] == empty)
+    for dx in (0, 6):
+        pointer.motion_absolute(ms(), int(empty_slot["cx"]) + dx - box[0], int(empty_slot["cy"]) - box[1], extent[0], extent[1]); pointer.frame()
+        display.roundtrip(); time.sleep(.15)
+    check("recherche + survol espace vide : résultat gardé", view()["highlights"] == ["win:Windows 11 on QEMU"], view()["highlights"])
     shoot("search")
     key("enter"); time.sleep(.8)
     check("Entrée : focus sur la fenêtre cherchée", active() == "Windows 11 on QEMU", active())
@@ -517,13 +522,22 @@ try:
     check("glisser-déposer (marge) : vue reste ouverte", is_open())
     check("glisser-déposer (marge) : fenêtre inchangée", window_workspace("Notes beta") == empty_other, window_workspace("Notes beta"))
 
-    # Échap pendant le glisser : annule sans fermer la vue ; second Échap ferme.
+    # Échap pendant le glisser (sans bouger la souris après Échap) : annule sans fermer la vue et sans voler le highlight.
     data = view()
     src = next(w for w in data["windows"] if w["title"] == "Notes beta")
-    dst_back = next(w for w in data["workspaces"] if w["number"] == first)
-    drag(src["cx"], src["cy"], dst_back["cx"], dst_back["cy"], cancel_esc=True)
+    dst_empty_hover = next(w for w in data["workspaces"] if w["number"] == empty)
+    pointer.motion_absolute(ms(), int(src["cx"]) - box[0], int(src["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
+    pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
+    for i in range(1, 7):
+        xi = src["cx"] + (dst_empty_hover["cx"] - src["cx"]) * i / 6
+        yi = src["cy"] + (dst_empty_hover["cy"] - src["cy"]) * i / 6
+        pointer.motion_absolute(ms(), int(xi) - box[0], int(yi) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.05)
+    key("esc"); time.sleep(.15)
+    pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.3)
     check("Échap pendant glisser : vue reste ouverte", is_open())
     check("Échap pendant glisser : fenêtre pas déplacée", window_workspace("Notes beta") == empty_other, window_workspace("Notes beta"))
+    check("Échap pendant glisser sans mouvement : highlight gardé sur la fenêtre",
+          view()["highlights"] == ["win:Notes beta"], view()["highlights"])
 
     # Relâcher sur soi-même dans le même espace : sans effet, vue ouverte.
     data = view()
@@ -570,6 +584,31 @@ try:
     check("échange sur un autre espace : places échangées côté compositeur",
           rect("Left pane")[:2] == pr2_before[:2] and rect("Windows 11 on QEMU")[:2] == pr1_before[:2],
           f"avant={(pr1_before[:2], pr2_before[:2])} après={(rect('Left pane')[:2], rect('Windows 11 on QEMU')[:2])}")
+
+    # Hyprland : échange asymétrique (3 fenêtres : grande tuile ↔ petite tuile) avec animations, puis retour.
+    if kind != "sway":
+        data3 = view()
+        nb = next(w for w in data3["windows"] if w["title"] == "Notes beta")
+        ws_third = next(w for w in data3["workspaces"] if w["number"] == third)
+        drag(nb["cx"], nb["cy"], ws_third["cx"], ws_third["cy"])
+        data3 = view()
+        third_ws_wins = sorted((w for w in data3["windows"] if w["workspace"] == third), key=lambda w: w["width"] * w["height"])
+        small_w, big_w = third_ws_wins[0], third_ws_wins[-1]
+        small_r0, big_r0 = rect(small_w["title"]), rect(big_w["title"])
+        drag(big_w["cx"], big_w["cy"], small_w["cx"], small_w["cy"])
+        try:
+            until(lambda: len(view()["missingPreviews"]) == 0, 3)
+            check("échange asymétrique 3 fenêtres (animations) : tous les aperçus affichés", True)
+        except TimeoutError:
+            check("échange asymétrique 3 fenêtres (animations) : tous les aperçus affichés", False, view()["missingPreviews"])
+        check("échange asymétrique 3 fenêtres : tailles et places échangées",
+              rect(big_w["title"]) == small_r0 and rect(small_w["title"]) == big_r0,
+              f"avant={(big_r0, small_r0)} après={(rect(big_w['title']), rect(small_w['title']))}")
+        # Ramener Notes beta sur empty_other pour la suite des tests.
+        data3 = view()
+        nb = next(w for w in data3["windows"] if w["title"] == "Notes beta")
+        ws_eo = next(w for w in data3["workspaces"] if w["number"] == empty_other)
+        drag(nb["cx"], nb["cy"], ws_eo["cx"], ws_eo["cy"])
 
     if kind != "sway":
         screencopy_after = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
@@ -667,6 +706,21 @@ try:
         check("glisser-déposer (fenêtre maximisée, animations) : aucune coupure screencopy",
               sc_max_after == sc_max_before, f"{sc_max_after - sc_max_before} coupure(s)")
         key("esc"); time.sleep(.3)
+        # Hyprland : fenêtre pseudo-tuilée (Super+P) seule sur son espace — pas étirée sur toute la miniature.
+        c("dispatch", 'hl.dsp.focus({ window = "title:Left pane" })')
+        if fullscreen_mode("Left pane") == 1:
+            c("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })'); time.sleep(.2)
+        c("dispatch", 'hl.dsp.window.pseudo()')
+        c("dispatch", 'hl.dsp.window.resize({ exact = true, x = 400, y = 300 })'); time.sleep(.4)
+        ipc("overview", "open"); time.sleep(.8)
+        dp = view()
+        p_win = next(w for w in dp["windows"] if w["title"] == "Left pane")
+        p_ws = next(w for w in dp["workspaces"] if w["number"] == empty)
+        check("fenêtre pseudo-tuilée : pas étirée sur toute la miniature",
+              p_win["width"] < 0.7 * p_ws["width"] and p_win["height"] < 0.7 * p_ws["height"],
+              f"win={round(p_win['width'])}x{round(p_win['height'])} ws={round(p_ws['width'])}x{round(p_ws['height'])}")
+        key("esc"); time.sleep(.3)
+        c("dispatch", 'hl.dsp.window.pseudo()'); time.sleep(.2)
 
     # Sway : espace déplacé à la main sur un autre écran : dans la colonne de cet écran, ses fenêtres comprises.
     if kind == "sway":

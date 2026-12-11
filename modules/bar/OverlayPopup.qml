@@ -16,6 +16,7 @@ PanelWindow {
     property int ownerButtons: Qt.LeftButton                 // boutons de souris que gère ce bouton
     property bool catchOutside: true                         // appui sur un autre écran : fermeture (OutsideClick)
     property bool outsideReady: false                        // popup affiché : surfaces d'OutsideClick à créer
+    readonly property alias keyboardActive: keyboardProbe.active
 
     // Juste avant la fermeture (lanceur : enregistre la saisie) ; juste après si le compositeur a fermé la surface (écran retiré).
     signal closing

@@ -19,6 +19,7 @@ Item {
     required property bool hovered        // cet espace vide est survolé à la souris
     required property var contentBox      // zone utile (px logiques sur l'écran) mappée dans la miniature (Sway screenCapture)
     required property bool active         // vue ouverte (ou sur le point de l'être) : captures en cours
+    required property bool loading        // Sway : arbre en cours de lecture à l'ouverture (évite un flash de fond sur espaces occupés)
     required property bool frozen         // écran de la vue (capture d'une seule image, avant l'affichage)
     required property bool screenCapture  // Sway : capture d'écran affichée sur cet espace
     required property real viewScale      // échelle unique de la vue (panorama partagé dans QPixmapCache entre colonnes)
@@ -26,8 +27,8 @@ Item {
     required property bool dragging       // glisser-déposer en cours dans la vue
     required property bool dropTarget     // cet espace est la destination survolée pendant un glisser-déposer
 
-    // Surface visible seulement pour un espace vide (fond d'écran) ou une capture d'écran Sway ; sinon, les fenêtres seules.
-    readonly property bool showWallpaper: visibleCount === 0 && !screenCapture
+    // Surface visible seulement vue ouverte pour un espace vide (fond d'écran) ou une capture d'écran Sway ; sinon, les fenêtres seules.
+    readonly property bool showWallpaper: active && !loading && visibleCount === 0 && !screenCapture
     readonly property bool showSurface: showWallpaper || screenCapture
     // Bord de sélection sur l'espace : pendant un glisser-déposer, seulement l'espace cible ; sinon espace vide survolé.
     readonly property bool highlighted: dragging ? dropTarget : visibleCount === 0 && hovered
