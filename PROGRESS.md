@@ -36,10 +36,19 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
      12 essais max) ajoutée en filet de sécurité dans `WindowThumb.qml` et `OverviewWindow.qml` (`ghost`).
   2. Clignotement pendant les 479 ms de l'animation : la relance rallumait l'aperçu avant l'image suivante de l'animation. Corrigé à
      la source dans `services/Windows.qml` (`moveToWorkspace`) : `no_anim = true` posé sur les fenêtres des deux espaces le temps du
-     déplacement puis `unset` 100 ms plus tard via `hl.timer` côté Hyprland (même mécanisme que `dotfiles/hypr/lua/openorigin.lua`).
-     Sur banc avec l'animation réelle : passage de 21 coupures screencopy à **0** (vérifié par le test).
+     déplacement puis `unset` 100 ms plus tard via `hl.timer` côté Hyprland (même mécanisme que `dotfiles/hypr/lua/openorigin.lua`,
+     timers suivis par fenêtre dans `_G._qsNoAnim` pour les déplacements en rafale). Sur banc avec l'animation réelle : passage de
+     21 coupures screencopy à **0** (vérifié par le test).
+  3. Latence d'apparition de l'image au dépôt : avant, chaque `WorkspaceThumb` avait son propre `Repeater` de `WindowThumb`, et
+     un déplacement détruisait puis recréait `WindowThumb` + `ScreencopyView` (+ texture GPU / FBO), jusqu'à 2 fois lors d'un
+     changement d'écran (19–35 ms de vide sur banc, bien plus sur 3440×1440 NVIDIA). Tous les `WindowThumb` vivent désormais dans
+     un seul `Repeater` d'`OverviewWindow.qml` trié par `key` stable (id de fenêtre) : la miniature se soulève directement pendant
+     le glisser (plus de second `ScreencopyView` fantôme) et garde sa texture GPU intacte au dépôt ; `Windows.qml` soustrait
+     l'origine de `ipc.monitor` pour éviter une sortie transitoire de la vue sur changement d'écran. Mesuré sur banc Hyprland (4
+     déplacements, animations activées) : 5 recréations + 19–35 ms de vide → **0 recréation, 0 coupure `hasContent=false`** ;
+     Sway **39/39 PASS**, Hyprland **36/36 PASS**.
 - À tester à la main : Super, clic-glisser d'une fenêtre vers un espace occupé et vers un espace vide d'un autre écran (Hyprland et
-  Sway), vérifier l'absence de clignotement et la tenue des aperçus, clic simple inchangé, Échap en cours de glisser.
+  Sway), vérifier l'apparition instantanée de l'image sans clignotement, clic simple inchangé, Échap en cours de glisser.
 
 ## Indicateur d'agrandissement, Hyprland (2026-12-11)
 

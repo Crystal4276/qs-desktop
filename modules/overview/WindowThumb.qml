@@ -6,23 +6,25 @@ import Quickshell.Widgets
 import qs.config
 import qs.services
 
-// Une fenêtre dans la miniature de son espace : aperçu en direct (Hyprland), rien (Sway, espace affiché : la capture de l'écran
-// est dessous) ou tuile icône + titre (Sway, espace caché) ; icône de l'application à cheval sur le bas ; sélection (cadre,
-// grossissement, titre dessous). Survol = sélection.
+// Une fenêtre dans la vue d'ensemble : aperçu en direct (Hyprland), rien (Sway, espace affiché : la capture de l'écran est
+// dessous) ou tuile icône + titre (Sway, espace caché ou en cours de glisser-déposer) ; icône de l'application à cheval sur le
+// bas ; sélection (cadre, grossissement). Portée par un Repeater unique d'OverviewWindow (clé : id de fenêtre) : changer d'espace
+// par glisser-déposer déplace la même instance sans détruire ni recréer son ScreencopyView.
 Item {
     id: root
 
-    required property var entry          // { window, x, y, width, height, matches } (OverviewWindow.entries)
+    required property var entry          // { window, wx, wy, width, height, matches, ... } (OverviewWindow.entries)
     required property bool selected
     required property bool active        // vue ouverte : captures en cours
     required property bool underCapture  // Sway, espace affiché : capture de l'écran dessous
-    required property real captionWidth  // largeur maximale du titre
     required property bool framed        // sélection montrée sur la fenêtre (cadre, grossissement) ; seule dans son espace : sur l'espace
     required property bool dragging      // glisser-déposer en cours dans la vue
-    required property bool dragged       // cette fenêtre est celle en cours de déplacement
+    required property bool dragged       // cette fenêtre est celle en cours de déplacement (soulevée au-dessus de tout)
+    required property point dragPos      // position courante du pointeur dans la vue (si dragged)
+    required property point dragOffset   // décalage du point de saisie par rapport au coin haut-gauche
 
     readonly property bool preview: entry.window.toplevel !== null && entry.window.toplevel !== undefined
-    readonly property bool tile: !preview && !underCapture
+    readonly property bool tile: !preview && (!underCapture || dragged)
     readonly property bool previewReady: !preview || previewView.hasContent
 
     signal clicked
@@ -75,21 +77,21 @@ Item {
             root.dragCanceled();
     }
 
-    x: entry.x
-    y: entry.y
+    x: dragged ? dragPos.x - dragOffset.x : entry.wx
+    y: dragged ? dragPos.y - dragOffset.y : entry.wy
     width: entry.width
     height: entry.height
-    // Sélectionnée (cadre) : au-dessus des autres ; onglet ou membre de groupe caché : sous la fenêtre affichée à la même place
-    // (qui prend le clic).
-    z: selected && framed && !dragging ? 3 : entry.window.hidden ? 1 : 2
-    scale: selected && framed && !dragging ? Theme.overview.selectedScale : 1
-    opacity: dragged ? Theme.overview.unmatchedOpacity : entry.matches ? 1 : Theme.overview.unmatchedOpacity
+    // En cours de glisser : au-dessus de tout (pastilles et titres compris) ; au repos : sous les pastilles d'espaces (z 20),
+    // sélectionnée au-dessus des autres, onglet ou membre de groupe caché dessous (l'affiché prend le clic).
+    z: dragged ? 100 : selected && framed && !dragging ? 13 : entry.window.hidden ? 11 : 12
+    scale: dragged || (selected && framed && !dragging) ? Theme.overview.selectedScale : 1
+    opacity: dragged || entry.matches ? 1 : Theme.overview.unmatchedOpacity
 
     ClippingRectangle {
         anchors.fill: parent
         radius: Theme.overview.windowRadius
         color: root.tile ? Theme.overview.tile : "transparent"
-        layer.enabled: !root.underCapture
+        layer.enabled: root.dragged || !root.underCapture
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Theme.overview.shadow
@@ -97,8 +99,8 @@ Item {
         }
 
         // Fenêtre maximisée montrée à sa place de tuile : aperçu à l'échelle des autres, coupé (pas écrasé).
-        // Hyprland : pendant une animation de redimensionnement (déplacement, ouverture, voisin fermé), screencopy peut échouer
-        // et Quickshell 0.3.2 arrête définitivement la capture (`hasContent` à false) ; relance bornée tant que l'image manque.
+        // Hyprland : si screencopy échoue (redimensionnement animé hors glisser-déposer), Quickshell 0.3.2 arrête définitivement
+        // la capture (`hasContent` à false) ; relance bornée tant que l'image manque.
         ScreencopyView {
             id: previewView
             property bool resetting: false
@@ -161,7 +163,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -Theme.overview.selectedBorder
-        visible: root.selected && root.framed && !root.dragging
+        visible: root.dragged || (root.selected && root.framed && !root.dragging)
         radius: Theme.overview.windowRadius + Theme.overview.selectedBorder
         color: "transparent"
         border.width: Theme.overview.selectedBorder
@@ -201,33 +203,6 @@ Item {
             onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
             onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))
             onCanceled: root.onPointerCanceled()
-        }
-    }
-
-    // Titre centré sous la fenêtre, gardé dans la largeur de l'espace (fenêtre au bord d'un écran).
-    Rectangle {
-        visible: root.selected && !root.dragging
-        x: Math.max(-root.x, Math.min((root.width - width) / 2, root.captionWidth - root.x - width))
-        y: (root.tile ? parent.height : icon.y + icon.height) + Theme.overview.captionGap
-        width: caption.width + 2 * Theme.overview.pillPaddingH
-        height: caption.implicitHeight + 2 * Theme.overview.pillPaddingV
-        radius: Theme.squareSurfaceCorners ? 0 : height / 2
-        color: Theme.overview.captionBackground
-
-        Text {
-            id: caption
-            anchors.centerIn: parent
-            width: Math.min(implicitWidth, root.captionWidth - 2 * Theme.overview.pillPaddingH)
-            text: root.entry.window.title || root.entry.window.name
-            font.family: Theme.font.text
-            font.pointSize: Theme.overview.captionPt
-            color: Theme.overview.captionText
-            elide: Text.ElideRight
-        }
-
-        MouseArea {
-            anchors.fill: parent
-            onClicked: if (!root.dragging) root.clicked()
         }
     }
 }

@@ -103,7 +103,8 @@ OverlayPopup {
     }
 
     // Fenêtres placées, dans l'ordre de Tab (colonne, espace, haut puis gauche), réduites à leur espace (flottante qui déborde).
-    // { key (id de la fenêtre), window, workspace, x, y, width, height (dans la miniature), cx, cy (centre, dans la vue), matches }.
+    // { key (id de la fenêtre), window, workspace, wsX, wsY, wsWidth, x, y (dans la miniature), wx, wy (dans la vue), width,
+    // height, cx, cy (centre, dans la vue), matches }.
     readonly property var entries: {
         const s = layout.scale;
         const list = [];
@@ -116,7 +117,9 @@ OverlayPopup {
                         continue;
                     list.push({
                         key: w.id, window: w, workspace: ws.number,
-                        x: x0 * s, y: y0 * s, width: (x1 - x0) * s, height: (y1 - y0) * s,
+                        wsX: ws.x, wsY: ws.y, wsWidth: ws.width, wsOutput: ws.output.name,
+                        x: x0 * s, y: y0 * s, wx: ws.x + x0 * s, wy: ws.y + y0 * s,
+                        width: (x1 - x0) * s, height: (y1 - y0) * s,
                         cx: ws.x + (x0 + x1) / 2 * s, cy: ws.y + (y0 + y1) / 2 * s,
                         matches: Windows.matches(w, query)
                     });
@@ -124,6 +127,24 @@ OverlayPopup {
         return list;
     }
     readonly property var selectedEntry: entries.find(e => e.window.id === selectedId) ?? null   // null : fenêtre fermée entre-temps
+    readonly property var flatWorkspaces: [].concat(...layout.columns.map(c => c.workspaces))
+
+    // Sway : espace affiché sur son écran ; sur l'écran de la vue, celui de l'ouverture seulement (affiché ensuite : la capture
+    // montrerait la vue elle-même, tuiles à la place).
+    function isScreenCaptured(number: int, outputName: string): bool {
+        if (!Compositor.isSway)
+            return false;
+        const info = Compositor.workspaces.find(w => w.number === number);
+        return (info?.visible ?? false) && (outputName !== screen?.name || number === frozenNumber);
+    }
+
+    function visibleCountOn(number: int): int {
+        let n = 0;
+        for (const e of entries)
+            if (e.workspace === number && !e.window.hidden)
+                n++;
+        return n;
+    }
 
     onEntriesChanged: {
         if (dragging && !entries.some(e => e.window.id === dragEntry.window.id))
@@ -206,14 +227,7 @@ OverlayPopup {
     }
 
     function beginDrag(entry: var, pressAt: point, at: point): void {
-        let originX = 0, originY = 0;
-        for (const column of layout.columns)
-            for (const ws of column.workspaces)
-                if (ws.number === entry.workspace) {
-                    originX = ws.x + entry.x;
-                    originY = ws.y + entry.y;
-                }
-        dragOffset = Qt.point(pressAt.x - originX, pressAt.y - originY);
+        dragOffset = Qt.point(pressAt.x - entry.wx, pressAt.y - entry.wy);
         dragPos = at;
         dragEntry = entry;
         selectFocused = false;
@@ -261,10 +275,10 @@ OverlayPopup {
 
     function missingPreviews(): var {
         const missing = [];
-        for (let i = 0; i < thumbs.count; i++) {
-            const ws = thumbs.itemAt(i);
-            if (ws)
-                missing.push(...ws.missingPreviews());
+        for (let i = 0; i < windowThumbs.count; i++) {
+            const item = windowThumbs.itemAt(i);
+            if (item && !item.previewReady)
+                missing.push(item.entry.window.title);
         }
         return missing;
     }
@@ -499,28 +513,21 @@ OverlayPopup {
     Repeater {
         id: thumbs
         model: ScriptModel {
-            values: [].concat(...root.layout.columns.map(c => c.workspaces))
+            values: root.flatWorkspaces
             objectProp: "number"
         }
 
         WorkspaceThumb {
             required property var modelData
             workspace: modelData
-            entries: root.entries.filter(e => e.workspace === modelData.number)
-            selectedId: root.selectedId
+            visibleCount: root.visibleCountOn(modelData.number)
+            hasSelected: root.selectedEntry?.workspace === modelData.number
             active: root.visible || showDelay.running
             frozen: modelData.output.name === root.screen?.name
-            frozenNumber: root.frozenNumber
+            screenCapture: root.isScreenCaptured(modelData.number, modelData.output.name)
             pixelRatio: Compositor.outputs.find(o => o.name === root.screen?.name)?.scale ?? 1
             dragging: root.dragging
-            draggedId: root.dragEntry?.window.id ?? ""
             dropTarget: root.dropWorkspace === modelData.number
-            onWindowClicked: entry => root.accept(entry)
-            onWindowHovered: (entry, at) => root.hover(entry, at)
-            onWindowDragStarted: (entry, pressAt, at) => root.beginDrag(entry, pressAt, at)
-            onWindowDragMoved: at => root.updateDrag(at)
-            onWindowDragEnded: at => root.finishDrag(at)
-            onWindowDragCanceled: root.cancelDrag()
             onEmptyClicked: {
                 root.close();
                 Outputs.focus(modelData.number);
@@ -528,115 +535,97 @@ OverlayPopup {
         }
     }
 
-    // Aperçu flottant de la fenêtre en cours de glisser-déposer (par-dessus toutes les miniatures).
-    // Hyprland : aperçu en direct + icône ; Sway (aucune capture de fenêtre) : tuile icône + titre, même depuis un espace affiché.
-    Item {
-        id: ghost
+    // Repeater unique pour toutes les fenêtres, trié par id (ordre stable) : déplacer une fenêtre entre deux espaces ne décale
+    // aucun délégué et garde chaque ScreencopyView vivant sur son Toplevel (0 ms de coupure, même d'un écran à l'autre).
+    Repeater {
+        id: windowThumbs
+        model: ScriptModel {
+            values: root.entries.slice().sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+            objectProp: "key"
+        }
 
-        readonly property bool preview: Boolean(root.dragEntry?.window?.toplevel)
+        WindowThumb {
+            required property var modelData
+            entry: modelData
+            selected: modelData.window.id === root.selectedId
+            active: root.visible || showDelay.running
+            underCapture: root.isScreenCaptured(modelData.workspace, modelData.wsOutput)
+            framed: root.visibleCountOn(modelData.workspace) > 1
+            dragging: root.dragging
+            dragged: modelData.window.id === (root.dragEntry?.window.id ?? "")
+            dragPos: root.dragPos
+            dragOffset: root.dragOffset
+            onClicked: root.accept(modelData)
+            onHovered: at => root.hover(modelData, at)
+            onDragStarted: (pressAt, at) => root.beginDrag(modelData, pressAt, at)
+            onDragMoved: at => root.updateDrag(at)
+            onDragEnded: at => root.finishDrag(at)
+            onDragCanceled: root.cancelDrag()
+        }
+    }
 
-        visible: root.dragging
-        z: 100
-        x: root.dragPos.x - root.dragOffset.x
-        y: root.dragPos.y - root.dragOffset.y
-        width: root.dragEntry?.width ?? 0
-        height: root.dragEntry?.height ?? 0
-        scale: Theme.overview.selectedScale
+    // Pastilles des numéros d'espaces : au-dessus des fenêtres au repos (z 11–13), sous le titre sélectionné (z 30) et la fenêtre
+    // en cours de glisser-déposer (z 100).
+    Repeater {
+        model: ScriptModel {
+            values: root.flatWorkspaces
+            objectProp: "number"
+        }
 
-        ClippingRectangle {
-            anchors.fill: parent
-            radius: Theme.overview.windowRadius
-            color: ghost.preview ? "transparent" : Theme.overview.tile
-            layer.enabled: root.dragging && ghost.width > 0 && ghost.height > 0
-            layer.effect: MultiEffect {
-                shadowEnabled: true
-                shadowColor: Theme.overview.shadow
-                blurMax: Theme.overview.shadowBlur
-            }
+        Rectangle {
+            required property var modelData
+            readonly property bool shown: Compositor.workspaces.find(w => w.number === modelData.number)?.visible ?? false
 
-            ScreencopyView {
-                id: ghostView
-                readonly property var w: root.dragEntry?.window ?? null
-                property bool resetting: false
-                property int retries: 0
+            x: modelData.x + Theme.overview.pillMargin
+            y: modelData.y + Theme.overview.pillMargin
+            width: number.implicitWidth + 2 * Theme.overview.pillPaddingH
+            height: number.implicitHeight + 2 * Theme.overview.pillPaddingV
+            radius: Theme.squareSurfaceCorners ? 0 : height / 2
+            color: shown ? Theme.overview.current : Theme.overview.numberBackground
+            z: 20
 
-                width: w && w.width > 0 ? parent.width * (w.fullWidth ?? w.width) / w.width : parent.width
-                height: w && w.height > 0 ? parent.height * (w.fullHeight ?? w.height) / w.height : parent.height
-                visible: ghost.preview
-                captureSource: root.dragging && ghost.preview && !resetting ? (w?.toplevel ?? null) : null
-                live: true
-                onHasContentChanged: if (hasContent) retries = 0
-                onCaptureSourceChanged: if (captureSource === null && !resetting) retries = 0
-            }
-
-            Timer {
-                interval: 250
-                repeat: true
-                running: root.dragging && ghost.preview && !ghostView.hasContent && ghostView.retries < 12
-                onTriggered: {
-                    ghostView.retries++;
-                    ghostView.resetting = true;
-                    ghostView.resetting = false;
-                }
-            }
-
-            Column {
-                visible: !ghost.preview
+            Text {
+                id: number
                 anchors.centerIn: parent
-                width: parent.width
-                spacing: Theme.overview.captionGap
-
-                IconImage {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    implicitSize: Math.min(Theme.overview.tileIconSize, ghost.height / 2)
-                    source: root.dragging && !ghost.preview && root.dragEntry ? Icons.iconSource(root.dragEntry.window.icon) : ""
-                }
-
-                Text {
-                    width: parent.width - 2 * Theme.overview.pillPaddingH
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.dragEntry ? (root.dragEntry.window.title || root.dragEntry.window.name) : ""
-                    font.family: Theme.font.text
-                    font.pointSize: Theme.overview.tilePt
-                    color: Theme.overview.tileText
-                    elide: Text.ElideRight
-                }
+                text: modelData.number
+                font.family: Theme.font.text
+                font.pixelSize: Theme.overview.numberPx
+                font.bold: true
+                color: parent.shown ? Theme.overview.currentNumberText : Theme.overview.numberText
             }
         }
+    }
 
-        Rectangle {
-            anchors.fill: parent
-            visible: !ghost.preview
-            radius: Theme.overview.windowRadius
-            color: "transparent"
-            border.width: Theme.overview.tileBorderWidth
-            border.color: Theme.overview.tileBorder
+    // Titre de la fenêtre sélectionnée, centré dessous et gardé dans la largeur de son espace (au-dessus des pastilles d'espaces).
+    Rectangle {
+        readonly property var entry: root.selectedEntry
+        readonly property bool isTile: entry !== null && entry.window.toplevel === null
+            && !root.isScreenCaptured(entry.workspace, entry.wsOutput)
+        readonly property real iconFoot: Theme.overview.iconSize + 2 * Theme.overview.iconPadding
+
+        visible: entry !== null && !root.dragging
+        z: 30
+        x: entry ? Math.max(entry.wsX, Math.min(entry.wx + (entry.width - width) / 2, entry.wsX + entry.wsWidth - width)) : 0
+        y: entry ? entry.wy + (isTile ? entry.height : entry.height + iconFoot / 2) + Theme.overview.captionGap : 0
+        width: captionText.width + 2 * Theme.overview.pillPaddingH
+        height: captionText.implicitHeight + 2 * Theme.overview.pillPaddingV
+        radius: Theme.squareSurfaceCorners ? 0 : height / 2
+        color: Theme.overview.captionBackground
+
+        Text {
+            id: captionText
+            anchors.centerIn: parent
+            width: parent.entry ? Math.min(implicitWidth, parent.entry.wsWidth - 2 * Theme.overview.pillPaddingH) : 0
+            text: parent.entry ? (parent.entry.window.title || parent.entry.window.name) : ""
+            font.family: Theme.font.text
+            font.pointSize: Theme.overview.captionPt
+            color: Theme.overview.captionText
+            elide: Text.ElideRight
         }
 
-        Rectangle {
+        MouseArea {
             anchors.fill: parent
-            anchors.margins: -Theme.overview.selectedBorder
-            radius: Theme.overview.windowRadius + Theme.overview.selectedBorder
-            color: "transparent"
-            border.width: Theme.overview.selectedBorder
-            border.color: Theme.overview.current
-        }
-
-        Rectangle {
-            visible: ghost.preview
-            anchors.horizontalCenter: parent.horizontalCenter
-            y: parent.height - height / 2
-            width: Theme.overview.iconSize + 2 * Theme.overview.iconPadding
-            height: width
-            radius: Theme.overview.iconRadius
-            color: Theme.overview.iconBackground
-
-            IconImage {
-                anchors.centerIn: parent
-                implicitSize: Theme.overview.iconSize
-                source: root.dragging && ghost.preview && root.dragEntry ? Icons.iconSource(root.dragEntry.window.icon) : ""
-            }
+            onClicked: if (root.selectedEntry && !root.dragging) root.accept(root.selectedEntry)
         }
     }
 }

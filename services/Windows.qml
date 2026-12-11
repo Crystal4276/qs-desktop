@@ -26,6 +26,10 @@ Singleton {
             .map(t => {
                 const ipc = t.lastIpcObject;
                 const monitor = t.workspace.monitor;
+                // Pendant un déplacement vers un autre écran, `t.workspace` change quelques ms avant `refreshToplevels()` :
+                // `ipc.at` appartient encore à `ipc.monitor` ; soustraire son origine évite une coordonnée négative transitoire
+                // qui ferait sortir la fenêtre de la vue et recréer sa miniature.
+                const ipcMonitor = Hyprland.monitors.values.find(m => m.id === ipc.monitor) ?? monitor;
                 const out = Compositor.outputs.find(o => o.name === monitor?.name);
                 const reserved = monitor?.lastIpcObject.reserved ?? [0, 0, 0, 0];   // barres : [gauche, haut, droite, bas]
                 return {
@@ -34,8 +38,8 @@ Singleton {
                     title: t.title,
                     workspace: t.workspace.id,
                     output: monitor?.name ?? "",
-                    x: ipc.at[0] - (monitor?.x ?? 0),
-                    y: ipc.at[1] - (monitor?.y ?? 0),
+                    x: ipc.at[0] - (ipcMonitor?.x ?? 0),
+                    y: ipc.at[1] - (ipcMonitor?.y ?? 0),
                     width: ipc.size[0],
                     height: ipc.size[1],
                     area: out ? { x: reserved[0], y: reserved[1], width: out.width - reserved[0] - reserved[2], height: out.height - reserved[1] - reserved[3] } : null,
@@ -168,9 +172,10 @@ Singleton {
             if (switchOutput && from !== "")
                 calls.push(`hl.dsp.focus({ monitor = ${Compositor.luaString(from)} })`);
             const list = affected.map(a => `"${a}"`).join(", ");
-            const restore = `hl.timer(function() for _, a in ipairs({${list}}) do `
-                + `if hl.get_window(a) then hl.dispatch(hl.dsp.window.set_prop({ window = a, prop = "no_anim", value = "unset" })) end end end, `
-                + `{ timeout = 100, type = "oneshot" })`;
+            const restore = `_G._qsNoAnim = _G._qsNoAnim or {} for _, a in ipairs({${list}}) do `
+                + `if _G._qsNoAnim[a] then _G._qsNoAnim[a]:set_enabled(false) end `
+                + `_G._qsNoAnim[a] = hl.timer(function() if hl.get_window(a) then hl.dispatch(hl.dsp.window.set_prop({ window = a, prop = "no_anim", value = "unset" })) end _G._qsNoAnim[a] = nil end, `
+                + `{ timeout = 100, type = "oneshot" }) end`;
             console.info("Compositor: fenêtre déplacée :", calls.join("; "));
             Hyprland.dispatch(`function() ${calls.map(c => `hl.dispatch(${c})`).join(" ")} ${restore} end`);
         }
