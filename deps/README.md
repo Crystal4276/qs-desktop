@@ -52,7 +52,7 @@ Chaque commande a été rattachée à son paquet sur cette machine avec `pacman 
 | CPU | natif (`/proc/stat`) | — | — | Inter, Hack Nerd Font | — |
 | Mémoire | natif (`/proc/meminfo`) | — | — | Inter, Hack Nerd Font | — |
 | Panneau de statistiques (clic CPU / mémoire / GPU, remplace btop et nvtop) | natif (`/proc`, `/sys`) | `procps-ng` (`ps`), `util-linux` (`kill`), `coreutils` (`df`), `python` (`gpu-stats.py` : sysfs et mémoire DRM fdinfo) ; NVIDIA : `nvidia-smi` ; Intel : flux `intel_gpu_top` partagé avec la barre | — | Inter, Hack Nerd Font | — |
-| Horloge + fenêtre calendrier | natif (Qt) | `tzdata` (système) | — | Inter, Hack Nerd Font, Font Awesome 7 Free | — |
+| Horloge + fenêtre calendrier | natif (Qt) | `tzdata` (système) | rendez-vous : `agendaCommand` de la config machine (dépôt `mcp-thunderbird` cloné à part, `python-dateutil`) ; section masquée sans elle | Inter, Hack Nerd Font, Font Awesome 7 Free | `services/Agenda.qml` |
 | Réseau (débit) | natif (`/proc/net/dev`, `/proc/net/route`) | — | — | Inter, Hack Nerd Font | — |
 | Tray | natif (`Services.SystemTray` ; Quickshell fait aussi le rôle de « watcher ») | — | — | Inter (menus) | — |
 | Engrenage → panneau de réglages (remplace le power menu) | natif (`Pipewire`, `UPower`, `PowerProfiles`, `IdleInhibitor`, IPC du compositeur pour HDR / VRR) | `systemd` (redémarrer, éteindre), `gammastep` (veilleuse sous Sway), `hyprsunset` (sous Hyprland), `util-linux` (`rfkill`, mode avion), capture et verrouiller : natifs (phase 8b, voir plus bas) | `power-profiles-daemon` (3 boutons masqués sans lui) ; `brightnessctl` (luminosité, laptop) | Inter, Symbols Nerd Font Mono | `assets/{lock,logout,restart,shutdown}.svg` |

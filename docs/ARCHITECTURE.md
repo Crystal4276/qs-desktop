@@ -186,6 +186,7 @@ de ce desktop n'en est pas une), rétroéclairage (`/sys/class/backlight`), GPU 
 {
   "profile": "jeux",
   "updateCommand": "paru -Syu",
+  "agendaCommand": "PYTHONPATH=$HOME/mcp-thunderbird exec python3 -m mcp_thunderbird.agenda",
   "wallpaper": { "kind": "triptych", "path": "triptych/green-storm" },
   "doNotDisturb": { "muteApps": ["discord", "whatsapp"] },
   "primaryOutput": "Dell Inc. Dell AW3418DW #ASPFPBQwWjbd",
@@ -225,6 +226,8 @@ de ce desktop n'en est pas une), rétroéclairage (`/sys/class/backlight`), GPU 
 - `mediaPlayer` : lecteur préféré (nom D-Bus après `org.mpris.MediaPlayer2.`) : suivi s'il joue, sinon un lecteur qui joue, sinon lui ;
   un lecteur arrêté n'est plus suivi.
 - `updateCommand` : absente → `paru`, sinon `yay`, sinon `sudo pacman -Syu`.
+- `agendaCommand` : commande shell qui imprime les prochains rendez-vous en JSON (§ 7.17) ; absente : pas de rendez-vous. Ici et sur le
+  laptop : `PYTHONPATH=$HOME/mcp-thunderbird exec python3 -m mcp_thunderbird.agenda` (dépôt `mcp-thunderbird` cloné à part).
 - `nightLight` : horaire de départ `{ "schedule": true, "from": "20:00", "to": "06:00" }`, ensuite réglé depuis le panneau (état local),
   comme `doNotDisturb` ; `"temperature": 3239` (kelvins), aussi valeur de départ, ensuite réglée au curseur du panneau (1700 à 4700 K).
 - `doNotDisturb` : horaire de départ `{ "schedule": true, "from": "21:00", "to": "07:00" }`, ensuite réglé depuis le panneau (état local).
@@ -694,7 +697,14 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
 Carte comme les autres (`CalendarPanel.qml` sur `Panel.qml`) : aperçu du mois au survol de l'horloge ; un clic l'épingle (flèches,
 molette, ←/→ ; clic sur le titre : mois en cours) ; fermeture : Échap, clic sur l'horloge ou à côté, pointeur dehors 2 s ; 10 px de
 marge au bord de l'écran. Limite : après un clic dans le calendrier, Échap et ←/→ ne répondent plus (pas d'API pour rendre le clavier
-à la barre). Événements Thunderbird : `BACKLOG.md`.
+à la barre).
+
+Sous le mois, les trois prochains rendez-vous de Thunderbird (ta demande du 2026-12-11) : `services/Agenda.qml` lance
+`Settings.agendaCommand` à chaque ouverture de la carte (aucun processus permanent) et lit son JSON. La commande vient du projet
+`mcp-thunderbird` (`python3 -m mcp_thunderbird.agenda`), qui lit déjà le cache du calendrier de Thunderbird (copie privée, récurrences,
+fuseaux) : rien n'est réécrit ici. Tous les calendriers activés ; annulés et refusés écartés, en cours gardés ; 30 jours. Un calendrier
+CalDAV n'est en cache qu'avec « Support hors ligne » coché dans Thunderbird. Titre en `Text.PlainText` (donnée d'une invitation).
+Sans commande, ou si elle échoue : section masquée.
 
 ## 8. Choix structurants
 

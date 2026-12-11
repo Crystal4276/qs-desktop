@@ -1,5 +1,6 @@
 {
   "profile": "jeux",
+  "agendaCommand": "PYTHONPATH=$HOME/mcp-thunderbird exec python3 -m mcp_thunderbird.agenda",
   "updateCommand": "paru -Syu",
   "doNotDisturb": { "muteApps": ["discord", "whatsapp"] },
   "primaryOutput": "Dell Inc. Dell AW3418DW #ASPFPBQwWjbd",

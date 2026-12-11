@@ -131,6 +131,7 @@ Singleton {
         readonly property color otherMonth: root.color.surface2
         readonly property color today: root.color.green
         readonly property color todayText: root.color.mantle
+        readonly property int eventDot: root.network.dotSize   // pastille du calendrier Thunderbird d'un rendez-vous, comme les appareils du panneau réseau
     }
 
     // § 3 — Panneaux des modules natifs (réseau, Bluetooth, disques, NordVPN) : nouveau composant, style du calendrier,

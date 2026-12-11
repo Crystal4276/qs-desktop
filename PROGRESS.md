@@ -3119,3 +3119,19 @@ l'ancien code avant correction, un commit par passe. État final (`services/Batt
 - Tests : `test-battery.py` PASS (décharge, charge, charge retenue, chargeur trop faible et oscillant, batterie déclarée tard,
   recharge non vue, desktop sans batterie, badge) ; `test-charging.py` : contrôles PASS, arrêt final sur les deux avertissements
   d'environnement déjà présents (Quickshell à reconstruire pour Qt 6.12.1 ; portail).
+
+## Calendrier : trois prochains rendez-vous (2026-12-11)
+
+À ta demande : sous le mois de la carte du calendrier, les trois prochains rendez-vous de Thunderbird (pastille à la couleur du
+calendrier dans Thunderbird, jour et heure, titre). Tes choix : tous les calendriers activés ; calendrier montré par une pastille
+de couleur (exception de charte, THEME.md § 3). Rien n'est réécrit : le lecteur du calendrier de `mcp-thunderbird` (copie privée
+du cache, récurrences, fuseaux) sert aussi au bureau par `python3 -m mcp_thunderbird.agenda` (commit `ebfcaa3` de ce dépôt-là,
+4 tests, 460 en tout). Ici : `services/Agenda.qml` (commande relancée à chaque ouverture de la carte), clé machine `agendaCommand`
+(terrier, laptop), section dans `CalendarPanel.qml`, `Theme.calendar.eventDot` (= point du panneau réseau). Entrée retirée de `BACKLOG.md`.
+- Banc Sway headless : démarrage sans avertissement QML ; carte ouverte par une sonde IPC de la copie : faux agenda (titre long coupé,
+  journée entière, sans couleur, HTML affiché tel quel), vrai agenda (3 rendez-vous Exchange), commande en échec (section masquée).
+  Captures `.shots/agenda/`. Bureau réel rechargé sans avertissement. Commande réelle : 0,14 s.
+- Sur terrier, seuls les rendez-vous Exchange (Owl) sont en cache : pour Google (gmail, jours fériés), cocher « Support hors ligne »
+  dans les propriétés de ces calendriers dans Thunderbird.
+- Laptop : `git pull` dans `~/mcp-thunderbird` et ici.
+- **À vérifier à la main** : survol de l'horloge → rendez-vous sous le mois ; lisibilité des titres coupés (largeur du mois).

@@ -24,8 +24,6 @@ Idées et défauts connus hors du programme des phases. Rien ici n'est implémen
   `/etc/resolv.conf` quand `systemd-resolved` est inactif (NetworkManager peut le réécrire pendant la connexion) ; serveur à
   certificat auto-signé (empreinte enregistrée dans la liste root à l'installation), s'il en faut un un jour.
 - Titre de la fenêtre active / mode Sway dans la barre (retirés de `Compositor` faute de widget : à rétablir avec lui).
-- Événements Thunderbird dans le calendrier : lecture seule de `calendar-data/cache.sqlite` et `local.sqlite` (3 CalDAV, 2 Owl, 1 local) ;
-  difficultés : lecture sans gêner Thunderbird (WAL : `immutable` ou copie), récurrences, fuseaux, présence des calendriers Owl dans le cache.
 - Vue des fenêtres façon « Activités » : aperçus en direct (`Toplevel` + `ScreencopyView`), clic pour y aller, raccourci.
 - Animations (ouverture des panneaux, menus, notifications, changement d'espace) avec `EasingCurve` et Qt Quick.
 - Effet verre : panneaux, menu et lanceur semi-transparents sur le fond d'écran flouté par Quickshell (`MultiEffect`) ; les fenêtres

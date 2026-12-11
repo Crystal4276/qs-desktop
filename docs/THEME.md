@@ -101,7 +101,9 @@ affichés. Luminosité et batterie partagent la dernière pilule avec le tray et
 et onglets par les composants partagés de `modules/bar/` (`Panel*`, `CardHeader`, `QuickToggle`…). Délais : aperçu 150 ms, passage
 icône ↔ carte 300 ms, fermeture automatique 2 s.
 
-Composants propres : calendrier (`Theme.calendar`), Wi-Fi (`Theme.wifi`, glyphe dessiné sur la géométrie Papirus), batterie sur secteur
+Composants propres : calendrier (`Theme.calendar` ; sous le mois, les prochains rendez-vous : pastille `eventDot` à la couleur du
+calendrier **dans Thunderbird** — seule couleur venue d'ailleurs que la charte, ton choix du 2026-12-11 ; `text` sans couleur —,
+jour et heure en `weekday`, titre en `text` coupé à la largeur du mois), Wi-Fi (`Theme.wifi`, glyphe dessiné sur la géométrie Papirus), batterie sur secteur
 (prise en badge, voir plus haut), Bluetooth
 (`Theme.bluetooth`), panneau réseau (`Theme.network`, graphe du trafic), curseurs (`Theme.slider`), niveau des entrées audio
 (`Theme.levelMeter`), panneau de réglages (`Theme.quickSettings`), croix d'effacement des champs de recherche.

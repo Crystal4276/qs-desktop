@@ -2,11 +2,13 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import qs.config
+import qs.services
 
 // Calendrier de l'horloge (ARCHITECTURE.md § 8.3, THEME.md § 3 « Calendrier ») : remplace le tooltip calendrier de Waybar. Une carte
 // comme celles du tray (Panel.qml) : aperçu du mois en cours au survol, épinglée au clic, mêmes fermetures.
 // Épinglée : flèches (clic ou clavier) et molette changent de mois, clic sur le titre : retour au mois en cours.
 // Semaine selon la locale du système (dimanche en premier pour en_US, comme Waybar).
+// Sous le mois : les trois prochains rendez-vous de Thunderbird (services/Agenda.qml), relus à chaque ouverture.
 Panel {
     id: root
 
@@ -17,6 +19,7 @@ Panel {
     initialFocus: content
 
     onPinnedChanged: monthOffset = 0
+    onVisibleChanged: if (visible) Agenda.refresh()
 
     SystemClock {
         id: clock
@@ -94,6 +97,8 @@ Panel {
         }
 
         GridLayout {
+            id: grid
+
             columns: 7
             rowSpacing: 0
             columnSpacing: 0
@@ -139,6 +144,47 @@ Panel {
                         font.bold: day.isToday
                         color: day.isToday ? Theme.calendar.todayText : day.inMonth ? Theme.calendar.text : Theme.calendar.otherMonth
                     }
+                }
+            }
+        }
+
+        // Rendez-vous : pastille de la couleur du calendrier dans Thunderbird, jour et heure, titre coupé à la largeur du mois.
+        Repeater {
+            model: Agenda.events
+            RowLayout {
+                id: event
+
+                required property var modelData
+                // Journée entière : date seule, lue comme une date locale.
+                readonly property date start: new Date(modelData.all_day ? modelData.start + "T00:00" : modelData.start)
+                readonly property int days: Math.round((new Date(start).setHours(0, 0, 0, 0) - new Date(root.today).setHours(0, 0, 0, 0)) / 86400000)
+
+                Layout.preferredWidth: grid.implicitWidth
+                spacing: Theme.calendar.spacing
+
+                Rectangle {
+                    implicitWidth: Theme.calendar.eventDot
+                    implicitHeight: Theme.calendar.eventDot
+                    radius: Theme.calendar.eventDot / 2
+                    color: event.modelData.color || Theme.calendar.text
+                }
+
+                Text {
+                    text: (event.days <= 0 ? "Today" : event.days === 1 ? "Tomorrow" : event.start.toLocaleDateString(Qt.locale(), "ddd d"))
+                          + (event.modelData.all_day ? "" : " " + event.start.toLocaleTimeString(Qt.locale(), "HH:mm"))
+                    font.family: Theme.font.text
+                    font.pixelSize: Theme.calendar.fontSize
+                    color: Theme.calendar.weekday
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: event.modelData.title
+                    textFormat: Text.PlainText   // titre venu d'une invitation : jamais interprété
+                    elide: Text.ElideRight
+                    font.family: Theme.font.text
+                    font.pixelSize: Theme.calendar.fontSize
+                    color: Theme.calendar.text
                 }
             }
         }
