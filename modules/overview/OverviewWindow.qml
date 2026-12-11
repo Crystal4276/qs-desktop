@@ -570,9 +570,9 @@ OverlayPopup {
             }
 
             Timer {
-                interval: 150
+                interval: 250
                 repeat: true
-                running: root.dragging && ghost.preview && !ghostView.hasContent && ghostView.retries < 20
+                running: root.dragging && ghost.preview && !ghostView.hasContent && ghostView.retries < 12
                 onTriggered: {
                     ghostView.retries++;
                     ghostView.resetting = true;

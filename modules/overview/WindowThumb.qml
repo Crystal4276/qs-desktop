@@ -114,9 +114,9 @@ Item {
         }
 
         Timer {
-            interval: 150
+            interval: 250
             repeat: true
-            running: root.preview && root.active && !previewView.hasContent && previewView.retries < 20
+            running: root.preview && root.active && !previewView.hasContent && previewView.retries < 12
             onTriggered: {
                 previewView.retries++;
                 previewView.resetting = true;

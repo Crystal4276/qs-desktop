@@ -153,13 +153,26 @@ Singleton {
             return;
         }
         if (Compositor.isHyprland) {
-            const calls = [];
+            if (!Hyprland.usingLua) {
+                console.warn("Windows: actions écrites pour une config Hyprland en Lua seulement");
+                return;
+            }
+            // Sans `no_anim` sur les fenêtres des deux espaces, l'animation de redimensionnement (479 ms) casse les trames
+            // screencopy de Quickshell 0.3.2 (aperçus perdus ou clignotants) ; retiré 100 ms plus tard côté Hyprland (openorigin.lua).
+            const affected = [...new Set([`address:0x${w.id}`,
+                ...windows.filter(o => o.workspace === w.workspace || o.workspace === workspace).map(o => `address:0x${o.id}`)])];
+            const calls = affected.map(a => `hl.dsp.window.set_prop({ window = "${a}", prop = "no_anim", value = "true" })`);
             if (switchOutput)
                 calls.push(`hl.dsp.focus({ monitor = ${Compositor.luaString(output)} })`);
             calls.push(`hl.dsp.window.move({ window = "address:0x${w.id}", workspace = ${workspace}, follow = false })`);
             if (switchOutput && from !== "")
                 calls.push(`hl.dsp.focus({ monitor = ${Compositor.luaString(from)} })`);
-            Compositor.hyprlandBatch(calls, "fenêtre déplacée");
+            const list = affected.map(a => `"${a}"`).join(", ");
+            const restore = `hl.timer(function() for _, a in ipairs({${list}}) do `
+                + `if hl.get_window(a) then hl.dispatch(hl.dsp.window.set_prop({ window = a, prop = "no_anim", value = "unset" })) end end end, `
+                + `{ timeout = 100, type = "oneshot" })`;
+            console.info("Compositor: fenêtre déplacée :", calls.join("; "));
+            Hyprland.dispatch(`function() ${calls.map(c => `hl.dispatch(${c})`).join(" ")} ${restore} end`);
         }
     }
 

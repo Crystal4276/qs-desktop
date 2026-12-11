@@ -25,17 +25,21 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   cible n'existe pas encore sur un autre écran, focalisation brève de cet écran dans la même commande atomique (avec `mouse_warping none`
   et rétablissement de l'espace affiché sous Sway) : l'espace naît directement sur le bon écran avec la bonne géométrie des fenêtres
   sous Hyprland (un `workspace.move` après coup laissait les coordonnées sur l'écran de départ).
-- Vérifié sur banc (`scripts/test-overview.py`) : Sway **39/39 PASS**, Hyprland **35/35 PASS** (espace existant, espace vide sur un
+- Vérifié sur banc (`scripts/test-overview.py`) : Sway **39/39 PASS**, Hyprland **36/36 PASS** (espace existant, espace vide sur un
   autre écran, espace vide sur le même écran, marge, Échap en cours puis fermeture, espaces affichés inchangés, vue à jour, reprise
-  des aperçus avec l'animation `windows` réelle de `looknfeel.lua`), aucun avertissement QML nouveau ; captures en cours de glisser
-  et après dépôt vérifiées sur les deux compositeurs. Bureau réel (Hyprland) rechargé au même PID sans avertissement, IPC vérifiée.
-- Correctif (signalé par toi : aperçus disparus après glisser-déposer sous Hyprland) : pendant l'animation de redimensionnement
-  d'Hyprland (`windows`, 479 ms), `hyprland-toplevel-export` rejette les trames en cours et Quickshell 0.3.2 coupe définitivement la
-  capture (`Ending recording due to screencopy failure`, `hasContent` à `false`, sans émettre `stopped`). Reproduit sur banc avec
-  animations activées (contre-épreuve en échec : 3 fenêtres sans aperçu), corrigé par une relance bornée (150 ms, 20 essais max) de
-  `ScreencopyView` dans `WindowThumb.qml` et `OverviewWindow.qml` (`ghost`) tant que `hasContent` est faux.
+  des aperçus sans aucune coupure screencopy avec l'animation `windows` réelle de `looknfeel.lua`), aucun avertissement QML nouveau ;
+  captures en cours de glisser et après dépôt vérifiées sur les deux compositeurs. Bureau réel (Hyprland) rechargé au même PID sans
+  avertissement, IPC vérifiée.
+- Correctifs (signalés par toi sous Hyprland) :
+  1. Aperçus disparus après glisser-déposer : pendant l'animation `windows` (479 ms), `hyprland-toplevel-export` rejetait les trames
+     et Quickshell 0.3.2 coupait définitivement la capture (`hasContent` à `false`, sans émettre `stopped`). Relance bornée (250 ms,
+     12 essais max) ajoutée en filet de sécurité dans `WindowThumb.qml` et `OverviewWindow.qml` (`ghost`).
+  2. Clignotement pendant les 479 ms de l'animation : la relance rallumait l'aperçu avant l'image suivante de l'animation. Corrigé à
+     la source dans `services/Windows.qml` (`moveToWorkspace`) : `no_anim = true` posé sur les fenêtres des deux espaces le temps du
+     déplacement puis `unset` 100 ms plus tard via `hl.timer` côté Hyprland (même mécanisme que `dotfiles/hypr/lua/openorigin.lua`).
+     Sur banc avec l'animation réelle : passage de 21 coupures screencopy à **0** (vérifié par le test).
 - À tester à la main : Super, clic-glisser d'une fenêtre vers un espace occupé et vers un espace vide d'un autre écran (Hyprland et
-  Sway), vérifier que les aperçus reviennent juste après l'animation de redimensionnement, clic simple inchangé, Échap en cours de glisser.
+  Sway), vérifier l'absence de clignotement et la tenue des aperçus, clic simple inchangé, Échap en cours de glisser.
 
 ## Indicateur d'agrandissement, Hyprland (2026-12-11)
 

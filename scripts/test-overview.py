@@ -367,7 +367,8 @@ try:
         c('[title="^Left pane"] focus; layout splith'); time.sleep(.3)
 
     # Glisser-déposer d'une fenêtre vers un autre espace (existant, vide sur un autre écran, marge, Échap en cours).
-    # Hyprland : animations activées comme la vraie config (looknfeel.lua) pour vérifier que les aperçus survivent au redimensionnement.
+    # Hyprland : animations activées comme la vraie config (looknfeel.lua) pour vérifier que les aperçus survivent sans clignoter.
+    screencopy_before = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
     if kind != "sway":
         c("eval", 'hl.config({ animations = { enabled = true } }); hl.curve("easeOutQuint", { type = "bezier", points = { { 0.23, 1 }, { 0.32, 1 } } }); hl.animation({ leaf = "windows", enabled = true, speed = 4.79, bezier = "easeOutQuint" })')
     focus_workspace(first)
@@ -448,6 +449,10 @@ try:
     check("Échap pendant glisser : fenêtre pas déplacée", window_workspace("Notes beta") == empty_other, window_workspace("Notes beta"))
     key("esc"); time.sleep(.4)
     check("Échap après annulation : vue fermée", not is_open())
+    if kind != "sway":
+        screencopy_after = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
+        check("glisser-déposer (animations) : aucune coupure screencopy (pas de clignotement)",
+              screencopy_after == screencopy_before, f"{screencopy_after - screencopy_before} coupure(s)")
 
     # Sway : espace déplacé à la main sur un autre écran : dans la colonne de cet écran, ses fenêtres comprises.
     if kind == "sway":
