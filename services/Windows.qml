@@ -150,6 +150,23 @@ Singleton {
         Compositor.hyprlandBatch(calls, "fenêtre choisie");
     }
 
+    // Hyprland : coupe temporairement les animations sur `affected` (100 ms, comme openorigin.lua) le temps d'un déplacement ou
+    // d'un échange, pour éviter les coupures screencopy de Quickshell 0.3.2 pendant l'animation de redimensionnement (479 ms).
+    function hyprlandNoAnim(affected: var, actions: var, label: string): void {
+        if (!Hyprland.usingLua) {
+            console.warn("Windows: actions écrites pour une config Hyprland en Lua seulement");
+            return;
+        }
+        const calls = affected.map(a => `hl.dsp.window.set_prop({ window = "${a}", prop = "no_anim", value = "true" })`).concat(actions);
+        const list = affected.map(a => `"${a}"`).join(", ");
+        const restore = `_G._qsNoAnim = _G._qsNoAnim or {} for _, a in ipairs({${list}}) do `
+            + `if _G._qsNoAnim[a] then _G._qsNoAnim[a]:set_enabled(false) end `
+            + `_G._qsNoAnim[a] = hl.timer(function() if hl.get_window(a) then hl.dispatch(hl.dsp.window.set_prop({ window = a, prop = "no_anim", value = "unset" })) end _G._qsNoAnim[a] = nil end, `
+            + `{ timeout = 100, type = "oneshot" }) end`;
+        console.info(`Windows: ${label} :`, calls.join("; "));
+        Hyprland.dispatch(`function() ${calls.map(c => `hl.dispatch(${c})`).join(" ")} ${restore} end`);
+    }
+
     // Déplace la fenêtre vers l'espace `workspace` sans changer d'espace affiché ni de focus (glisser-déposer de la vue).
     // Espace inexistant sur un autre écran (`output`) : cet écran est focalisé le temps du déplacement pour que l'espace y naisse
     // directement (avec la bonne géométrie de ses fenêtres sous Hyprland, et sans basculer l'espace affiché sous Sway).
@@ -176,27 +193,45 @@ Singleton {
             return;
         }
         if (Compositor.isHyprland) {
-            if (!Hyprland.usingLua) {
-                console.warn("Windows: actions écrites pour une config Hyprland en Lua seulement");
-                return;
-            }
-            // Sans `no_anim` sur les fenêtres des deux espaces, l'animation de redimensionnement (479 ms) casse les trames
-            // screencopy de Quickshell 0.3.2 (aperçus perdus ou clignotants) ; retiré 100 ms plus tard côté Hyprland (openorigin.lua).
             const affected = [...new Set([`address:0x${w.id}`,
                 ...windows.filter(o => o.workspace === w.workspace || o.workspace === workspace).map(o => `address:0x${o.id}`)])];
-            const calls = affected.map(a => `hl.dsp.window.set_prop({ window = "${a}", prop = "no_anim", value = "true" })`);
+            const actions = [];
             if (switchOutput)
-                calls.push(`hl.dsp.focus({ monitor = ${Compositor.luaString(output)} })`);
-            calls.push(`hl.dsp.window.move({ window = "address:0x${w.id}", workspace = ${workspace}, follow = false })`);
+                actions.push(`hl.dsp.focus({ monitor = ${Compositor.luaString(output)} })`);
+            actions.push(`hl.dsp.window.move({ window = "address:0x${w.id}", workspace = ${workspace}, follow = false })`);
             if (switchOutput && from !== "")
-                calls.push(`hl.dsp.focus({ monitor = ${Compositor.luaString(from)} })`);
-            const list = affected.map(a => `"${a}"`).join(", ");
-            const restore = `_G._qsNoAnim = _G._qsNoAnim or {} for _, a in ipairs({${list}}) do `
-                + `if _G._qsNoAnim[a] then _G._qsNoAnim[a]:set_enabled(false) end `
-                + `_G._qsNoAnim[a] = hl.timer(function() if hl.get_window(a) then hl.dispatch(hl.dsp.window.set_prop({ window = a, prop = "no_anim", value = "unset" })) end _G._qsNoAnim[a] = nil end, `
-                + `{ timeout = 100, type = "oneshot" }) end`;
-            console.info("Windows: fenêtre déplacée :", calls.join("; "));
-            Hyprland.dispatch(`function() ${calls.map(c => `hl.dispatch(${c})`).join(" ")} ${restore} end`);
+                actions.push(`hl.dsp.focus({ monitor = ${Compositor.luaString(from)} })`);
+            hyprlandNoAnim(affected, actions, "fenêtre déplacée");
+        }
+    }
+
+    // Échange deux fenêtres pavées dans un même espace sans changer l'espace affiché ni le focus (réorganisation dans la vue).
+    function swapWindows(a: var, b: var): void {
+        if (!a || !b || a.id === b.id || a.workspace !== b.workspace || a.floating || b.floating || a.fullscreen || b.fullscreen)
+            return;
+        if (Compositor.isSway) {
+            I3.dispatch(`[con_id=${a.id}] swap container with con_id ${b.id}`);
+            swapRefreshTimer.restart();   // Sway n'émet pas d'événement `window/move` sur un swap
+            return;
+        }
+        if (Compositor.isHyprland) {
+            hyprlandNoAnim([`address:0x${a.id}`, `address:0x${b.id}`],
+                [`hl.dsp.window.swap({ window = "address:0x${a.id}", target = "address:0x${b.id}" })`],
+                "fenêtres échangées");
+            swapRefreshTimer.restart();   // Hyprland n'émet aucun événement socket2 sur `window.swap`
+        }
+    }
+
+    Timer {
+        id: swapRefreshTimer
+        interval: 30
+        onTriggered: {
+            if (!root.active)
+                return;
+            if (Compositor.isSway)
+                root.readSwayTree();
+            else if (Compositor.isHyprland)
+                Hyprland.refreshToplevels();
         }
     }
 

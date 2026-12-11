@@ -525,15 +525,55 @@ try:
     check("Échap pendant glisser : vue reste ouverte", is_open())
     check("Échap pendant glisser : fenêtre pas déplacée", window_workspace("Notes beta") == empty_other, window_workspace("Notes beta"))
 
-    # Relâcher sur le même espace : sans effet, vue ouverte.
+    # Relâcher sur soi-même dans le même espace : sans effet, vue ouverte.
     data = view()
     src = next(w for w in data["windows"] if w["title"] == "Notes beta")
     drag(src["cx"], src["cy"], src["cx"] + 25, src["cy"] + 10)
     check("glisser-déposer (même espace) : vue reste ouverte", is_open())
     check("glisser-déposer (même espace) : fenêtre inchangée", window_workspace("Notes beta") == empty_other, window_workspace("Notes beta"))
+
+    # Échange de deux fenêtres au sein de la même miniature (espace affiché + autre espace + Échap en cours).
+    data = view()
+    w1 = next(w for w in data["windows"] if w["title"] == "Terminal alpha")
+    w2 = next(w for w in data["windows"] if w["title"] == "Late window")
+    r1_before, r2_before = rect("Terminal alpha"), rect("Late window")
+    drag(w1["cx"], w1["cy"], w2["cx"], w2["cy"], mid_shot="swap-drag")
+    if kind != "sway":
+        try:
+            until(lambda: len(view()["missingPreviews"]) == 0, 3)
+            check("échange dans la miniature (animations) : tous les aperçus affichés", True)
+        except TimeoutError:
+            check("échange dans la miniature (animations) : tous les aperçus affichés", False, view()["missingPreviews"])
+    shoot("after-swap")
+    r1_after, r2_after = rect("Terminal alpha"), rect("Late window")
+    data_after = view()
+    v1_after = next(w for w in data_after["windows"] if w["title"] == "Terminal alpha")
+    v2_after = next(w for w in data_after["windows"] if w["title"] == "Late window")
+    check("échange dans la miniature : vue reste ouverte", is_open())
+    check("échange dans la miniature : espaces affichés inchangés", visible_workspaces() == vis_before, visible_workspaces())
+    check("échange dans la miniature : places échangées côté compositeur",
+          r1_after[:2] == r2_before[:2] and r2_after[:2] == r1_before[:2],
+          f"avant={(r1_before[:2], r2_before[:2])} après={(r1_after[:2], r2_after[:2])}")
+    check("échange dans la miniature : vue à jour",
+          abs(v1_after["x"] - w2["x"]) <= 2 and abs(v2_after["x"] - w1["x"]) <= 2,
+          f"v1.x={v1_after['x']:.1f} (attendu {w2['x']:.1f}), v2.x={v2_after['x']:.1f} (attendu {w1['x']:.1f})")
+
+    # Échange sur un autre espace + annulation Échap.
+    p1 = next(w for w in data_after["windows"] if w["title"] == "Left pane")
+    p2 = next(w for w in data_after["windows"] if w["title"] == "Windows 11 on QEMU")
+    pr1_before, pr2_before = rect("Left pane"), rect("Windows 11 on QEMU")
+    drag(p1["cx"], p1["cy"], p2["cx"], p2["cy"], cancel_esc=True)
+    check("Échap pendant échange : vue reste ouverte et places inchangées",
+          is_open() and rect("Left pane")[:2] == pr1_before[:2] and rect("Windows 11 on QEMU")[:2] == pr2_before[:2],
+          f"{rect('Left pane')[:2]} / {rect('Windows 11 on QEMU')[:2]}")
+    drag(p1["cx"], p1["cy"], p2["cx"], p2["cy"])
+    check("échange sur un autre espace : places échangées côté compositeur",
+          rect("Left pane")[:2] == pr2_before[:2] and rect("Windows 11 on QEMU")[:2] == pr1_before[:2],
+          f"avant={(pr1_before[:2], pr2_before[:2])} après={(rect('Left pane')[:2], rect('Windows 11 on QEMU')[:2])}")
+
     if kind != "sway":
         screencopy_after = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
-        check("glisser-déposer (animations) : aucune coupure screencopy (pas de clignotement)",
+        check("glisser-déposer et échange (animations) : aucune coupure screencopy (pas de clignotement)",
               screencopy_after == screencopy_before, f"{screencopy_after - screencopy_before} coupure(s)")
 
     # Fenêtre fermée pendant le glisser : annulation propre, pas d'état bloqué.

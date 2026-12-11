@@ -33,12 +33,18 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
      pour corriger le décalage gauche de Discord `\uf1ff`, pastille circulaire opaque `crust` de diamètre fixe 38 px avec bordure
      constante 1 px `overlay1` — bordure de fenêtre active du compositeur — et glyphe `green` pour les affichés / `text` pour les
      autres ; repli sur le numéro hors 1–9 ; `THEME.md` § 5b mis à jour).
+  5. **Réorganisation des fenêtres au sein d'une miniature** : glisser-déposer une fenêtre pavée sur une autre fenêtre pavée du même
+     espace les échange sur place sans fermer la vue ni changer les espaces affichés (`Windows.swapWindows` : `hl.dsp.window.swap`
+     avec garde `no_anim` 100 ms factorisée dans `hyprlandNoAnim` sous Hyprland, `[con_id=…] swap container with con_id …` sous Sway,
+     relecture 30 ms plus tard car aucun des deux compositeurs n'émet d'événement `move` sur un swap ; cadre vert `swapTarget` sur
+     la fenêtre cible pendant le glisser, Échap annule).
 - Vérifié sur banc (`scripts/test-overview.py`, `on_focus_under_fullscreen = 0` aligné sur `dotfiles/hypr/lua/input.lua`) : Sway
-  **50/50 PASS**, Hyprland **56/56 PASS** (0 coupure screencopy, test de robustesse 10/10 bascules maximisées consécutives avec
-  animations activées, captures vérifiées sur les deux compositeurs), 0 avertissement QML nouveau. Bureau réel (Hyprland) rechargé
-  au même PID sans avertissement, IPC vérifiée.
-- À tester à la main : passage du pointeur d'une fenêtre vers un espace vide, rendu des espaces occupés/vides, clic sur la fenêtre
-  non maximisée dans un espace avec une fenêtre maximisée (`Super+Tab`).
+  **56/56 PASS**, Hyprland **63/63 PASS** (0 coupure screencopy sur déplacements et échanges avec animations activées, test de
+  robustesse 10/10 bascules maximisées consécutives, captures vérifiées sur les deux compositeurs), 0 avertissement QML nouveau.
+  Bureau réel (Hyprland) rechargé au même PID sans avertissement, IPC vérifiée.
+- À tester à la main : passage du pointeur d'une fenêtre vers un espace vide, rendu des espaces occupés/vides et des pastilles de
+  glyphes, clic sur la fenêtre non maximisée dans un espace avec une fenêtre maximisée (`Super+Tab`), glisser-déposer pour échanger
+  deux fenêtres dans une même miniature.
 
 ## Vue d'ensemble : glisser-déposer entre espaces (2026-12-11)
 

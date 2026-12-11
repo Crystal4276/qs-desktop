@@ -30,9 +30,11 @@ OverlayPopup {
     property point dragPos: Qt.point(0, 0)
     property string pendingDropId: ""    // fenêtre tout juste déposée, maintenue sur place jusqu'à ce que le compositeur confirme
     property int pendingDropWorkspace: -1
+    property point pendingSwapOrigin: Qt.point(-1, -1)
     readonly property bool dragging: dragEntry !== null
+    readonly property string swapTargetId: swapTargetAt(dragPos)?.window.id ?? ""
     readonly property int dropWorkspace: {
-        if (!dragging)
+        if (!dragging || swapTargetId !== "")
             return -1;
         const ws = workspaceAt(dragPos);
         return ws && ws.number !== dragEntry.workspace ? ws.number : -1;
@@ -195,16 +197,25 @@ OverlayPopup {
         return (info?.visible ?? false) && !(info?.empty ?? true) && (outputName !== screen?.name || number === frozenNumber);
     }
 
+    function clearPendingDrop(): void {
+        pendingDropId = "";
+        pendingDropWorkspace = -1;
+        pendingSwapOrigin = Qt.point(-1, -1);
+        dropHoldTimer.stop();
+    }
+
     onEntriesChanged: {
         if (hoveredWorkspace !== -1 && (visibleCounts[hoveredWorkspace] ?? 0) > 0)
             hoveredWorkspace = -1;
         if (dragId !== "" && dragEntry === null)
             cancelDrag();
-        if (pendingDropId !== "" && (!entries.some(e => e.window.id === pendingDropId)
-                || entries.some(e => e.window.id === pendingDropId && e.workspace === pendingDropWorkspace))) {
-            pendingDropId = "";
-            pendingDropWorkspace = -1;
-            dropHoldTimer.stop();
+        if (pendingDropId !== "") {
+            const e = entries.find(e => e.window.id === pendingDropId);
+            const done = !e
+                || (pendingDropWorkspace !== -1 && e.workspace === pendingDropWorkspace)
+                || (pendingSwapOrigin.x >= 0 && Math.hypot(e.wx - pendingSwapOrigin.x, e.wy - pendingSwapOrigin.y) > 4);
+            if (done)
+                clearPendingDrop();
         }
         if (!selectFocused || entries.length === 0)
             return;
@@ -236,9 +247,7 @@ OverlayPopup {
         hoveredWorkspace = -1;
         pendingShow = null;
         pendingShowTimer.stop();
-        pendingDropId = "";
-        pendingDropWorkspace = -1;
-        dropHoldTimer.stop();
+        clearPendingDrop();
         hoverFrom = null;
         frozenNumber = Compositor.workspaces.find(w => w.visible && w.output === screen?.name)?.number ?? -1;
         // Fenêtre focalisée lue avant l'affichage : la vue prend ensuite le clavier (Hyprland : plus de fenêtre active).
@@ -333,10 +342,22 @@ OverlayPopup {
         return null;
     }
 
+    // Fenêtre pavée cible dans le même espace pour un échange par glisser-déposer (ni flottante, ni plein écran, ni cachée).
+    function swapTargetAt(at: point): var {
+        if (!dragging || dragEntry.window.floating || dragEntry.window.fullscreen)
+            return null;
+        for (const e of entries) {
+            if (e.window.id === dragId || e.workspace !== dragEntry.workspace
+                    || e.window.floating || e.window.fullscreen || e.window.hidden)
+                continue;
+            if (at.x >= e.wx && at.x <= e.wx + e.width && at.y >= e.wy && at.y <= e.wy + e.height)
+                return e;
+        }
+        return null;
+    }
+
     function beginDrag(entry: var, pressAt: point, at: point): void {
-        pendingDropId = "";
-        pendingDropWorkspace = -1;
-        dropHoldTimer.stop();
+        clearPendingDrop();
         hoveredWorkspace = -1;
         dragOffset = Qt.point(pressAt.x - entry.wx, pressAt.y - entry.wy);
         dragPos = at;
@@ -358,15 +379,29 @@ OverlayPopup {
         if (!dragging)
             return;
         const entry = dragEntry;
-        const target = workspaceAt(at);
+        const swapTarget = swapTargetAt(at);
+        const target = swapTarget ? null : workspaceAt(at);
         dragId = "";
         hoverFrom = at;
+        if (swapTarget) {
+            // Maintenir la miniature sur place jusqu'à la relecture des nouvelles coordonnées (évite un retour éclair).
+            dragPos = at;
+            pendingDropId = entry.window.id;
+            pendingDropWorkspace = -1;
+            pendingSwapOrigin = Qt.point(entry.wx, entry.wy);
+            dropHoldTimer.restart();
+            if (Compositor.isSway && entry.workspace === frozenNumber)
+                frozenNumber = -1;
+            Windows.swapWindows(entry.window, swapTarget.window);
+            return;
+        }
         if (!target || target.number === entry.workspace)
             return;
         // Maintenir la miniature à l'endroit du dépôt jusqu'à l'événement du compositeur (évite un retour éclair à l'ancien espace).
         dragPos = at;
         pendingDropId = entry.window.id;
         pendingDropWorkspace = target.number;
+        pendingSwapOrigin = Qt.point(-1, -1);
         dropHoldTimer.restart();
         // Sway : l'espace affiché sur l'écran de la vue a une capture figée ; s'il change, passer en tuiles plutôt que garder une image périmée.
         if (Compositor.isSway && (entry.workspace === frozenNumber || target.number === frozenNumber))
@@ -377,10 +412,7 @@ OverlayPopup {
     Timer {
         id: dropHoldTimer
         interval: 250
-        onTriggered: {
-            root.pendingDropId = "";
-            root.pendingDropWorkspace = -1;
-        }
+        onTriggered: root.clearPendingDrop()
     }
 
     function show(): void {
@@ -553,9 +585,7 @@ OverlayPopup {
     onClosing: {
         cancelDrag();
         hoveredWorkspace = -1;
-        pendingDropId = "";
-        pendingDropWorkspace = -1;
-        dropHoldTimer.stop();
+        clearPendingDrop();
         showDelay.stop();
         input.text = "";
     }
@@ -751,6 +781,7 @@ OverlayPopup {
             framed: (root.visibleCounts[modelData.workspace] ?? 0) > 1
             dragging: root.dragging
             dragged: modelData.window.id === root.dragId
+            swapTarget: modelData.window.id === root.swapTargetId
             held: modelData.window.id === root.pendingDropId
             dragPos: dragged || held ? root.dragPos : Qt.point(0, 0)
             dragOffset: dragged || held ? root.dragOffset : Qt.point(0, 0)

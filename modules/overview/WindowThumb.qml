@@ -21,12 +21,13 @@ Item {
     required property bool framed        // sélection montrée sur la fenêtre (cadre, grossissement) ; seule dans son espace : sur l'espace
     required property bool dragging      // glisser-déposer en cours dans la vue
     required property bool dragged       // cette fenêtre est celle en cours de déplacement (soulevée au-dessus de tout)
+    required property bool swapTarget    // fenêtre cible survolée pour un échange dans le même espace
     required property bool held          // tout juste déposée : maintenue en place jusqu'à confirmation du compositeur
     required property point dragPos      // position courante du pointeur dans la vue (si dragged ou held)
     required property point dragOffset   // décalage du point de saisie par rapport au coin haut-gauche
 
     readonly property bool lifted: dragged || held
-    readonly property bool highlighted: lifted || (selected && !dragging)
+    readonly property bool highlighted: lifted || swapTarget || (selected && !dragging)
     readonly property int cornerRadius: framed || entry.window.floating ? Theme.overview.windowRadius : Theme.overview.radius
     readonly property bool preview: entry.window.toplevel !== null && entry.window.toplevel !== undefined
     readonly property bool tile: !preview && (!underCapture || lifted)
@@ -109,8 +110,8 @@ Item {
     width: entry.width
     height: entry.height
     // En cours de glisser : au-dessus de tout (pastilles et titres compris) ; au repos : sous les pastilles d'espaces (z 20),
-    // flottantes devant les tuiles (14–15 vs 12–13, +1 si sélectionnée), onglet ou membre de groupe caché dessous (11).
-    z: lifted ? 100 : entry.window.hidden ? 11 : (entry.window.floating ? 14 : 12) + (selected && framed && !dragging ? 1 : 0)
+    // flottantes devant les tuiles (14–15 vs 12–13, +1 si sélectionnée ou cible d'échange), onglet ou membre de groupe caché dessous (11).
+    z: lifted ? 100 : entry.window.hidden ? 11 : (entry.window.floating ? 14 : 12) + (swapTarget || (selected && framed && !dragging) ? 1 : 0)
     scale: lifted || (selected && framed && !dragging) ? Theme.overview.selectedScale : 1
     opacity: lifted || matched ? 1 : Theme.overview.unmatchedOpacity
 
