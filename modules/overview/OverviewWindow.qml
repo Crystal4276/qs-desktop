@@ -18,7 +18,8 @@ OverlayPopup {
     property string query: ""
     property string selectedId: ""
     property var hoverFrom: null         // référence du survol : premier depuis l'ouverture, puis dernière sélection par la souris
-    property bool selectFocused: false   // à l'ouverture : la fenêtre focalisée, dès que la liste (Sway) est relue
+    property bool selectFocused: false
+    property int frozenNumber: -1        // Sway : espace affiché sur l'écran de la vue à l'ouverture (seul capturé sur cet écran)   // à l'ouverture : la fenêtre focalisée, dès que la liste (Sway) est relue
 
     // Écrans dans l'ordre physique et en-têtes de position (aucun nom d'écran en dur).
     readonly property var outputs: Compositor.outputs.slice().sort((a, b) => a.x - b.x || a.y - b.y)
@@ -115,7 +116,10 @@ OverlayPopup {
             selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
         }
     }
-    onQueryChanged: selectedId = query === "" ? selectedId : entries.find(e => Windows.matches(e.window, query))?.window.id ?? ""
+    onQueryChanged: {
+        selectFocused = false;
+        selectedId = query === "" ? selectedId : entries.find(e => Windows.matches(e.window, query))?.window.id ?? "";
+    }
 
     function open(): void {
         if (visible || showDelay.running || Session.lockActive)
@@ -124,6 +128,7 @@ OverlayPopup {
         prepareOpen(null);   // les autres popups se ferment (OverlayPopup)
         input.text = "";
         hoverFrom = null;
+        frozenNumber = Compositor.workspaces.find(w => w.visible && w.output === screen?.name)?.number ?? -1;
         // Sway : captures démarrées (`active`) ; affichage une fois l'image de l'écran de la vue prise (WorkspaceThumb.captureReady).
         if (Compositor.isSway) {
             showWaits = 0;
@@ -133,7 +138,7 @@ OverlayPopup {
         }
         Windows.refresh();
         selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
-        selectFocused = selectedId === "";
+        selectFocused = Compositor.isSway && selectedId === "";
     }
 
     // Liste des fenêtres tenue à jour vue ouverte (ou sur le point de l'être) seulement.
@@ -403,6 +408,7 @@ OverlayPopup {
             selectedId: root.selectedId
             active: root.visible || showDelay.running
             frozen: modelData.output.name === root.screen?.name
+            frozenNumber: root.frozenNumber
             pixelRatio: Compositor.outputs.find(o => o.name === root.screen?.name)?.scale ?? 1
             onWindowClicked: entry => root.accept(entry)
             onWindowHovered: (entry, at) => root.hover(entry, at)

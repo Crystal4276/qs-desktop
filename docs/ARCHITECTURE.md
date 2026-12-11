@@ -365,7 +365,8 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
   trouvée) ; Tab / Maj+Tab ; flèches : la plus proche dans la direction ; Entrée ou clic : focus, espace affiché, pointeur au
   centre (Sway : `mouse_warping container` le temps du focus ; Hyprland : `hl.dsp.cursor.move`, `no_warps` gardé). À
   l'ouverture : la fenêtre focalisée sélectionnée.
-- `services/Windows.qml` : fenêtres des espaces numérotés (ni scratchpad ni espaces spéciaux), géométrie relative à l'écran ;
+- `services/Windows.qml` : fenêtres des espaces numérotés (ni scratchpad ni espaces spéciaux ; un espace hors des 9 de
+  `Outputs.blocks`, créé à la main, n'a pas de miniature), géométrie relative à l'écran, relue sur les événements de fenêtres vue ouverte ;
   nom et icône par `DesktopEntries.heuristicLookup(app_id)` (idée du dock d'Omarchy). Sous Sway, arbre relu à chaque ouverture
   (`swaymsg -t get_tree` : `Quickshell.I3` ne suit pas les fenêtres) ; sous Hyprland, `Quickshell.Hyprland`.
 - `ScriptModel` (clés : numéro d'espace, id de fenêtre) : miniatures, images et captures gardées quand la disposition est

@@ -17,11 +17,14 @@ Item {
     required property string selectedId
     required property bool active         // vue ouverte (ou sur le point de l'être) : captures en cours
     required property bool frozen         // écran de la vue (capture d'une seule image, avant l'affichage)
+    required property int frozenNumber    // espace affiché sur cet écran à l'ouverture
     required property real pixelRatio     // échelle de l'écran de la vue (images décodées à sa taille)
 
     readonly property var info: Compositor.workspaces.find(w => w.number === workspace.number) ?? null
     readonly property bool current: info?.focused ?? false
-    readonly property bool screenCapture: Compositor.isSway && (info?.visible ?? false)
+    // Sway : espace affiché sur son écran ; sur l'écran de la vue, celui de l'ouverture seulement (affiché ensuite : la capture
+    // montrerait la vue elle-même, tuiles à la place).
+    readonly property bool screenCapture: Compositor.isSway && (info?.visible ?? false) && (!frozen || workspace.number === frozenNumber)
     readonly property var wallpaper: Wallpapers.forOutput(workspace.output, Compositor.outputs)
     // Surface couverte par l'image : l'écran, ou tous les écrans (panorama, recadré comme WallpaperView), en px logiques.
     readonly property var bounds: {

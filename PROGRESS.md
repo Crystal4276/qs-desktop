@@ -43,7 +43,11 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   synthétiques de Qt sans effet ; « - » seul ignoré ; Maj+Tab sans sélection : la dernière ; banc Hyprland lançable hors
   d'Hyprland. Passe 3 : sélection à la frappe d'après la nouvelle recherche ; survol lent pris en compte ; titre cliquable ;
   liste des fenêtres calculée vue ouverte seulement ; fonds décodés à l'échelle de l'écran. Gardé : un clic sur une fenêtre
-  atténuée par la recherche y va (choix explicite). Mesuré et
+  atténuée par la recherche y va (choix explicite). Passe 4 : sélection en attente sous Sway seulement ; sur l'écran de
+  la vue, seul l'espace affiché à l'ouverture est capturé (Super+N vue ouverte : tuiles) ; pas d'entrée de bureau devinée pour
+  un app_id vide ; liste relue sur les événements de fenêtres vue ouverte (Sway : signal `Compositor.windowEvent` de
+  l'écoute existante ; test « fenêtre nouvelle ajoutée ») ; espaces hors des 9 notés comme limite. Gardé : l'icône d'une
+  fenêtre au bas d'un espace déborde de 2 px sur le suivant (écart de 24 px validé). Mesuré et
   accepté tel quel (ta décision) : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue,
   les compositeurs n'annulant « Super seul » que sur une autre touche.
 - À tester à la main : Super seul et Super+touche sous Hyprland et sous Sway ; sous Sway, capture des écrans (figée pour l'écran

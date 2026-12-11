@@ -15,7 +15,7 @@ Singleton {
     id: root
 
     property var swayWindows: []
-    property bool active: false   // vue ouverte : liste tenue à jour (sinon vide, aucun calcul)
+    property bool active: false   // vue ouverte : liste tenue à jour (événements de fenêtres) ; sinon vide, aucun calcul
 
     readonly property var windows: {
         const list = !active ? [] : Compositor.isSway ? swayWindows : Compositor.isHyprland ? Hyprland.toplevels.values
@@ -39,7 +39,7 @@ Singleton {
             }) : [];
         // Nom et icône de l'application d'après son entrée de bureau (idée reprise du dock d'Omarchy).
         return list.map(w => {
-            const entry = DesktopEntries.heuristicLookup(w.appId);
+            const entry = w.appId !== "" ? DesktopEntries.heuristicLookup(w.appId) : null;   // vide : l'heuristique devinerait
             return Object.assign({}, w, { name: entry?.name ?? w.appId, icon: entry?.icon || w.appId });
         });
     }
@@ -48,7 +48,7 @@ Singleton {
     function refresh(): void {
         if (Compositor.isSway) {
             swayWindows = [];
-            swayTree.running = true;
+            readSwayTree();
         } else if (Compositor.isHyprland)
             Hyprland.refreshToplevels();
     }
@@ -76,9 +76,39 @@ Singleton {
         Compositor.hyprlandBatch(calls, "fenêtre choisie");
     }
 
+    // Vue ouverte : fenêtres ouvertes, fermées, déplacées relues (Sway : arbre ; Hyprland : géométrie, lastIpcObject).
+    Connections {
+        target: root.active && Compositor.isSway ? Compositor : null
+        function onWindowEvent() {
+            root.readSwayTree();
+        }
+    }
+    Connections {
+        target: root.active && Compositor.isHyprland ? Hyprland : null
+        function onRawEvent(event) {
+            if (["openwindow", "closewindow", "movewindowv2", "changefloatingmode", "fullscreen"].includes(event.name))
+                Qt.callLater(Hyprland.refreshToplevels);
+        }
+    }
+
+    // Lecture de l'arbre ; demandée pendant une lecture : refaite après (sinon l'événement serait perdu).
+    property bool treeAgain: false
+    function readSwayTree(): void {
+        if (swayTree.running)
+            treeAgain = true;
+        else
+            swayTree.running = true;
+    }
+
     Process {
         id: swayTree
         command: ["swaymsg", "-r", "-t", "get_tree"]
+        onExited: {
+            if (root.treeAgain) {
+                root.treeAgain = false;
+                running = true;
+            }
+        }
         stdout: StdioCollector {
             onStreamFinished: {
                 const list = [];

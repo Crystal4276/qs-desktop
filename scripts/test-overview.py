@@ -274,6 +274,17 @@ try:
     check("Échap : vue fermée", not is_open())
     check("Échap : focus inchangé", active() == before, active())
 
+    # Fenêtre ouverte pendant que la vue l'est : ajoutée à la vue.
+    ipc("overview", "open"); time.sleep(.8)
+    subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), "Late window", "late"], env=env,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        until(lambda: any(w["title"] == "Late window" for w in view()["windows"]), 8)
+        check("vue ouverte : fenêtre nouvelle ajoutée", True)
+    except TimeoutError:
+        check("vue ouverte : fenêtre nouvelle ajoutée", False, "absente")
+    ipc("overview", "close"); time.sleep(.3)
+
     # Sway : espace déplacé à la main sur un autre écran : dans la colonne de cet écran, ses fenêtres comprises.
     if kind == "sway":
         focus_workspace(second)

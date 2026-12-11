@@ -186,6 +186,9 @@ Singleton {
     // rallumé) : ce qu'on lit jusque-là n'est plus la vue de l'utilisateur.
     signal outputsChanging
 
+    // Sway : fenêtre ouverte, fermée ou déplacée (Windows relit l'arbre, vue d'ensemble ouverte).
+    signal windowEvent
+
     // Placement des espaces (docs/ARCHITECTURE.md § 3.2), en une seule commande :
     //   moves : [{ number, output }]  espaces existants à déplacer ;
     //   show  : [{ number, output }]  espace à afficher sur chaque sortie (créé s'il n'existe pas) ;
@@ -683,9 +686,12 @@ Singleton {
             }
             if (["new", "title"].includes(data.change))
                 root.placeSwayMonitor(data.container);
-            // Ouverture, fermeture, déplacement : l'état vide des espaces change, I3 ne le relit pas de lui-même.
-            if (["new", "close", "move", "floating"].includes(data.change))
+            // Ouverture, fermeture, déplacement : l'état vide des espaces change, I3 ne le relit pas de lui-même ; la liste des
+            // fenêtres (Windows, vue ouverte) aussi.
+            if (["new", "close", "move", "floating"].includes(data.change)) {
                 Qt.callLater(root.refreshWorkspaces);
+                root.windowEvent();
+            }
         }
     }
 
