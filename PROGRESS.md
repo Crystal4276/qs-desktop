@@ -31,9 +31,10 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   validées (`sway -C`, `luac -p`), `test-install.py` 0 échec. Bureau réel (Hyprland) rechargé sans avertissement nouveau,
   `SUPER_L` en relâchement dans `hyprctl binds`, vue ouverte par IPC : aperçus en direct des 12 fenêtres, fenêtre focalisée
   sélectionnée (`.shots/overview-real.png`).
-- Lanceurs des web apps installés sur terrier : anciens (`StartupWMClass=WebApp-…`, URL de Discord différente du modèle), d'où
-  Discord et WhatsApp sans icône. Les modèles du dépôt sont justes : l'étape « réglages » d'`install.sh` les remplacerait
-  (sauvegarde faite) ; à décider par toi.
+- Lanceurs Discord et WhatsApp installés sur terrier : anciens (`StartupWMClass=WebApp-…`, Discord sur l'URL d'un salon), d'où
+  pas d'icône. Régénérés depuis les modèles du dépôt comme le ferait `install.sh` (sans le lancer, à ta demande), anciens
+  fichiers en `.bak-20261211-121318` à côté : WhatsApp a son icône ; Discord ouvre désormais `channels/@me` et l'aura une fois
+  relancé (l'app_id de Chromium vient de l'URL au lancement).
 - À tester à la main : Super seul et Super+touche sous Hyprland et sous Sway ; sous Sway, capture des écrans (figée pour l'écran
   de la vue : la vue ne doit pas s'y voir) et tuiles des espaces cachés ; clic sur une fenêtre d'un autre écran (pointeur
   amené dessus) ; recherche « Outlook », flèches ; fenêtres XWayland (classe comme nom) ; fluidité à l'ouverture.
