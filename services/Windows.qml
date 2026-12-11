@@ -15,9 +15,10 @@ Singleton {
     id: root
 
     property var swayWindows: []
+    property bool active: false   // vue ouverte : liste tenue à jour (sinon vide, aucun calcul)
 
     readonly property var windows: {
-        const list = Compositor.isSway ? swayWindows : Compositor.isHyprland ? Hyprland.toplevels.values
+        const list = !active ? [] : Compositor.isSway ? swayWindows : Compositor.isHyprland ? Hyprland.toplevels.values
             .filter(t => (t.workspace?.id ?? 0) > 0 && t.lastIpcObject.at)
             .map(t => {
                 const ipc = t.lastIpcObject;

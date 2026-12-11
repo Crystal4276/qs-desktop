@@ -17,7 +17,7 @@ OverlayPopup {
 
     property string query: ""
     property string selectedId: ""
-    property var hoverFrom: null         // position du survol précédent (null : aucun depuis l'ouverture)
+    property var hoverFrom: null         // référence du survol : premier depuis l'ouverture, puis dernière sélection par la souris
     property bool selectFocused: false   // à l'ouverture : la fenêtre focalisée, dès que la liste (Sway) est relue
 
     // Écrans dans l'ordre physique et en-têtes de position (aucun nom d'écran en dur).
@@ -115,7 +115,7 @@ OverlayPopup {
             selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
         }
     }
-    onQueryChanged: selectedId = query === "" ? selectedId : entries.find(e => e.matches)?.window.id ?? ""
+    onQueryChanged: selectedId = query === "" ? selectedId : entries.find(e => Windows.matches(e.window, query))?.window.id ?? ""
 
     function open(): void {
         if (visible || showDelay.running || Session.lockActive)
@@ -124,9 +124,6 @@ OverlayPopup {
         prepareOpen(null);   // les autres popups se ferment (OverlayPopup)
         input.text = "";
         hoverFrom = null;
-        Windows.refresh();
-        selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
-        selectFocused = selectedId === "";
         // Sway : captures démarrées (`active`) ; affichage une fois l'image de l'écran de la vue prise (WorkspaceThumb.captureReady).
         if (Compositor.isSway) {
             showWaits = 0;
@@ -134,16 +131,30 @@ OverlayPopup {
         } else {
             show();
         }
+        Windows.refresh();
+        selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
+        selectFocused = selectedId === "";
     }
 
-    // Survol d'une fenêtre (`at` : dans la vue). Sélection seulement si le pointeur a bougé depuis le survol précédent : ni la
+    // Liste des fenêtres tenue à jour vue ouverte (ou sur le point de l'être) seulement.
+    Binding {
+        target: Windows
+        property: "active"
+        value: root.visible || showDelay.running
+    }
+
+    // Survol d'une fenêtre (`at` : dans la vue). Sélection seulement si le pointeur s'est éloigné de la référence : ni la
     // fenêtre apparue sous le pointeur immobile (la fenêtre focalisée garde la sélection), ni les survols synthétiques de Qt
     // quand la scène change (Tab, aperçus) ; pas non plus une fenêtre écartée par la recherche.
     function hover(entry: var, at: point): void {
-        const moved = hoverFrom !== null && Math.abs(at.x - hoverFrom.x) + Math.abs(at.y - hoverFrom.y) >= 2;
+        if (hoverFrom === null) {
+            hoverFrom = at;
+            return;
+        }
+        if (Math.abs(at.x - hoverFrom.x) + Math.abs(at.y - hoverFrom.y) < 2 || !entry.matches)
+            return;
         hoverFrom = at;
-        if (moved && entry.matches)
-            selectedId = entry.window.id;
+        selectedId = entry.window.id;
     }
 
     function show(): void {
@@ -392,6 +403,7 @@ OverlayPopup {
             selectedId: root.selectedId
             active: root.visible || showDelay.running
             frozen: modelData.output.name === root.screen?.name
+            pixelRatio: Compositor.outputs.find(o => o.name === root.screen?.name)?.scale ?? 1
             onWindowClicked: entry => root.accept(entry)
             onWindowHovered: (entry, at) => root.hover(entry, at)
             onEmptyClicked: {

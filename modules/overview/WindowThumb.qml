@@ -145,5 +145,10 @@ Item {
             color: Theme.overview.captionText
             elide: Text.ElideRight
         }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: root.clicked()
+        }
     }
 }

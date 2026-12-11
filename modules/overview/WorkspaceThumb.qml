@@ -17,6 +17,7 @@ Item {
     required property string selectedId
     required property bool active         // vue ouverte (ou sur le point de l'être) : captures en cours
     required property bool frozen         // écran de la vue (capture d'une seule image, avant l'affichage)
+    required property real pixelRatio     // échelle de l'écran de la vue (images décodées à sa taille)
 
     readonly property var info: Compositor.workspaces.find(w => w.number === workspace.number) ?? null
     readonly property bool current: info?.focused ?? false
@@ -68,7 +69,7 @@ Item {
             height: root.bounds.height * k
             source: root.wallpaper?.kind === "panorama" ? Wallpapers.panorama.source : root.wallpaper?.source ?? ""
             fillMode: Image.PreserveAspectCrop
-            sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+            sourceSize: Qt.size(Math.ceil(width * root.pixelRatio), Math.ceil(height * root.pixelRatio))
             asynchronous: true
             retainWhileLoading: true
         }
