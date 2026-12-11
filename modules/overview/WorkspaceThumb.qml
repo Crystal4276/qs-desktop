@@ -22,6 +22,10 @@ Item {
 
     readonly property var info: Compositor.workspaces.find(w => w.number === workspace.number) ?? null
     readonly property bool current: info?.focused ?? false
+    // Bord de sélection sur l'espace : vide survolé, ou fenêtre seule (sélectionnée, ou vide autour d'elle survolé ; rendu plus
+    // net qu'un cadre sur une fenêtre qui le remplit). Plusieurs fenêtres : sélection sur les fenêtres seulement.
+    readonly property bool highlighted: entries.length <= 1 && emptyArea.containsMouse
+        || entries.length === 1 && entries[0].window.id === selectedId
     // Sway : espace affiché sur son écran ; sur l'écran de la vue, celui de l'ouverture seulement (affiché ensuite : la capture
     // montrerait la vue elle-même, tuiles à la place).
     readonly property bool screenCapture: Compositor.isSway && (info?.visible ?? false) && (!frozen || workspace.number === frozenNumber)
@@ -97,9 +101,19 @@ Item {
         anchors.fill: parent
         radius: Theme.overview.radius
         color: "transparent"
-        // Pointeur sur le vide de l'espace (un clic l'affiche) : bordure de sélection, comme une fenêtre.
-        border.width: emptyArea.containsMouse ? Theme.overview.selectedBorder : Theme.overview.border
-        border.color: root.current || emptyArea.containsMouse ? Theme.overview.current : Theme.overview.borderColor
+        border.width: Theme.overview.border
+        border.color: root.current ? Theme.overview.current : Theme.overview.borderColor
+    }
+
+    // Bord de sélection au-dessus des fenêtres (une fenêtre qui remplit l'espace ne le cache pas).
+    Rectangle {
+        anchors.fill: parent
+        visible: root.highlighted
+        z: 1
+        radius: Theme.overview.radius
+        color: "transparent"
+        border.width: Theme.overview.selectedBorder
+        border.color: Theme.overview.current
     }
 
     Repeater {
@@ -115,6 +129,7 @@ Item {
             active: root.active
             underCapture: root.screenCapture
             captionWidth: root.width
+            framed: root.entries.length > 1
             onClicked: root.windowClicked(modelData)
             onHovered: at => root.windowHovered(modelData, at)
         }

@@ -50,7 +50,9 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   fenêtre au bas d'un espace déborde de 2 px sur le suivant (écart de 24 px validé). Passe 5 : fenêtre focalisée lue avant l'affichage et
   attendue (Hyprland) tant que la relecture ne l'a pas ajoutée ; relecture aussi au plein écran, au changement d'écran d'un
   espace, à l'ajout ou au retrait d'un écran ; relance Sway par `Qt.callLater`. Ta demande : espace survolé (hors fenêtres)
-  entouré du vert de sélection ; cadre de sélection ramené de 3 à 2 px. Après ces rechargements, IPC bloquée par une
+  entouré du vert de sélection ; cadre de sélection ramené de 3 à 2 px ; fenêtre seule de son espace : sélection
+  montrée sur le bord de l'espace (ni cadre ni grossissement) ; plusieurs fenêtres : sélection sur les fenêtres seulement, pas
+  de bord d'espace au survol du vide. Après ces rechargements, IPC bloquée par une
   notification à image retenue (piège connu, `DEVELOPMENT.md`) : bureau redémarré avec ton accord. Mesuré et
   accepté tel quel (ta décision) : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue,
   les compositeurs n'annulant « Super seul » que sur une autre touche.

@@ -246,6 +246,10 @@ try:
     focus_workspace(first)
     ipc("overview", "open"); time.sleep(.8)
     target = next(item for item in view()["windows"] if item["title"] == "Outlook Inbox")
+    for dx in (0, 6):   # survol : sélection après un vrai mouvement
+        pointer.motion_absolute(ms(), int(target["cx"]) + dx, int(target["cy"]), extent[0], extent[1]); pointer.frame()
+        display.roundtrip(); time.sleep(.3)
+    shoot("hover-single")
     click(target["cx"], target["cy"])
     check("clic sur une fenêtre : focus", active() == "Outlook Inbox", active())
     check(f"clic sur une fenêtre : espace {second}", active_workspace() == second, active_workspace())

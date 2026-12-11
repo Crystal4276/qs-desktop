@@ -17,6 +17,7 @@ Item {
     required property bool active        // vue ouverte : captures en cours
     required property bool underCapture  // Sway, espace affiché : capture de l'écran dessous
     required property real captionWidth  // largeur maximale du titre
+    required property bool framed        // sélection montrée sur la fenêtre (cadre, grossissement) ; seule dans son espace : sur l'espace
 
     readonly property bool preview: entry.window.toplevel !== null && entry.window.toplevel !== undefined
     readonly property bool tile: !preview && !underCapture
@@ -28,8 +29,8 @@ Item {
     y: entry.y
     width: entry.width
     height: entry.height
-    z: selected ? 1 : 0
-    scale: selected ? Theme.overview.selectedScale : 1
+    z: selected && framed ? 2 : 0   // au-dessus du bord de sélection de l'espace (z 1)
+    scale: selected && framed ? Theme.overview.selectedScale : 1
     opacity: entry.matches ? 1 : Theme.overview.unmatchedOpacity
 
     ClippingRectangle {
@@ -87,7 +88,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -Theme.overview.selectedBorder
-        visible: root.selected
+        visible: root.selected && root.framed
         radius: Theme.overview.windowRadius + Theme.overview.selectedBorder
         color: "transparent"
         border.width: Theme.overview.selectedBorder
