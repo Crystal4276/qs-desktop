@@ -8,8 +8,8 @@ import qs.services
 // comme celles du tray (Panel.qml) : aperçu du mois en cours au survol, épinglée au clic, mêmes fermetures.
 // Épinglée : flèches (clic ou clavier) et molette changent de mois, clic sur le titre : retour au mois en cours.
 // Semaine selon la locale du système (dimanche en premier pour en_US, comme Waybar).
-// Sous le mois : les trois prochains rendez-vous de Thunderbird (services/Agenda.qml), relus à chaque ouverture ; sous chaque
-// jour occupé, un point par calendrier. Clic sur un jour : ses rendez-vous à la place ; nouveau clic, changement de mois ou
+// Sous le mois : les trois prochains rendez-vous de Thunderbird (services/Agenda.qml), relus à l'ouverture ; sous chaque
+// jour occupé, un point par calendrier. Clic sur un jour lu par l'agenda : ses rendez-vous à la place ; nouveau clic, changement de mois ou
 // fermeture : retour aux prochains.
 Panel {
     id: root
@@ -40,10 +40,9 @@ Panel {
         precision: SystemClock.Hours
     }
 
-    // Fin des rendez-vous listés, carte ouverte (à part : le mois n'est pas reconstruit chaque minute).
+    // Fin des rendez-vous listés (à part : le mois n'est pas reconstruit chaque minute).
     SystemClock {
         id: minutes
-        enabled: root.visible
         precision: SystemClock.Minutes
     }
 
@@ -161,10 +160,10 @@ Panel {
                         radius: Theme.calendar.todayRadius
                         color: Theme.calendar.today
 
-                        // Aujourd'hui choisi : contour sombre dans le vert, en retrait de deux traits.
+                        // Aujourd'hui choisi : contour sombre dans le vert, en retrait.
                         Rectangle {
                             anchors.fill: parent
-                            anchors.margins: 2 * Theme.panel.border
+                            anchors.margins: Theme.calendar.selectedInset
                             visible: day.isSelected
                             radius: Theme.calendar.todayRadius - anchors.margins
                             color: "transparent"
@@ -183,6 +182,7 @@ Panel {
                     }
 
                     TapHandler {
+                        enabled: Agenda.covers(day.modelData)
                         onTapped: root.selected = day.isSelected ? null : day.modelData
                     }
 
@@ -202,7 +202,7 @@ Panel {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.top: number.baseline
                         anchors.topMargin: Theme.calendar.dayDot
-                        spacing: Theme.calendar.dayDot / 2
+                        spacing: Theme.calendar.dayDotSpacing
                         Repeater {
                             model: day.calendars
                             Rectangle {

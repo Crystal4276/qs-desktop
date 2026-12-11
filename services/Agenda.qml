@@ -6,14 +6,17 @@ import Quickshell.Io
 import qs.config
 
 // Rendez-vous de Thunderbird pour la carte du calendrier (ARCHITECTURE.md § 7.17) : `Settings.agendaCommand`
-// (mcp-thunderbird : `python3 -m mcp_thunderbird.agenda`, 30 jours avant et après) relue à chaque ouverture de la carte.
-// Sans commande, ou si elle échoue : aucun rendez-vous (section masquée).
+// (mcp-thunderbird : `python3 -m mcp_thunderbird.agenda`, 30 jours avant et après) relue à l'ouverture de la carte, une fois
+// par minute au plus. Sans commande : aucun rendez-vous (section masquée) ; lecture ratée : les précédents restent.
 Singleton {
     id: root
 
     // [{ title, start, end, all_day, calendar }] : dates ISO, date seule pour un événement d'une journée entière ; `calendar` :
     // rang du calendrier (sa couleur : `Theme.calendar.calendars`).
     property var events: []
+    // Jours lus (inclus), dates locales ; null : rien de lu. Hors de ces jours, la carte ne sait rien.
+    property var first: null
+    property var last: null
     property real readAt: 0
 
     // Rendez-vous de chaque jour, clés `Date.toDateString()` : du jour de début à celui de fin (fin exclue).
@@ -44,12 +47,18 @@ Singleton {
         return d;
     }
 
+    function covers(day: date): bool {
+        return first !== null && first <= day && day <= last;
+    }
+
     // Survols répétés de l'horloge : une lecture par minute au plus.
     function refresh(): void {
-        if (!Settings.agendaCommand)
+        if (!Settings.agendaCommand) {
             events = [];
-        else if (Date.now() - readAt > 60 * 1000)
+            first = last = null;
+        } else if (Date.now() - readAt > 60 * 1000) {
             read.running = true;
+        }
     }
 
     Process {
@@ -57,11 +66,15 @@ Singleton {
         command: ["sh", "-c", Settings.agendaCommand]
         stdout: StdioCollector {
             onStreamFinished: {
-                let parsed = [];
+                let read = null;
                 try {
-                    parsed = JSON.parse(text);
-                } catch (e) {}   // échec : sortie vide
-                root.events = Array.isArray(parsed) ? parsed : [];
+                    read = JSON.parse(text);   // { from, to, events }
+                } catch (e) {}   // échec : sortie vide ou message d'erreur
+                if (!Array.isArray(read?.events))
+                    return;
+                root.events = read.events;
+                root.first = new Date(read.from + "T00:00");
+                root.last = new Date(read.to + "T00:00");
                 root.readAt = Date.now();
             }
         }

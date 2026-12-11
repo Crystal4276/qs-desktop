@@ -3178,3 +3178,11 @@ mcp-thunderbird).
   tri numérique des points ; lecture une fois par minute au plus (survols) ; aujourd'hui choisi : contour sombre en retrait dans le
   vert ; commentaire de `dayDot` corrigé ; `python-dateutil` dans `deps/optional.txt`. Banc : faux agendas (commencé hier, sur trois
   jours, fini ce matin, `null`), captures `.shots/agenda/r1-*.png`.
+- Passe 2, mcp-thunderbird (sous-agent, tests d'abord en échec) : même invitation dans deux calendriers, invité sous deux
+  identités, profil sans compte Owl, calendrier local et calendrier décoché, copie laissée sur SIGTERM (détail dans son
+  `PROGRESS.md`) ; sortie `{from, to, events}`. 466 tests.
+- Passe 2, bureau : un jour hors des jours lus (ou sans agenda) n'est plus cliquable (« Nothing planned » trompeur) ; horloge
+  à la minute toujours active (liste juste dès la réouverture) ; lecture ratée : rendez-vous précédents gardés, nouvel essai au
+  survol suivant ; points espacés d'un entier (`dayDotSpacing`, `selectedInset` dans `Theme.calendar`) ; commentaires.
+  Laissé (négligeable) : événement sans `calendar` (seul un ancien mcp-thunderbird le ferait, et son format est désormais refusé).
+  Banc : fenêtre lue (`covers`), échec simulé (carte identique), `.shots/agenda/r2-*.png`.

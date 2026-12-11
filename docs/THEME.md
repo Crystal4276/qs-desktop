@@ -102,9 +102,9 @@ et onglets par les composants partagés de `modules/bar/` (`Panel*`, `CardHeader
 icône ↔ carte 300 ms, fermeture automatique 2 s.
 
 Composants propres : calendrier (`Theme.calendar` ; sous le mois, les prochains rendez-vous : pastille `eventDot`, jour et
-heure en `weekday`, titre en `text` coupé à la largeur du mois ; sous chaque jour occupé, un point `dayDot` par calendrier —
+heure en `weekday`, titre en `text` coupé à la largeur du mois ; sous chaque jour occupé, un point `dayDot` par calendrier, espacés de `dayDotSpacing` —
 `otherMonth` hors du mois, `todayText` sur aujourd'hui ; jour choisi : contour `selected` (vert de la sélection, 1 px comme les
-panneaux). Couleur de chaque calendrier Thunderbird, par rang : `calendars` = `teal`, `peach`, `maroon` (ni le vert
+panneaux) ; aujourd'hui choisi : contour `todayText` en retrait `selectedInset`. Couleur de chaque calendrier Thunderbird, par rang : `calendars` = `teal`, `peach`, `maroon` (ni le vert
 d'aujourd'hui ni le jaune du titre ; ton choix du 2026-12-11, le mauve refusé). Les couleurs choisies dans Thunderbird ne sont pas reprises : trop pâles sur `mantle`), Wi-Fi (`Theme.wifi`, glyphe dessiné sur la géométrie Papirus), batterie sur secteur
 (prise en badge, voir plus haut), Bluetooth
 (`Theme.bluetooth`), panneau réseau (`Theme.network`, graphe du trafic), curseurs (`Theme.slider`), niveau des entrées audio

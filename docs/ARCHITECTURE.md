@@ -706,7 +706,8 @@ fuseaux) : rien n'est réécrit ici. Tous les calendriers activés, 30 jours ava
 calendrier a sa couleur de la palette, par son rang dans l'agenda. Sous chaque jour occupé, un point par calendrier (`Agenda.days` : du jour de début à celui de fin, fin à minuit exclue). Clic sur un jour : ses
 rendez-vous à la place des prochains (« Nothing planned » s'il n'y en a pas) ; nouveau clic, changement de mois, clic sur le titre
 ou fermeture : retour aux prochains (pas encore finis, relus chaque minute carte ouverte). Rendez-vous commencé avant le jour
-affiché : « until HH:mm » s'il y finit, sinon comme une journée entière. Lecture une fois par minute au plus (survols répétés). Un calendrier CalDAV n'est en cache qu'avec « Support
+affiché : « until HH:mm » s'il y finit, sinon comme une journée entière. Lecture une fois par minute au plus (survols répétés) ; lecture ratée : les
+précédents restent. La commande donne aussi les jours lus : hors d'eux, un jour n'est pas cliquable (la carte n'en sait rien). Un calendrier CalDAV n'est en cache qu'avec « Support
 hors ligne » coché dans Thunderbird. Titre en `Text.PlainText` (donnée d'une invitation). Sans commande, ou si elle échoue : rien.
 
 ## 8. Choix structurants
