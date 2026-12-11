@@ -39,17 +39,24 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   focus refusé avec `misc.on_focus_under_fullscreen = 0`, agrandissement perdu avec 1 ou 2 (vérifié sur banc, 0.57.2). Pas
   d'action native : la fonction `cycle(forward)` restaure la fenêtre agrandie, passe à la fenêtre pavée suivante puis
   réagrandit ; groupes à onglets et option à 2 écartés (ton choix). Plein écran (`Super+F`) laissé à `cycle_next` natif.
-- Sway (`dotfiles/sway/config`) : `focus next` / `focus prev`, sans répétition ; en onglets (`$mod+Tab`, l'agrandissement de
-  Sway), onglet suivant, disposition conservée. `focus_wrapping workspace` : au bord, bouclage dans l'espace au lieu de passer
-  à l'écran voisin. Conteneurs imbriqués : le cycle tourne dans le conteneur le plus interne (sémantique de Sway).
+- Sway (`dotfiles/sway/config`) : `focus tiling; focus next` / `focus prev`, sans répétition ; en onglets (`$mod+Tab`,
+  l'agrandissement de Sway), onglet suivant, disposition conservée. `focus_wrapping workspace` (option globale ; aucun autre
+  focus directionnel dans la config ni dans Quickshell) : au bord, bouclage dans l'espace au lieu de passer à l'écran voisin.
+  Limites de Sway : depuis un conteneur imbriqué, les autres fenêtres de l'espace sont inaccessibles par Alt+Tab ; les
+  flottantes ne sont jamais atteintes (on en sort vers les pavées) ; en plein écran (`$mod+f`), Alt+Tab peut passer à l'écran
+  voisin (Sway ignore alors `focus_wrapping`, sans parade native).
 - Revue en boucle (Antigravity, sous-agent `code-reviewer`), passe 1 — reproduits puis corrigés : sous Sway multi-écran,
   `focus prev` depuis la première fenêtre passait à l'écran voisin ; sous Hyprland, une flottante de l'espace recevait
-  l'agrandissement (cycle limité aux pavées quand une fenêtre est agrandie) ; plein écran retiré puis rendu à chaque appui
-  (limité à l'agrandissement, ta demande). Non reproduits : focus bloqué depuis une flottante au-dessus d'une fenêtre
-  agrandie ; focus rendu par un mouvement de souris après Alt+Tab (`follow_mouse`, au pointeur simulé seulement).
+  l'agrandissement (cycle limité aux pavées quand une fenêtre est agrandie) ; la première version retirait puis rendait aussi
+  le plein écran, seul l'agrandissement est désormais transmis (ta demande). Non reproduits : focus bloqué depuis une flottante
+  au-dessus d'une fenêtre agrandie ; focus rendu par un mouvement de souris après Alt+Tab (`follow_mouse`, au pointeur simulé
+  seulement). Passe 2 — reproduits : sous Sway, Alt+Tab sans effet depuis une flottante (corrigé : `focus tiling` d'abord) ;
+  en plein écran, passage à l'écran voisin (limite notée ci-dessus).
 - Vérifié sur banc : Hyprland imbriqué, 3 fenêtres GTK pavées et une flottante (mosaïque, agrandie avec tour complet dans les deux
   sens, focus sur la flottante, plein écran, fenêtre seule agrandie qui le reste, espace vide) ; Sway headless à 1 et 2 sorties
-  (mosaïque, onglets, bords, dans les deux sens) ; `luac -p`, `sway -C`. Hyprland réel : config rechargée sans erreur.
+  (mosaïque, onglets, bords, flottante, plein écran, dans les deux sens) ; vraies touches par clavier virtuel
+  (`zwp_virtual_keyboard_v1`) sur les deux bancs, avec les lignes mêmes des configs (Alt+Tab, Alt+Maj+Tab, enchaînement
+  `focus tiling; focus next`) ; `luac -p`, `sway -C`. Hyprland réel : config rechargée sans erreur.
 - À tester à la main : Alt+Tab et Alt+Maj+Tab sous Hyprland (mosaïque puis agrandi ; puis bouger la souris : le focus doit
   rester) et sous Sway (mosaïque puis onglets, au bord de l'écran central).
 
