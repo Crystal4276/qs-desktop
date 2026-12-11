@@ -19,7 +19,6 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   `HyprlandWorkspace.hasFullscreen` (`Compositor.workspaces[].maximized`) ; Quickshell 0.3.2 ne le remet pas à jour quand une
   fenêtre agrandie change d'espace : relecture des espaces sur `movewindowv2`. Halo partagé avec les espaces
   (`modules/bar/GlowGlyph.qml`, ex-Canvas de `Workspaces.qml`). Charte : `THEME.md` § 3.
-- Développé sur la branche `feat/hypr-maximized-indicator` (copie de travail séparée, une autre session travaillait sur `master`).
 - Vérifié sur banc (Hyprland imbriqué, 2 écrans) : 12 situations comparées à `hyprctl workspaces` (agrandir, changer d'espace et
   revenir, deux écrans, restaurer, fermer la fenêtre agrandie, la déplacer vers un espace caché, vers l'autre écran, la ramener) ;
   halo des espaces identique à l'ancien code ; aucun avertissement nouveau.
