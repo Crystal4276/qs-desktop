@@ -1,0 +1,142 @@
+import QtQuick
+import QtQuick.Effects
+import Quickshell
+import Quickshell.Wayland
+import Quickshell.Widgets
+import qs.config
+import qs.services
+
+// Une fenêtre dans la miniature de son espace : aperçu en direct (Hyprland), rien (Sway, espace affiché : la capture de l'écran
+// est dessous) ou tuile icône + titre (Sway, espace caché) ; icône de l'application à cheval sur le bas ; sélection (cadre,
+// grossissement, titre dessous). Survol = sélection.
+Item {
+    id: root
+
+    required property var entry          // { window, x, y, width, height, matches } (OverviewWindow.entries)
+    required property bool selected
+    required property bool active        // vue ouverte : captures en cours
+    required property bool underCapture  // Sway, espace affiché : capture de l'écran dessous
+    required property real captionWidth  // largeur maximale du titre
+
+    readonly property bool preview: entry.window.toplevel !== null && entry.window.toplevel !== undefined
+    readonly property bool tile: !preview && !underCapture
+
+    signal clicked
+    signal hovered
+
+    x: entry.x
+    y: entry.y
+    width: entry.width
+    height: entry.height
+    z: selected ? 1 : 0
+    scale: selected ? Theme.overview.selectedScale : 1
+    opacity: entry.matches ? 1 : Theme.overview.unmatchedOpacity
+
+    ClippingRectangle {
+        anchors.fill: parent
+        radius: Theme.overview.windowRadius
+        color: root.tile ? Theme.overview.tile : "transparent"
+        layer.enabled: !root.underCapture
+        layer.effect: MultiEffect {
+            shadowEnabled: true
+            shadowColor: Theme.overview.shadow
+            blurMax: Theme.overview.shadowBlur
+        }
+
+        ScreencopyView {
+            anchors.fill: parent
+            visible: root.preview
+            captureSource: root.preview && root.active ? root.entry.window.toplevel : null
+            live: true
+        }
+
+        Column {
+            visible: root.tile
+            anchors.centerIn: parent
+            width: parent.width
+            spacing: Theme.overview.captionGap
+
+            IconImage {
+                anchors.horizontalCenter: parent.horizontalCenter
+                implicitSize: Math.min(Theme.overview.tileIconSize, root.height / 2)
+                source: Icons.iconSource(root.entry.window.icon)
+            }
+
+            Text {
+                width: parent.width - 2 * Theme.overview.pillPaddingH
+                anchors.horizontalCenter: parent.horizontalCenter
+                horizontalAlignment: Text.AlignHCenter
+                text: root.entry.window.title || root.entry.window.name
+                font.family: Theme.font.text
+                font.pointSize: Theme.overview.tilePt
+                color: Theme.overview.tileText
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        visible: root.tile
+        radius: Theme.overview.windowRadius
+        color: "transparent"
+        border.width: 1
+        border.color: Theme.overview.tileBorder
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -Theme.overview.selectedBorder
+        visible: root.selected
+        radius: Theme.overview.windowRadius + Theme.overview.selectedBorder
+        color: "transparent"
+        border.width: Theme.overview.selectedBorder
+        border.color: Theme.overview.current
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        onEntered: root.hovered()
+        onClicked: root.clicked()
+    }
+
+    // Icône : à cheval sur le bas (sous la tuile, qui la montre déjà en grand : absente).
+    Rectangle {
+        id: icon
+        visible: !root.tile
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: parent.height - height / 2
+        width: Theme.overview.iconSize + 2 * Theme.overview.iconPadding
+        height: width
+        radius: Theme.overview.iconRadius
+        color: Theme.overview.iconBackground
+
+        IconImage {
+            anchors.centerIn: parent
+            implicitSize: Theme.overview.iconSize
+            source: Icons.iconSource(root.entry.window.icon)
+        }
+    }
+
+    Rectangle {
+        visible: root.selected
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: (root.tile ? parent.height : icon.y + icon.height) + Theme.overview.captionGap
+        width: Math.min(caption.implicitWidth, root.captionWidth) + 2 * Theme.overview.pillPaddingH
+        height: caption.implicitHeight + 2 * Theme.overview.pillPaddingV
+        radius: Theme.squareSurfaceCorners ? 0 : height / 2
+        color: Theme.overview.captionBackground
+
+        Text {
+            id: caption
+            anchors.centerIn: parent
+            width: Math.min(implicitWidth, root.captionWidth)
+            text: root.entry.window.title || root.entry.window.name
+            font.family: Theme.font.text
+            font.pointSize: Theme.overview.captionPt
+            color: Theme.overview.captionText
+            elide: Text.ElideRight
+        }
+    }
+}

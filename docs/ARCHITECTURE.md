@@ -281,7 +281,7 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Screenshot` | outil de capture | `ScreencopyView`, `Toplevel`, `wl-copy` |
 | `Wallpapers` | fonds d'écran | `FileView`, cache |
 | `Apps` | applications (lanceur, menu), historique, favoris | `DesktopEntries` + filtres `find`/`awk` |
-| `Windows` | fenêtres ouvertes (mode fenêtres du lanceur), focus et pointeur | `Quickshell.Hyprland` ; `swaymsg -t get_tree` ; `DesktopEntries` |
+| `Windows` | fenêtres ouvertes, géométrie (vue d'ensemble), focus et pointeur | `Quickshell.Hyprland` ; `swaymsg -t get_tree` ; `DesktopEntries` |
 | `Places` | dossiers XDG, fichiers récents | `xdg-user-dir`, `recently-used.xbel`, `xdg-open` |
 | `Icons` | icônes du tray et des types MIME, choisies comme GTK | thème Papirus-Dark |
 | `Launch` | lancement d'applications sans l'environnement propre au processus (`qs-env.sh`) | `Quickshell.execDetached` |
@@ -342,13 +342,34 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
 - Surface couvrant la zone utile de l'écran focalisé ; clavier de Rofi (Entrée, Ctrl+J/M, Haut/Bas, Ctrl+P/N, Tab, Pages, Début/Fin,
   Ctrl+Haut/Bas = textes précédents, Maj+Suppr = retirer de l'historique, édition Emacs, Échap) ; souris : clic sélectionne, double clic
   lance. Hauteur bornée à l'écran. IPC `launcher toggle|open|close`.
-- **Mode fenêtres** (`rofi -show window`, Alt+Tab, IPC `launcher windows`) : fenêtres des espaces numérotés (`services/Windows.qml`),
-  par écran (`Outputs.ordered`) puis par espace, en-tête « Workspace N » (couleur du prompt) ; nom et icône par
-  `DesktopEntries.heuristicLookup(app_id)` (idée du dock d'Omarchy) ; recherche dans titre, nom, app_id. Entrée ou double clic :
-  focus (espace affiché) et pointeur au centre de la fenêtre (Sway : `mouse_warping container` le temps du focus ; Hyprland :
-  `hl.dsp.cursor.move`, `no_warps` gardé). Le raccourci repris liste ouverte passe à la fenêtre suivante (le compositeur prend
-  Alt+Tab avant la surface). Sous Sway, liste relue à chaque ouverture (`swaymsg -t get_tree` : `Quickshell.I3` ne suit pas les
-  fenêtres) ; sous Hyprland, `Quickshell.Hyprland`. Ni scratchpad ni espaces spéciaux. Test : `scripts/test-windows.py`.
+
+### 7.3b Vue d'ensemble des fenêtres (`modules/overview/`, Super)
+
+Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/superpowers/specs/2026-12-11-overview-design.md`).
+
+- **Super relâché seul** ouvre et ferme (Sway : `bindsym --release Super_L` ; Hyprland : `SUPER + SUPER_L`, `release = true`) ;
+  Super+touche ne l'ouvre pas. Échap ou clic à côté des miniatures : fermeture. Rien pendant le verrouillage ; les autres popups se
+  ferment (`OverlayPopup`). IPC `overview toggle|open|close|isOpen|rects` (`rects` : géométrie, pour le test).
+- Plein écran sur l'écran focalisé, barres comprises (couche Overlay, `ExclusionMode.Ignore`) : fond d'écran flouté sous un voile
+  (comme le verrouillage), recherche en haut, une colonne par écran dans l'ordre physique, en-têtes de position calculés
+  (aucun nom d'écran : 2 écrans Left/Right, 3 Left/Center/Right, plus : Center 1…N). Espaces de chaque écran d'après
+  `Outputs.blocks`, vides compris, empilés ; une seule échelle, la plus grande qui fait tout tenir.
+- Miniature d'espace (`WorkspaceThumb.qml`) : fond d'écran de son écran (part d'un panorama comprise), pastille du numéro, bord
+  vert pour l'espace focalisé ; clic sur le vide : l'espace est affiché (`Outputs.focus`).
+- Fenêtre (`WindowThumb.qml`) à sa géométrie réelle, réduite à son espace ; icône à cheval sur le bas ; survol ou sélection :
+  cadre vert, grossissement, titre dessous. Aperçus : Hyprland, `ScreencopyView` du `Toplevel` (espaces cachés compris), en direct
+  pendant l'ouverture seulement ; Sway (Quickshell 0.3.2 ne capture pas une fenêtre, `ext-image-capture-source` non géré) :
+  l'espace affiché sur son écran montre la capture de l'écran (figée pour l'écran de la vue, prise juste avant l'affichage),
+  fenêtres des espaces cachés en tuiles (icône, titre).
+- Clavier : la frappe cherche (titre, nom, app_id ; « -mot » exclut ; fenêtres non trouvées atténuées, sélection sur la première
+  trouvée) ; Tab / Maj+Tab ; flèches : la plus proche dans la direction ; Entrée ou clic : focus, espace affiché, pointeur au
+  centre (Sway : `mouse_warping container` le temps du focus ; Hyprland : `hl.dsp.cursor.move`, `no_warps` gardé). À
+  l'ouverture : la fenêtre focalisée sélectionnée.
+- `services/Windows.qml` : fenêtres des espaces numérotés (ni scratchpad ni espaces spéciaux), géométrie relative à l'écran ;
+  nom et icône par `DesktopEntries.heuristicLookup(app_id)` (idée du dock d'Omarchy). Sous Sway, arbre relu à chaque ouverture
+  (`swaymsg -t get_tree` : `Quickshell.I3` ne suit pas les fenêtres) ; sous Hyprland, `Quickshell.Hyprland`.
+- `ScriptModel` (clés : numéro d'espace, id de fenêtre) : miniatures, images et captures gardées quand la disposition est
+  recalculée. Test : `scripts/test-overview.py`.
 
 ### 7.4 Menu d'applications (`modules/menus/AppMenu.qml`, bouton Arch)
 

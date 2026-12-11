@@ -92,5 +92,5 @@ wl-clipboard            # presse-papiers : captures (outil natif), IP / noms cop
 imagemagick             # scripts/crop.sh ; capture d'écran : PNG encodé hors de Quickshell (services/Screenshot.qml)
 jq                      # scripts de test (lecture JSON swaymsg/hyprctl) ; barre d'état de Claude Code (dotfiles/claude) ; serveurs des profils OpenConnect (scripts/openconnect-setup.sh)
 zenity                  # fenêtres de test (scripts/test-outputs.sh)
-python-pywayland        # clavier et pointeur Wayland virtuels des bancs (scripts/test-charging.py, scripts/test-windows.py)
-gtk3                    # fenêtres tuilées des bancs (scripts/tests/windows/win.py)
+python-pywayland        # clavier et pointeur Wayland virtuels des bancs (scripts/test-charging.py, scripts/test-overview.py)
+gtk3                    # fenêtres tuilées des bancs (scripts/tests/overview/win.py)

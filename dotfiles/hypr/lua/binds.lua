@@ -32,8 +32,8 @@ hl.bind(mod .. " + C", hl.dsp.exec_cmd(prog.chromium .. " https://claude.ai"))
 hl.bind(mod .. " + E", hl.dsp.exec_cmd(prog.fileManager))
 hl.bind(mod .. " + RETURN", hl.dsp.exec_cmd(prog.terminal))
 hl.bind(mod .. " + W", ipc("launcher toggle"))
--- Liste des fenêtres (répété liste ouverte : fenêtre suivante).
-hl.bind("ALT + TAB", ipc("launcher windows"))
+-- Vue d'ensemble des fenêtres : Super relâché seul (Super+touche ne l'ouvre pas).
+hl.bind(mod .. " + SUPER_L", ipc("overview toggle"), { release = true })
 
 -- VPN : connexion au dernier pays utilisé, déconnexion.
 hl.bind(mod .. " + U", ipc('vpn connect ""'))

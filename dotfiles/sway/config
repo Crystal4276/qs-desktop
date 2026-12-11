@@ -22,8 +22,8 @@
     # Apps
     bindsym $mod+Return exec $term
     bindsym $mod+w exec $ipc launcher toggle
-    # Liste des fenêtres (répété liste ouverte : fenêtre suivante)
-    bindsym Mod1+Tab exec $ipc launcher windows
+    # Vue d'ensemble des fenêtres : Super relâché seul (Super+touche ne l'ouvre pas)
+    bindsym --release Super_L exec $ipc overview toggle
     bindsym $mod+a exec $qs/scripts/chromium-launch.sh chromium
     bindsym $mod+c exec $qs/scripts/chromium-launch.sh chromium https://claude.ai
     bindsym $mod+x exec geany

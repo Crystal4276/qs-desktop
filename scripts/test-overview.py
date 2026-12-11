@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Mode fenêtres du lanceur (Alt+Tab) sur banc isolé : copie du dépôt, Sway headless (3 écrans du bureau de référence) ou
+"""Vue d'ensemble des fenêtres (Super) sur banc isolé : copie du dépôt, Sway headless (3 écrans du bureau de référence) ou
 Hyprland imbriqué (2 écrans ; une fenêtre s'ouvre le temps du test, rangée dans un espace spécial caché).
-Fenêtres GTK factices, clavier et pointeur virtuels ; contrôle du focus, de l'espace affiché et du pointeur au centre.
-Usage : scripts/test-windows.py [sway|hyprland]
-Dépendances : sway ou hyprland, quickshell, dbus, python-pywayland, python-gobject + gtk3, xkbcommon (`xkbcli`)."""
+Fenêtres GTK factices, clavier et pointeur virtuels : Super seul / Super+W, recherche + Entrée (focus, espace, pointeur au
+centre), clic sur une fenêtre, clic sur le vide d'un espace, Tab, Échap ; captures dans le dossier donné.
+Usage : scripts/test-overview.py [sway|hyprland] [dossier des captures]
+Dépendances : sway ou hyprland, quickshell, dbus, grim, python-pywayland, python-gobject + gtk3, xkbcommon (`xkbcli`)."""
 import importlib, json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TESTS = REPO / "scripts/tests"
 kind = sys.argv[1] if len(sys.argv) > 1 else "sway"
-work = Path(tempfile.mkdtemp(prefix="qs-windows-"))
+shots = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+work = Path(tempfile.mkdtemp(prefix="qs-overview-"))
 copy = work / "shell"
 shutil.copytree(REPO, copy, ignore=shutil.ignore_patterns(".git", ".shots", "__pycache__"))
 # Dossier d'exécution court : Hyprland refuse un chemin de socket de plus de 108 caractères.
@@ -60,7 +62,7 @@ try:
         outs = sorted(o["name"] for o in json.loads(c("-r", "-t", "get_outputs")))
         for name, mode, scale, pos in zip(outs, ["3840x2160", "3440x1440", "3840x2160"], [1.5, 1, 1.5], ["0 0", "2560 0", "6000 0"]):
             c(f"output {name} mode {mode} scale {scale} pos {pos}")
-        workspaces = (1, 4, 7)
+        workspaces = (1, 4, 7, 3)   # premier, deuxième, troisième (2 fenêtres), vide
     else:
         (work / "hyprland.lua").write_text("hl.config({misc={disable_hyprland_logo=true,disable_splash_rendering=true,"
             "disable_autoreload=true},ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},"
@@ -74,22 +76,22 @@ try:
         time.sleep(1)
         for w in json.loads(run("hyprctl", "clients", "-j", env=parent)):
             if w["pid"] == session.pid:
-                run("hyprctl", "dispatch", f'hl.dsp.window.move({{window="address:{w["address"]}",workspace="special:qs-windows-test",follow=false}})', env=parent)
+                run("hyprctl", "dispatch", f'hl.dsp.window.move({{window="address:{w["address"]}",workspace="special:qs-overview-test",follow=false}})', env=parent)
         c = lambda *a: run("hyprctl", *a, env=env)
         c("output", "create", "headless"); c("output", "create", "headless"); time.sleep(.5)
         outs = sorted(m["name"] for m in json.loads(c("monitors", "-j")) if m["name"].startswith("HEADLESS"))
         c("eval", "; ".join(f'hl.monitor({{output="{n}",mode="1920x1080@60",position="{1920 * i}x0",scale=1}})' for i, n in enumerate(outs))
           + '; hl.monitor({output="WAYLAND-1",disabled=true})')
         time.sleep(.5)
-        workspaces = (1, 4, 6)
+        workspaces = (1, 4, 6, 2)
     env["QT_QPA_PLATFORM"] = "wayland"
 
-    # Clavier et pointeur virtuels (focus clavier réel de la surface Overlay ; mouvements du pointeur).
+    # Clavier et pointeur virtuels (focus clavier réel de la surface Overlay ; mouvements et clics du pointeur).
     from pywayland.client import Display
     protocols = work / "protocols"
     protocols.mkdir()
     run(sys.executable, "-m", "pywayland.scanner", "-i", "/usr/share/wayland/wayland.xml",
-        str(TESTS / "charging/virtual-keyboard-unstable-v1.xml"), str(TESTS / "windows/wlr-virtual-pointer-unstable-v1.xml"),
+        str(TESTS / "charging/virtual-keyboard-unstable-v1.xml"), str(TESTS / "overview/wlr-virtual-pointer-unstable-v1.xml"),
         "-o", str(protocols))
     sys.path.insert(0, str(work))
     WlSeat = importlib.import_module("protocols.wayland").WlSeat
@@ -112,17 +114,25 @@ try:
         f.write(keymap); f.flush()
         keyboard.keymap(1, f.fileno(), len(keymap))
         display.roundtrip()
-    codes = {"esc": 1, "tab": 15, "enter": 28, " ": 57}
+    codes = {"esc": 1, "tab": 15, "enter": 28, " ": 57, "super": 125}
     for i, ch in enumerate("1234567890"):
         codes[ch] = 2 + i
     for row, start in (("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)):
         for i, ch in enumerate(row):
             codes[ch] = start + i
+    MOD4 = 64
     t0 = time.time()
     ms = lambda: int((time.time() - t0) * 1000)
-    def key(name):
-        keyboard.key(ms(), codes[name], 1); keyboard.key(ms(), codes[name], 0)
+    def press(name, down):
+        keyboard.key(ms(), codes[name], 1 if down else 0)
         display.roundtrip(); time.sleep(.05)
+    def key(name):
+        press(name, True); press(name, False)
+    def super_combo(*names):
+        press("super", True); keyboard.modifiers(MOD4, 0, 0, 0); display.roundtrip()
+        for n in names:
+            key(n)
+        press("super", False); keyboard.modifiers(0, 0, 0, 0); display.roundtrip(); time.sleep(.6)
     def move(dx):
         pointer.motion(ms(), dx, 0); pointer.frame(); display.roundtrip(); time.sleep(.3)
 
@@ -132,6 +142,20 @@ try:
     ipc = lambda *a: run("qs", "ipc", "--pid", pid, "call", *a, env=env)
     until(lambda: set(json.loads(ipc("outputs", "blocks"))) == set(outs), 20)   # garde-fou : l'instance voit le banc
     time.sleep(1.5)
+    # Liaisons réelles des dotfiles, visant l'instance du banc ; Super+W lié comme le lanceur.
+    toggle = f"qs ipc --pid {pid} call overview toggle"
+    if kind == "sway":
+        c(f"bindsym --release Super_L exec {toggle}"); c("bindsym Mod4+w exec true")
+        layout = {o["name"]: o["rect"] for o in json.loads(c("-r", "-t", "get_outputs"))}
+    else:
+        c("eval", f'hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("{toggle}"), {{ release = true }}); hl.bind("SUPER + W", hl.dsp.exec_cmd("true"))')
+        layout = {m["name"]: {"x": m["x"], "y": m["y"], "width": m["width"], "height": m["height"]} for m in json.loads(c("monitors", "-j"))}
+    extent = (max(r["x"] + r["width"] for r in layout.values()), max(r["y"] + r["height"] for r in layout.values()))
+
+    def click(x, y):
+        pointer.motion_absolute(ms(), int(x), int(y), extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.2)
+        pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
+        pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.6)
 
     # Fenêtres GTK factices : deux sur le premier espace, une sur le deuxième, deux côte à côte sur le troisième.
     def focus_workspace(n):
@@ -157,23 +181,49 @@ try:
         return json.loads(c("activeworkspace", "-j"))["id"]
     def rect(title):
         return next(w["rect"] for w in windows() if w["title"] == title)
-    first, second, third = workspaces
+    def is_open():
+        return ipc("overview", "isOpen") == "true"
+    def view():
+        data = json.loads(ipc("overview", "rects"))
+        origin = layout[data["screen"]]
+        for item in data["workspaces"] + data["windows"]:
+            item["cx"] = origin["x"] + item["x"] + item["width"] / 2
+            item["cy"] = origin["y"] + item["y"] + item["height"] / 2
+        return data
+    def shoot(name):
+        if shots:
+            shots.mkdir(parents=True, exist_ok=True)
+            screen = json.loads(ipc("overview", "rects")).get("screen") or outs[0]
+            run("grim", "-o", screen, str(shots / f"overview-{kind}-{name}.png"), env=env)
+    first, second, third, empty = workspaces
     for n, title in [(first, "Terminal alpha"), (first, "Notes beta"), (second, "Outlook Inbox"),
                      (third, "Left pane"), (third, "Windows 11 on QEMU")]:
         focus_workspace(n)
-        subprocess.Popen([sys.executable, "-I", str(TESTS / "windows/win.py"), title, title.split()[0].lower()], env=env,
+        subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), title, title.split()[0].lower()], env=env,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         until(lambda: any(w["title"] == title for w in windows()))
     focus_workspace(first)
 
+    # Super relâché seul : ouverte ; Super à nouveau : fermée ; Super+W : rien.
+    super_combo()
+    check("Super seul : vue ouverte", is_open())
+    time.sleep(.8)
+    shoot("open")
+    super_combo()
+    check("Super à nouveau : vue fermée", not is_open())
+    super_combo("w")
+    check("Super+W : vue pas ouverte", not is_open())
+
     # Recherche, Entrée : focus, espace affiché, pointeur au centre.
-    ipc("launcher", "windows"); time.sleep(.8)
+    ipc("overview", "open"); time.sleep(.8)
     for ch in "windows 11":
         key(ch)
-    time.sleep(.3)
+    time.sleep(.4)
+    shoot("search")
     key("enter"); time.sleep(.8)
     check("Entrée : focus sur la fenêtre cherchée", active() == "Windows 11 on QEMU", active())
     check(f"Entrée : espace {third} affiché", active_workspace() == third, active_workspace())
+    check("Entrée : vue fermée", not is_open())
     x, y, w, h = rect("Windows 11 on QEMU")
     if kind == "sway":
         # Pas de position du pointeur dans l'IPC de Sway : un recul de (largeur/2 - 8) px reste dans la fenêtre, 16 px de plus
@@ -192,21 +242,37 @@ try:
         check("pointeur au centre de la fenêtre", abs(pos["x"] - (x + w / 2)) <= 1 and abs(pos["y"] - (y + h / 2)) <= 1,
               f"{pos} au lieu de {(x + w / 2, y + h / 2)}")
 
-    # Raccourci repris liste ouverte : fenêtre suivante.
+    # Clic sur une fenêtre ; clic sur le vide d'un espace.
     focus_workspace(first)
-    ipc("launcher", "windows"); time.sleep(.6)
-    ipc("launcher", "windows"); time.sleep(.3)
-    key("enter"); time.sleep(.6)
-    check("raccourci répété : fenêtre suivante", active() == "Notes beta", active())
-    # Tab depuis la dernière fenêtre d'un espace : en-tête sauté.
-    ipc("launcher", "windows"); time.sleep(.6)
-    key("tab"); key("tab"); key("enter"); time.sleep(.6)
-    check("en-tête sauté au clavier", active() == "Outlook Inbox", active())
-    check(f"espace {second} affiché", active_workspace() == second, active_workspace())
+    ipc("overview", "open"); time.sleep(.8)
+    target = next(item for item in view()["windows"] if item["title"] == "Outlook Inbox")
+    click(target["cx"], target["cy"])
+    check("clic sur une fenêtre : focus", active() == "Outlook Inbox", active())
+    check(f"clic sur une fenêtre : espace {second}", active_workspace() == second, active_workspace())
+    ipc("overview", "open"); time.sleep(.8)
+    slot = next(item for item in view()["workspaces"] if item["number"] == empty)
+    click(slot["cx"], slot["cy"])
+    check(f"clic sur le vide : espace {empty} affiché", active_workspace() == empty, active_workspace())
+
+    # Tab : fenêtre suivante dans l'ordre de la vue (depuis la fenêtre focalisée).
+    focus_workspace(first)
+    c('[title="^Terminal alpha"] focus') if kind == "sway" else c("dispatch", 'hl.dsp.focus({ window = "title:Terminal alpha" })')
+    time.sleep(.3)
+    ipc("overview", "open"); time.sleep(.8)
+    data = view()
+    order = [item["title"] for item in data["windows"]]
+    check("ouverture : fenêtre focalisée sélectionnée", data["selected"] == "Terminal alpha", data["selected"])
+    key("tab"); time.sleep(.3)
+    shoot("tab")
+    key("enter"); time.sleep(.8)
+    expected = order[(order.index("Terminal alpha") + 1) % len(order)]
+    check("Tab puis Entrée : fenêtre suivante", active() == expected, f"{active()} au lieu de {expected}")
     # Échap : rien ne change.
-    ipc("launcher", "windows"); time.sleep(.6)
-    key("esc"); time.sleep(.3)
-    check("Échap : focus inchangé", active() == "Outlook Inbox", active())
+    before = active()
+    ipc("overview", "open"); time.sleep(.8)
+    key("esc"); time.sleep(.4)
+    check("Échap : vue fermée", not is_open())
+    check("Échap : focus inchangé", active() == before, active())
 
     print("--- WARN / ERROR de Quickshell ---")
     print("\n".join(l for l in (work / "qs.log").read_text().splitlines() if " WARN" in l or "ERROR" in l) or "(aucun)")

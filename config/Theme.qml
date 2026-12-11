@@ -476,6 +476,60 @@ Singleton {
         readonly property int selectedRadius: 10
     }
 
+    // § 5b — Vue d'ensemble (modules/overview, Super) : valeurs choisies ensemble le 2026-12-11 (maquette au tiers de l'échelle,
+    // docs/superpowers/specs/2026-12-11-overview-design.md). Pastilles et titre : marges tirées de la maquette.
+    readonly property QtObject overview: QtObject {
+        readonly property int blur: 64                                   // rayon max du flou du fond (MultiEffect)
+        readonly property color veil: Qt.alpha(root.color.crust, 0.55)
+        readonly property int margin: 48                                 // bord de l'écran
+        readonly property int columnGap: 40
+        readonly property int workspaceGap: 24                           // entre espaces, et sous les en-têtes et la recherche
+        readonly property int searchWidth: 640
+        readonly property int searchHeight: 48
+        readonly property color searchBackground: Qt.alpha(root.color.base, 0.9)
+        readonly property color searchBorder: root.color.surface1
+        readonly property color searchText: root.launcher.text
+        readonly property color placeholderColor: root.color.subtext0
+        readonly property string placeholder: "Search windows..."
+        readonly property int headerPx: 14                               // en-têtes de colonnes, gras, majuscules espacées
+        readonly property real headerLetterSpacing: 2
+        readonly property color header: root.color.overlay1
+        readonly property string left: "Left"
+        readonly property string center: "Center"
+        readonly property string right: "Right"
+        readonly property int radius: root.squareSurfaceCorners ? 0 : 16  // miniature d'espace
+        readonly property int border: 2
+        readonly property color borderColor: root.color.surface0
+        readonly property color current: root.panel.accent               // espace focalisé, fenêtre sélectionnée
+        readonly property color background: root.color.mantle           // miniature sans fond d'écran
+        readonly property color shadow: Qt.rgba(0, 0, 0, 0.5)
+        readonly property int shadowBlur: 24
+        readonly property int numberPx: 16                               // pastille du numéro, gras
+        readonly property int pillMargin: 12                             // pastille : écart au coin de la miniature
+        readonly property int pillPaddingH: 12
+        readonly property int pillPaddingV: 4
+        readonly property color numberBackground: Qt.alpha(root.color.crust, 0.75)
+        readonly property color numberText: root.color.text
+        readonly property color currentNumberText: root.color.crust
+        readonly property int windowRadius: root.squareSurfaceCorners ? 0 : 8
+        readonly property int selectedBorder: 3
+        readonly property real selectedScale: 1.03
+        readonly property real unmatchedOpacity: 0.25
+        readonly property int iconSize: 40                               // icône d'application, à cheval sur le bas de la fenêtre
+        readonly property int iconPadding: 6
+        readonly property int iconRadius: root.squareSurfaceCorners ? 0 : 10
+        readonly property color iconBackground: root.color.surface0
+        readonly property int captionGap: 8                              // sous l'icône
+        readonly property int captionPt: 16
+        readonly property color captionBackground: Qt.alpha(root.color.crust, 0.9)
+        readonly property color captionText: root.color.text
+        readonly property color tile: root.color.mantle                  // fenêtre sans aperçu (Sway, espace caché)
+        readonly property color tileBorder: root.color.surface1
+        readonly property int tileIconSize: 64
+        readonly property int tilePt: 14
+        readonly property color tileText: root.color.subtext1
+    }
+
     // § 7 — Menu d'applications (style actuel de nwg-menu)
     readonly property QtObject appMenu: QtObject {
         readonly property color background: root.color.mantle

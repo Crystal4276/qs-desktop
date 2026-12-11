@@ -1,0 +1,337 @@
+import QtQuick
+import QtQuick.Effects
+import Quickshell
+import Quickshell.Wayland
+import qs.config
+import qs.services
+import qs.modules.bar
+import qs.modules.wallpaper
+
+// Vue d'ensemble (Super ; docs/superpowers/specs/2026-12-11-overview-design.md) : plein écran sur l'écran focalisé, par-dessus
+// les barres ; une colonne par écran dans l'ordre physique, ses espaces empilés (WorkspaceThumb), fenêtres à leur place (WindowThumb).
+// Frappe : recherche (fenêtres non trouvées atténuées, sélection sur la première trouvée) ; Tab / Maj+Tab : suivante / précédente ;
+// flèches : la plus proche dans la direction ; Entrée ou clic : y aller ; clic sur le vide d'un espace : l'afficher ; Échap, Super
+// ou clic à côté : fermer. OverlayPopup : un seul popup, rien pendant le verrouillage, clic sur un autre écran.
+OverlayPopup {
+    id: root
+
+    property string query: ""
+    property string selectedId: ""
+    property bool selectFocused: false   // à l'ouverture : la fenêtre focalisée, dès que la liste (Sway) est relue
+
+    // Écrans dans l'ordre physique et en-têtes de position (aucun nom d'écran en dur).
+    readonly property var outputs: Compositor.outputs.slice().sort((a, b) => a.x - b.x || a.y - b.y)
+    readonly property var labels: {
+        const n = outputs.length;
+        const T = Theme.overview;
+        return outputs.map((o, i) => n < 2 ? "" : i === 0 ? T.left : i === n - 1 ? T.right : n === 3 ? T.center : `${T.center} ${i}`);
+    }
+
+    // Une seule échelle pour toutes les miniatures : la plus grande qui fait tenir les colonnes côte à côte et chaque colonne
+    // (en-tête + espaces empilés) sous la recherche. { scale, top, columns: [{ label, x, width, workspaces: [{ number, x, y,
+    // width, height, output }] }] }, en px logiques de la vue.
+    readonly property var layout: {
+        const T = Theme.overview;
+        const outs = outputs;
+        if (outs.length === 0 || width <= 0 || height <= 0)
+            return { scale: 0, top: 0, columns: [] };
+        const top = T.margin + T.searchHeight + T.workspaceGap;
+        const headH = outs.length > 1 ? header.implicitHeight + T.workspaceGap : 0;
+        const totalWidth = outs.reduce((sum, o) => sum + o.width, 0);
+        let s = (width - 2 * T.margin - T.columnGap * (outs.length - 1)) / totalWidth;
+        for (const o of outs) {
+            const k = (Outputs.blocks[o.name] ?? []).length;
+            if (k > 0)
+                s = Math.min(s, (height - top - T.margin - headH - T.workspaceGap * (k - 1)) / (k * o.height));
+        }
+        if (s <= 0)   // fenêtre pas encore à sa taille
+            return { scale: 0, top: 0, columns: [] };
+        let x = (width - totalWidth * s - T.columnGap * (outs.length - 1)) / 2;
+        const columns = outs.map((o, i) => {
+            const w = Math.floor(o.width * s), h = Math.floor(o.height * s);
+            const column = {
+                label: labels[i],
+                x: Math.round(x),
+                width: w,
+                workspaces: (Outputs.blocks[o.name] ?? []).slice().sort((a, b) => a - b).map((n, j) => ({
+                    number: n, x: Math.round(x), y: top + headH + j * (h + T.workspaceGap), width: w, height: h, output: o
+                }))
+            };
+            x += w + T.columnGap;
+            return column;
+        });
+        return { scale: s, top: top, columns: columns };
+    }
+
+    // Fenêtres placées, dans l'ordre de Tab (colonne, espace, haut puis gauche), réduites à leur espace (flottante qui déborde).
+    // { key (id de la fenêtre), window, workspace, x, y, width, height (dans la miniature), cx, cy (centre, dans la vue), matches }.
+    readonly property var entries: {
+        const s = layout.scale;
+        const list = [];
+        for (const column of layout.columns)
+            for (const ws of column.workspaces)
+                for (const w of Windows.windows.filter(w => w.workspace === ws.number).sort((a, b) => a.y - b.y || a.x - b.x)) {
+                    const x0 = Math.max(0, w.x), y0 = Math.max(0, w.y);
+                    const x1 = Math.min(ws.output.width, w.x + w.width), y1 = Math.min(ws.output.height, w.y + w.height);
+                    if (x1 <= x0 || y1 <= y0)
+                        continue;
+                    list.push({
+                        key: w.id, window: w, workspace: ws.number,
+                        x: x0 * s, y: y0 * s, width: (x1 - x0) * s, height: (y1 - y0) * s,
+                        cx: ws.x + (x0 + x1) / 2 * s, cy: ws.y + (y0 + y1) / 2 * s,
+                        matches: Windows.matches(w, query)
+                    });
+                }
+        return list;
+    }
+    readonly property var selectedEntry: entries.find(e => e.window.id === selectedId) ?? null   // null : fenêtre fermée entre-temps
+
+    onEntriesChanged: {
+        if (selectFocused && entries.length > 0) {
+            selectFocused = false;
+            selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
+        }
+    }
+    onQueryChanged: selectedId = query === "" ? selectedId : entries.find(e => e.matches)?.window.id ?? ""
+
+    function open(): void {
+        if (visible || showDelay.running || Session.lockActive)
+            return;
+        screen = Outputs.focusedScreen();
+        prepareOpen(null);   // les autres popups se ferment (OverlayPopup)
+        input.text = "";
+        Windows.refresh();
+        selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
+        selectFocused = selectedId === "";
+        // Sway : image de l'écran de la vue prise avant l'affichage (WorkspaceThumb.capture), affichage juste après.
+        if (Compositor.isSway) {
+            for (let i = 0; i < thumbs.count; i++)
+                thumbs.itemAt(i).capture();
+            showDelay.restart();
+        } else {
+            show();
+        }
+    }
+
+    function show(): void {
+        visible = true;
+        input.forceActiveFocus();
+    }
+
+    function toggle(): void {
+        visible || showDelay.running ? close() : open();
+    }
+
+    function accept(entry: var): void {
+        close();
+        Windows.show(entry.window);
+    }
+
+    // Suivante / précédente parmi les fenêtres trouvées, en boucle.
+    function step(direction: int): void {
+        const found = entries.filter(e => e.matches);
+        if (found.length === 0)
+            return;
+        const i = found.findIndex(e => e.window.id === selectedId);
+        selectedId = found[i < 0 ? 0 : (i + direction + found.length) % found.length].window.id;
+    }
+
+    // Fenêtre trouvée la plus proche dans la direction (dx, dy) : distance dans l'axe, plus le double de l'écart sur l'autre axe.
+    function move(dx: int, dy: int): void {
+        const from = selectedEntry;
+        if (!from) {
+            step(1);
+            return;
+        }
+        let best = null, bestScore = Infinity;
+        for (const e of entries) {
+            if (!e.matches || e === from)
+                continue;
+            const along = (e.cx - from.cx) * dx + (e.cy - from.cy) * dy;
+            if (along <= 0)
+                continue;
+            const score = along + 2 * Math.abs((e.cx - from.cx) * dy + (e.cy - from.cy) * dx);
+            if (score < bestScore) {
+                best = e;
+                bestScore = score;
+            }
+        }
+        if (best)
+            selectedId = best.window.id;
+    }
+
+    function handleKey(event: var): bool {
+        switch (event.key) {
+        case Qt.Key_Escape:
+            close();
+            break;
+        case Qt.Key_Return:
+        case Qt.Key_Enter:
+            if (selectedEntry)
+                accept(selectedEntry);
+            break;
+        case Qt.Key_Tab:
+            step(1);
+            break;
+        case Qt.Key_Backtab:
+            step(-1);
+            break;
+        case Qt.Key_Left:
+            move(-1, 0);
+            break;
+        case Qt.Key_Right:
+            move(1, 0);
+            break;
+        case Qt.Key_Up:
+            move(0, -1);
+            break;
+        case Qt.Key_Down:
+            move(0, 1);
+            break;
+        default:
+            return false;
+        }
+        return true;
+    }
+
+    // Plein écran, barres comprises ; clic à côté de la recherche et des miniatures : fermeture (OverlayPopup).
+    WlrLayershell.namespace: "quickshell-overview"
+    exclusionMode: ExclusionMode.Ignore
+    frameItem: search
+    onClosing: {
+        showDelay.stop();
+        input.text = "";
+    }
+
+    Timer {
+        id: showDelay
+        interval: 100
+        onTriggered: root.show()
+    }
+
+    // Fond : fond d'écran de cet écran, flouté, sous un voile (comme l'écran de verrouillage).
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.color.crust
+    }
+
+    Loader {
+        anchors.fill: parent
+        active: root.visible
+        sourceComponent: WallpaperView {
+            readonly property var here: Compositor.outputs.find(o => o.name === root.screen?.name) ?? null
+            output: here
+            shown: Wallpapers.forOutput(here, Compositor.outputs)
+        }
+        layer.enabled: active
+        layer.effect: MultiEffect {
+            blurEnabled: true
+            blur: 1
+            blurMax: Theme.overview.blur
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.overview.veil
+    }
+
+    // Recherche : pilule en haut, centrée.
+    Rectangle {
+        id: search
+        x: Math.round((parent.width - width) / 2)
+        y: Theme.overview.margin
+        width: Theme.overview.searchWidth
+        height: Theme.overview.searchHeight
+        radius: Theme.squareSurfaceCorners ? 0 : height / 2
+        color: Theme.overview.searchBackground
+        border.width: 1
+        border.color: Theme.overview.searchBorder
+
+        Text {
+            id: glyph
+            anchors.left: parent.left
+            anchors.leftMargin: Theme.overview.pillPaddingH
+            anchors.verticalCenter: parent.verticalCenter
+            text: Theme.icon.search
+            font.family: Theme.font.icons
+            font.pointSize: Theme.font.launcherSearchIconPt
+            color: Theme.overview.searchText
+        }
+
+        TextInput {
+            id: input
+            anchors.left: glyph.right
+            anchors.right: parent.right
+            anchors.leftMargin: Theme.overview.pillPaddingH
+            anchors.rightMargin: Theme.overview.pillPaddingH
+            anchors.verticalCenter: parent.verticalCenter
+            clip: true
+            font.family: Theme.font.text
+            font.pointSize: Theme.font.launcherPt
+            color: Theme.overview.searchText
+            onTextChanged: root.query = text
+            Keys.onPressed: event => event.accepted = root.handleKey(event)
+
+            Text {
+                visible: input.text === ""
+                text: Theme.overview.placeholder
+                font: input.font
+                color: Theme.overview.placeholderColor
+            }
+        }
+    }
+
+    Text {
+        id: header
+        visible: false
+        text: "Ag"
+        font.family: Theme.font.text
+        font.pixelSize: Theme.overview.headerPx
+        font.bold: true
+    }
+
+    Repeater {
+        model: root.layout.columns
+
+        Text {
+            required property var modelData
+            visible: modelData.label !== ""
+            x: modelData.x
+            y: root.layout.top
+            width: modelData.width
+            horizontalAlignment: Text.AlignHCenter
+            text: modelData.label
+            font.family: Theme.font.text
+            font.pixelSize: Theme.overview.headerPx
+            font.bold: true
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: Theme.overview.headerLetterSpacing
+            color: Theme.overview.header
+        }
+    }
+
+    // ScriptModel : miniatures gardées (et leurs images, leurs captures) quand la disposition est recalculée, modelData mis à jour.
+    Repeater {
+        id: thumbs
+        model: ScriptModel {
+            values: [].concat(...root.layout.columns.map(c => c.workspaces))
+            objectProp: "number"
+        }
+
+        WorkspaceThumb {
+            required property var modelData
+            workspace: modelData
+            entries: root.entries.filter(e => e.workspace === modelData.number)
+            selectedId: root.selectedId
+            active: root.visible
+            frozen: modelData.output.name === root.screen?.name
+            onWindowClicked: entry => root.accept(entry)
+            onWindowHovered: entry => root.selectedId = entry.window.id
+            onEmptyClicked: {
+                root.close();
+                Outputs.focus(modelData.number);
+            }
+        }
+    }
+}

@@ -14,6 +14,7 @@ import qs.modules.menus
 import qs.modules.monitor
 import qs.modules.notifications
 import qs.modules.osd
+import qs.modules.overview
 import qs.modules.polkit
 import qs.modules.screenshot
 import qs.modules.wallpaper
@@ -31,6 +32,7 @@ ShellRoot {
     NotificationPopups {}
     Osd {}
     Launcher {}
+    Overview {}
     Panels {}
     WallpaperPicker {}
     LockScreen {}
