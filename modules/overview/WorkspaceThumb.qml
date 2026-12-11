@@ -19,6 +19,7 @@ Item {
     required property bool active         // vue ouverte (ou sur le point de l'être) : captures en cours
     required property bool frozen         // écran de la vue (capture d'une seule image, avant l'affichage)
     required property bool screenCapture  // Sway : capture d'écran affichée sur cet espace
+    required property real viewScale      // échelle unique de la vue (panorama partagé dans QPixmapCache entre colonnes)
     required property real pixelRatio     // échelle de l'écran de la vue (images décodées à sa taille)
     required property bool dragging       // glisser-déposer en cours dans la vue
     required property bool dropTarget     // cet espace est la destination survolée pendant un glisser-déposer
@@ -53,16 +54,18 @@ Item {
     height: workspace.height
     z: dropTarget || (!dragging && hasSelected) ? 1 : 0
 
+    // Ombre analytique (sans FBO ni re-floutage des trames ScreencopyView en direct).
+    RectangularShadow {
+        anchors.fill: parent
+        radius: Theme.overview.radius
+        blur: Theme.overview.shadowBlur
+        color: Theme.overview.shadow
+    }
+
     ClippingRectangle {
         anchors.fill: parent
         radius: Theme.overview.radius
         color: Theme.overview.background
-        layer.enabled: true
-        layer.effect: MultiEffect {
-            shadowEnabled: true
-            shadowColor: Theme.overview.shadow
-            blurMax: Theme.overview.shadowBlur
-        }
 
         // Fond de l'écran : image étalée sur `bounds`, dont la miniature montre la part de son écran.
         Image {
@@ -73,7 +76,8 @@ Item {
             height: root.bounds.height * k
             source: root.wallpaper?.kind === "panorama" ? Wallpapers.panorama.source : root.wallpaper?.source ?? ""
             fillMode: Image.PreserveAspectCrop
-            sourceSize: Qt.size(Math.ceil(width * root.pixelRatio), Math.ceil(height * root.pixelRatio))
+            sourceSize: Qt.size(Math.ceil(root.bounds.width * root.viewScale * root.pixelRatio),
+                Math.ceil(root.bounds.height * root.viewScale * root.pixelRatio))
             asynchronous: true
             retainWhileLoading: true
         }

@@ -22,24 +22,23 @@ Singleton {
 
     readonly property var windows: {
         const list = !active ? [] : Compositor.isSway ? swayWindows : Compositor.isHyprland ? Hyprland.toplevels.values
-            .filter(t => (t.workspace?.id ?? 0) > 0 && t.lastIpcObject.at)
+            .filter(t => (t.lastIpcObject.workspace?.id ?? 0) > 0 && t.lastIpcObject.at)
             .map(t => {
                 const ipc = t.lastIpcObject;
-                const monitor = t.workspace.monitor;
-                // Pendant un déplacement vers un autre écran, `t.workspace` change quelques ms avant `refreshToplevels()` :
-                // `ipc.at` appartient encore à `ipc.monitor` ; soustraire son origine évite une coordonnée négative transitoire
-                // qui ferait sortir la fenêtre de la vue et recréer sa miniature.
-                const ipcMonitor = Hyprland.monitors.values.find(m => m.id === ipc.monitor) ?? monitor;
+                // Espace, écran et géométrie lus dans le même instantané `lastIpcObject` (jamais mêlés à `t.workspace`,
+                // qui bascule avant `refreshToplevels()` : sinon une fenêtre déplacée d'un grand écran vers un plus étroit
+                // sortirait de la miniature un instant et recréerait son ScreencopyView).
+                const monitor = Hyprland.monitors.values.find(m => m.id === ipc.monitor) ?? t.workspace?.monitor;
                 const out = Compositor.outputs.find(o => o.name === monitor?.name);
                 const reserved = monitor?.lastIpcObject.reserved ?? [0, 0, 0, 0];   // barres : [gauche, haut, droite, bas]
                 return {
                     id: t.address,
                     appId: t.wayland?.appId || ipc.class || "",
                     title: t.title,
-                    workspace: t.workspace.id,
+                    workspace: ipc.workspace.id,
                     output: monitor?.name ?? "",
-                    x: ipc.at[0] - (ipcMonitor?.x ?? 0),
-                    y: ipc.at[1] - (ipcMonitor?.y ?? 0),
+                    x: ipc.at[0] - (monitor?.x ?? 0),
+                    y: ipc.at[1] - (monitor?.y ?? 0),
                     width: ipc.size[0],
                     height: ipc.size[1],
                     area: out ? { x: reserved[0], y: reserved[1], width: out.width - reserved[0] - reserved[2], height: out.height - reserved[1] - reserved[3] } : null,
@@ -110,8 +109,11 @@ Singleton {
 
     // Recherche : tous les mots, sans casse, dans titre, nom et app_id ; « -mot » exclut.
     function matches(w: var, query: string): bool {
+        const terms = query.toLowerCase().split(" ").filter(t => t !== "" && t !== "-");
+        if (terms.length === 0)
+            return true;
         const fields = [w.title, w.name, w.appId].map(f => f.toLowerCase());
-        return query.toLowerCase().split(" ").filter(t => t !== "" && t !== "-").every(t => {
+        return terms.every(t => {
             const exclude = t.startsWith("-");
             return fields.some(f => f.includes(exclude ? t.slice(1) : t)) !== exclude;
         });
@@ -176,7 +178,7 @@ Singleton {
                 + `if _G._qsNoAnim[a] then _G._qsNoAnim[a]:set_enabled(false) end `
                 + `_G._qsNoAnim[a] = hl.timer(function() if hl.get_window(a) then hl.dispatch(hl.dsp.window.set_prop({ window = a, prop = "no_anim", value = "unset" })) end _G._qsNoAnim[a] = nil end, `
                 + `{ timeout = 100, type = "oneshot" }) end`;
-            console.info("Compositor: fenêtre déplacée :", calls.join("; "));
+            console.info("Windows: fenêtre déplacée :", calls.join("; "));
             Hyprland.dispatch(`function() ${calls.map(c => `hl.dispatch(${c})`).join(" ")} ${restore} end`);
         }
     }

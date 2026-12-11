@@ -10,6 +10,7 @@ Item {
 
     required property var output
     required property var shown
+    property bool saveCopy: false   // copie BMP à la taille de l'écran : uniquement pour Background.qml (jamais les vues cachées)
 
     // Fond affiché (image prête, ou illisible : rien ne viendra) ; Background.qml le signale au service (barres au démarrage).
     signal displayed
@@ -48,6 +49,10 @@ Item {
                 keptName = "";   // rechargé plus tard (écran relu, retaille) : depuis la copie
         }
         readonly property string copyName: path !== "" ? Wallpapers.screenName(path, sourceSize) : ""
+        onCopyNameChanged: {
+            if (copyName !== keptName)
+                keptName = "";
+        }
         readonly property bool fromCopy: copyName !== "" && copyName !== keptName && Wallpapers.hasCopy(copyName)
         // `root.isImage`, pas `visible` : dans une fenêtre cachée (OverviewWindow), `visible` passe à faux et déchargerait le fond.
         source: root.isImage && width > 0 && height > 0 ? (fromCopy ? Wallpapers.copyUrl(copyName) : root.shown?.source ?? "") : ""
@@ -66,7 +71,8 @@ Item {
             root.reportStatus(status);
             if (status === Image.Ready && path !== "" && !fromCopy) {
                 keptName = copyName;
-                saveDelay.restart();
+                if (root.saveCopy)
+                    saveDelay.restart();
             }
         }
 

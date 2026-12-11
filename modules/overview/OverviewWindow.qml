@@ -23,7 +23,8 @@ OverlayPopup {
     property bool selectFocused: false   // à l'ouverture : la fenêtre focalisée, dès qu'elle est dans la liste (relue après l'ouverture)
     property string focusedId: ""        // Hyprland : fenêtre active à l'ouverture (Sway : lue dans l'arbre)
     property int frozenNumber: -1        // Sway : espace affiché sur l'écran de la vue à l'ouverture (seul capturé sur cet écran)
-    property var dragEntry: null         // fenêtre en cours de glisser-déposer (null au repos)
+    property string dragId: ""           // fenêtre en cours de glisser-déposer ("" au repos)
+    readonly property var dragEntry: dragId !== "" ? entries.find(e => e.window.id === dragId) ?? null : null
     property point dragOffset: Qt.point(0, 0)
     property point dragPos: Qt.point(0, 0)
     property string pendingDropId: ""    // fenêtre tout juste déposée, maintenue sur place jusqu'à ce que le compositeur confirme
@@ -64,9 +65,20 @@ OverlayPopup {
         return result;
     }
 
-    // Taille de l'écran de la vue (celle de la fenêtre plein écran), connue dès l'ouverture, avant l'affichage.
+    // Taille et sortie de l'écran de la vue (celle de la fenêtre plein écran), connues dès l'ouverture, avant l'affichage.
+    readonly property var viewOutput: Compositor.outputs.find(o => o.name === root.screen?.name) ?? null
     readonly property real viewWidth: screen?.width ?? 0
     readonly property real viewHeight: screen?.height ?? 0
+    readonly property var liveBgShown: Wallpapers.forOutput(viewOutput, Compositor.outputs)
+    // Fond figé vue fermée : parcourir le sélecteur de fonds ne déclenche aucun décodage 4K ni flou dans cette fenêtre cachée.
+    property var bgOutput: null
+    property var bgShown: null
+    function syncBackground(): void {
+        bgOutput = viewOutput;
+        bgShown = liveBgShown;
+    }
+    onViewOutputChanged: if (opening || visible || showDelay.running) syncBackground()
+    onLiveBgShownChanged: if (opening || visible || showDelay.running) syncBackground()
 
     readonly property var layout: {
         const T = Theme.overview;
@@ -105,8 +117,8 @@ OverlayPopup {
     }
 
     // Fenêtres placées, dans l'ordre de Tab (colonne, espace, haut puis gauche), réduites à leur espace (flottante qui déborde).
-    // { key (id de la fenêtre), window, workspace, wsX, wsY, wsWidth, x, y (dans la miniature), wx, wy (dans la vue), width,
-    // height, cx, cy (centre, dans la vue), matches }.
+    // { key (id de la fenêtre), window, workspace, wsX, wsY, wsWidth, wsOutput, wsScale, x, y (dans la miniature), wx, wy
+    // (dans la vue), width, height, cx, cy (centre, dans la vue) }. Indépendant de `query` : frapper ne recrée ni ne retrie rien.
     readonly property var entries: {
         const s = layout.scale;
         const list = [];
@@ -119,17 +131,23 @@ OverlayPopup {
                         continue;
                     list.push({
                         key: w.id, window: w, workspace: ws.number,
-                        wsX: ws.x, wsY: ws.y, wsWidth: ws.width, wsOutput: ws.output.name,
+                        wsX: ws.x, wsY: ws.y, wsWidth: ws.width, wsOutput: ws.output.name, wsScale: ws.output.scale ?? 1,
                         x: x0 * s, y: y0 * s, wx: ws.x + x0 * s, wy: ws.y + y0 * s,
                         width: (x1 - x0) * s, height: (y1 - y0) * s,
-                        cx: ws.x + (x0 + x1) / 2 * s, cy: ws.y + (y0 + y1) / 2 * s,
-                        matches: Windows.matches(w, query)
+                        cx: ws.x + (x0 + x1) / 2 * s, cy: ws.y + (y0 + y1) / 2 * s
                     });
                 }
         return list;
     }
     readonly property var selectedEntry: entries.find(e => e.window.id === selectedId) ?? null   // null : fenêtre fermée entre-temps
     readonly property var flatWorkspaces: [].concat(...layout.columns.map(c => c.workspaces))
+    readonly property var visibleCounts: {
+        const counts = {};
+        for (const e of entries)
+            if (!e.window.hidden)
+                counts[e.workspace] = (counts[e.workspace] ?? 0) + 1;
+        return counts;
+    }
 
     // Sway : espace affiché sur son écran ; sur l'écran de la vue, celui de l'ouverture seulement (affiché ensuite : la capture
     // montrerait la vue elle-même, tuiles à la place).
@@ -140,16 +158,8 @@ OverlayPopup {
         return (info?.visible ?? false) && (outputName !== screen?.name || number === frozenNumber);
     }
 
-    function visibleCountOn(number: int): int {
-        let n = 0;
-        for (const e of entries)
-            if (e.workspace === number && !e.window.hidden)
-                n++;
-        return n;
-    }
-
     onEntriesChanged: {
-        if (dragging && !entries.some(e => e.window.id === dragEntry.window.id))
+        if (dragId !== "" && dragEntry === null)
             cancelDrag();
         if (pendingDropId !== "" && (!entries.some(e => e.window.id === pendingDropId)
                 || entries.some(e => e.window.id === pendingDropId && e.workspace === pendingDropWorkspace))) {
@@ -180,7 +190,7 @@ OverlayPopup {
         screen = Outputs.focusedScreen();
         prepareOpen(null);   // les autres popups se ferment (OverlayPopup)
         input.text = "";
-        dragEntry = null;
+        dragId = "";
         pendingDropId = "";
         pendingDropWorkspace = -1;
         dropHoldTimer.stop();
@@ -188,6 +198,7 @@ OverlayPopup {
         frozenNumber = Compositor.workspaces.find(w => w.visible && w.output === screen?.name)?.number ?? -1;
         // Fenêtre focalisée lue avant l'affichage : la vue prend ensuite le clavier (Hyprland : plus de fenêtre active).
         opening = true;
+        syncBackground();
         loaded = true;
         Windows.refresh();
         focusedId = Windows.focusedId();
@@ -240,7 +251,7 @@ OverlayPopup {
             hoverFrom = at;
             return;
         }
-        if (Math.abs(at.x - hoverFrom.x) + Math.abs(at.y - hoverFrom.y) < 2 || !entry.matches)
+        if (Math.abs(at.x - hoverFrom.x) + Math.abs(at.y - hoverFrom.y) < 2 || !Windows.matches(entry.window, query))
             return;
         hoverFrom = at;
         selectFocused = false;
@@ -261,7 +272,7 @@ OverlayPopup {
         dropHoldTimer.stop();
         dragOffset = Qt.point(pressAt.x - entry.wx, pressAt.y - entry.wy);
         dragPos = at;
-        dragEntry = entry;
+        dragId = entry.window.id;
         selectFocused = false;
         selectedId = entry.window.id;
     }
@@ -272,7 +283,7 @@ OverlayPopup {
     }
 
     function cancelDrag(): void {
-        dragEntry = null;
+        dragId = "";
     }
 
     function finishDrag(at: point): void {
@@ -280,7 +291,7 @@ OverlayPopup {
             return;
         const entry = dragEntry;
         const target = workspaceAt(at);
-        dragEntry = null;
+        dragId = "";
         hoverFrom = at;
         if (!target || target.number === entry.workspace)
             return;
@@ -305,6 +316,10 @@ OverlayPopup {
     }
 
     function show(): void {
+        if (Session.lockActive || !screen || !Quickshell.screens.includes(screen)) {
+            showDelay.stop();
+            return;
+        }
         visible = true;
         input.forceActiveFocus();
     }
@@ -336,7 +351,7 @@ OverlayPopup {
 
     // Suivante / précédente parmi les fenêtres trouvées, en boucle.
     function step(direction: int): void {
-        const found = entries.filter(e => e.matches);
+        const found = entries.filter(e => Windows.matches(e.window, query));
         if (found.length === 0)
             return;
         const i = found.findIndex(e => e.window.id === selectedId);
@@ -353,7 +368,7 @@ OverlayPopup {
         }
         let best = null, bestScore = Infinity;
         for (const e of entries) {
-            if (!e.matches || e === from)
+            if (!Windows.matches(e.window, query) || e === from)
                 continue;
             const along = (e.cx - from.cx) * dx + (e.cy - from.cy) * dy;
             if (along <= 0)
@@ -450,17 +465,17 @@ OverlayPopup {
         color: Theme.color.crust
     }
 
-    // Gardé chargé après la première ouverture et dimensionné d'après l'écran (pas `anchors.fill`, qui passe par 0×0 à la
-    // réouverture de la surface PanelWindow) : fond prêt dès l'affichage, sans flash uni.
+    // Gardé chargé après la première ouverture et dimensionné d'après `bgOutput` (pas `anchors.fill`, qui passe par 0×0 à la
+    // réouverture de la surface PanelWindow, ni `screen` séparément de `bgOutput.scale` qui déclencherait un décodage transitoire
+    // à la mauvaise échelle lors d'une bascule d'écran) : fond prêt dès l'affichage, sans flash uni.
     Loader {
         id: bgLoader
-        width: root.viewWidth
-        height: root.viewHeight
+        width: root.bgOutput?.width ?? root.viewWidth
+        height: root.bgOutput?.height ?? root.viewHeight
         active: root.loaded
         sourceComponent: WallpaperView {
-            readonly property var here: Compositor.outputs.find(o => o.name === root.screen?.name) ?? null
-            output: here
-            shown: Wallpapers.forOutput(here, Compositor.outputs)
+            output: root.bgOutput
+            shown: root.bgShown
             onDisplayed: root.tryShow()
         }
         layer.enabled: active
@@ -570,14 +585,16 @@ OverlayPopup {
         WorkspaceThumb {
             required property var modelData
             workspace: modelData
-            visibleCount: root.visibleCountOn(modelData.number)
+            visibleCount: root.visibleCounts[modelData.number] ?? 0
             hasSelected: root.selectedEntry?.workspace === modelData.number
             active: root.visible || showDelay.running
             frozen: modelData.output.name === root.screen?.name
             screenCapture: root.isScreenCaptured(modelData.number, modelData.output.name)
-            pixelRatio: Compositor.outputs.find(o => o.name === root.screen?.name)?.scale ?? 1
-            dragging: root.dragging
-            dropTarget: root.dropWorkspace === modelData.number
+            viewScale: root.layout.scale
+            pixelRatio: root.viewOutput?.scale ?? 1
+            dragging: root.dragging || root.pendingDropId !== ""
+            dropTarget: (root.dragging ? root.dropWorkspace : root.pendingDropWorkspace) === modelData.number
+            onCaptureReadyChanged: if (captureReady) root.tryShow()
             onEmptyClicked: {
                 root.close();
                 Outputs.focus(modelData.number);
@@ -597,15 +614,16 @@ OverlayPopup {
         WindowThumb {
             required property var modelData
             entry: modelData
+            matched: Windows.matches(modelData.window, root.query)
             selected: modelData.window.id === root.selectedId
             active: root.visible || showDelay.running
             underCapture: root.isScreenCaptured(modelData.workspace, modelData.wsOutput)
-            framed: root.visibleCountOn(modelData.workspace) > 1
+            framed: (root.visibleCounts[modelData.workspace] ?? 0) > 1
             dragging: root.dragging
-            dragged: modelData.window.id === (root.dragEntry?.window.id ?? "")
+            dragged: modelData.window.id === root.dragId
             held: modelData.window.id === root.pendingDropId
-            dragPos: root.dragPos
-            dragOffset: root.dragOffset
+            dragPos: dragged || held ? root.dragPos : Qt.point(0, 0)
+            dragOffset: dragged || held ? root.dragOffset : Qt.point(0, 0)
             onClicked: root.accept(modelData)
             onHovered: at => root.hover(modelData, at)
             onDragStarted: (pressAt, at) => root.beginDrag(modelData, pressAt, at)
@@ -615,7 +633,7 @@ OverlayPopup {
         }
     }
 
-    // Pastilles des numéros d'espaces : au-dessus des fenêtres au repos (z 11–13), sous le titre sélectionné (z 30) et la fenêtre
+    // Pastilles des numéros d'espaces : au-dessus des fenêtres au repos (z 11–14), sous le titre sélectionné (z 30) et la fenêtre
     // en cours de glisser-déposer (z 100).
     Repeater {
         model: ScriptModel {

@@ -80,7 +80,8 @@ try:
         c = lambda *a: run("hyprctl", *a, env=env)
         c("output", "create", "headless"); c("output", "create", "headless"); time.sleep(.5)
         outs = sorted(m["name"] for m in json.loads(c("monitors", "-j")) if m["name"].startswith("HEADLESS"))
-        c("eval", "; ".join(f'hl.monitor({{output="{n}",mode="1920x1080@60",position="{1920 * i}x0",scale=1}})' for i, n in enumerate(outs))
+        modes = [("3440x1440@60", "0x0", 1), ("2560x1440@60", "3440x0", 1.5)]
+        c("eval", "; ".join(f'hl.monitor({{output="{n}",mode="{m}",position="{p}",scale={s}}})' for n, (m, p, s) in zip(outs, modes))
           + '; hl.monitor({output="WAYLAND-1",disabled=true})')
         time.sleep(.5)
         workspaces = (1, 4, 6, 2)
@@ -149,7 +150,8 @@ try:
         layout = {o["name"]: o["rect"] for o in json.loads(c("-r", "-t", "get_outputs"))}
     else:
         c("eval", f'hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("{toggle}"), {{ release = true }}); hl.bind("SUPER + W", hl.dsp.exec_cmd("true"))')
-        layout = {m["name"]: {"x": m["x"], "y": m["y"], "width": m["width"], "height": m["height"]} for m in json.loads(c("monitors", "-j"))}
+        layout = {m["name"]: {"x": m["x"], "y": m["y"], "width": round(m["width"] / m["scale"]), "height": round(m["height"] / m["scale"])}
+                  for m in json.loads(c("monitors", "-j"))}
     # Disposition qui ne commence pas forcément en 0 (Sway : écran de gauche décalé, comme un écran éteint à gauche).
     box = (min(r["x"] for r in layout.values()), min(r["y"] for r in layout.values()))
     extent = (max(r["x"] + r["width"] for r in layout.values()) - box[0], max(r["y"] + r["height"] for r in layout.values()) - box[1])
@@ -181,7 +183,8 @@ try:
         time.sleep(.3)
     def windows():
         if kind != "sway":
-            return [{"title": w["title"], "workspace": w["workspace"]["id"], "rect": (*w["at"], *w["size"]), "focused": w["focusHistoryID"] == 0}
+            return [{"id": w["address"].removeprefix("0x"), "title": w["title"], "workspace": w["workspace"]["id"],
+                     "rect": (*w["at"], *w["size"]), "focused": w["focusHistoryID"] == 0}
                     for w in json.loads(c("clients", "-j"))]
         found, stack = [], [(json.loads(c("-r", "-t", "get_tree")), None)]
         while stack:
@@ -190,7 +193,8 @@ try:
                 ws = node.get("num")
             if node.get("shell"):
                 r = node["rect"]
-                found.append({"title": node["name"], "workspace": ws, "rect": (r["x"], r["y"], r["width"], r["height"]), "focused": node["focused"]})
+                found.append({"id": str(node["id"]), "title": node["name"], "workspace": ws,
+                              "rect": (r["x"], r["y"], r["width"], r["height"]), "focused": node["focused"]})
             for ch in node.get("nodes", []) + node.get("floating_nodes", []):
                 stack.append((ch, ws))
         return found
@@ -314,8 +318,8 @@ try:
 
     # Fenêtre ouverte pendant que la vue l'est : ajoutée à la vue.
     ipc("overview", "open"); time.sleep(.8)
-    subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), "Late window", "late"], env=env,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    late_proc = subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), "Late window", "late"], env=env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         until(lambda: any(w["title"] == "Late window" for w in view()["windows"]), 8)
         check("vue ouverte : fenêtre nouvelle ajoutée", True)
@@ -447,12 +451,81 @@ try:
     drag(src["cx"], src["cy"], dst_back["cx"], dst_back["cy"], cancel_esc=True)
     check("Échap pendant glisser : vue reste ouverte", is_open())
     check("Échap pendant glisser : fenêtre pas déplacée", window_workspace("Notes beta") == empty_other, window_workspace("Notes beta"))
-    key("esc"); time.sleep(.4)
-    check("Échap après annulation : vue fermée", not is_open())
+
+    # Relâcher sur le même espace : sans effet, vue ouverte.
+    data = view()
+    src = next(w for w in data["windows"] if w["title"] == "Notes beta")
+    drag(src["cx"], src["cy"], src["cx"] + 25, src["cy"] + 10)
+    check("glisser-déposer (même espace) : vue reste ouverte", is_open())
+    check("glisser-déposer (même espace) : fenêtre inchangée", window_workspace("Notes beta") == empty_other, window_workspace("Notes beta"))
     if kind != "sway":
         screencopy_after = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
         check("glisser-déposer (animations) : aucune coupure screencopy (pas de clignotement)",
               screencopy_after == screencopy_before, f"{screencopy_after - screencopy_before} coupure(s)")
+
+    # Fenêtre fermée pendant le glisser : annulation propre, pas d'état bloqué.
+    data = view()
+    src = next(w for w in data["windows"] if w["title"] == "Late window")
+    dst_mid = next(w for w in data["workspaces"] if w["number"] == second)
+    pointer.motion_absolute(ms(), int(src["cx"]) - box[0], int(src["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
+    pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
+    pointer.motion_absolute(ms(), int((src["cx"] + dst_mid["cx"]) / 2) - box[0], int((src["cy"] + dst_mid["cy"]) / 2) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
+    late_proc.terminate(); late_proc.wait(timeout=5); time.sleep(.4)
+    pointer.motion_absolute(ms(), int(dst_mid["cx"]) - box[0], int(dst_mid["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.1)
+    pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.4)
+    check("fermeture pendant glisser : vue reste ouverte", is_open())
+    key("esc"); time.sleep(.4)
+    check("Échap après annulation : vue fermée", not is_open())
+
+    # Fenêtre flottante au-dessus d'une tuile (même avec un id plus petit) : au premier plan, prend le clic.
+    # On ramène Notes beta sur first, on passe la fenêtre d'id le plus petit en flottante centrée.
+    if kind == "sway":
+        c(f'[title="^Notes beta"] move container to workspace number {first}')
+    else:
+        c("dispatch", f'hl.dsp.window.move({{ window = "title:Notes beta", workspace = {first}, follow = false }})')
+    time.sleep(.4)
+    pair = sorted((w for w in windows() if w["workspace"] == first and w["title"] in ("Terminal alpha", "Notes beta")), key=lambda w: w["id"])
+    floater = pair[0]["title"]
+    if kind == "sway":
+        c(f'[title="^{floater}"] floating enable, resize set 400 300, move position center')
+    else:
+        c("dispatch", f'hl.dsp.focus({{ window = "title:{floater}" }})')
+        c("dispatch", 'hl.dsp.window.float({ action = "toggle" })')
+        c("dispatch", 'hl.dsp.window.center()')
+    focus_workspace(second)
+    time.sleep(.4)
+    ipc("overview", "open"); time.sleep(.8)
+    flt = next(w for w in view()["windows"] if w["title"] == floater)
+    click(flt["cx"], flt["cy"])
+    check("fenêtre flottante (id inférieur) : clic passe devant la tuile", active() == floater, f"{active()} au lieu de {floater}")
+    if kind == "sway":
+        c(f'[title="^{floater}"] floating disable')
+    else:
+        c("dispatch", f'hl.dsp.focus({{ window = "title:{floater}" }})')
+        c("dispatch", 'hl.dsp.window.float({ action = "toggle" })')
+    time.sleep(.3)
+
+    # Hyprland : glisser-déposer d'une fenêtre maximisée (vue à sa place de tuile).
+    if kind != "sway":
+        focus_workspace(third)
+        c("dispatch", 'hl.dsp.focus({ window = "title:Left pane" })')
+        c("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })'); time.sleep(.4)
+        ipc("overview", "open"); time.sleep(.8)
+        sc_max_before = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
+        data = view()
+        src = next(w for w in data["windows"] if w["title"] == "Left pane")
+        dst = next(w for w in data["workspaces"] if w["number"] == empty)
+        drag(src["cx"], src["cy"], dst["cx"], dst["cy"])
+        try:
+            until(lambda: len(view()["missingPreviews"]) == 0, 3)
+            check("glisser-déposer (fenêtre maximisée) : tous les aperçus affichés", True)
+        except TimeoutError:
+            check("glisser-déposer (fenêtre maximisée) : tous les aperçus affichés", False, view()["missingPreviews"])
+        check("glisser-déposer (fenêtre maximisée) : fenêtre déplacée", window_workspace("Left pane") == empty, window_workspace("Left pane"))
+        sc_max_after = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
+        check("glisser-déposer (fenêtre maximisée, animations) : aucune coupure screencopy",
+              sc_max_after == sc_max_before, f"{sc_max_after - sc_max_before} coupure(s)")
+        key("esc"); time.sleep(.3)
 
     # Sway : espace déplacé à la main sur un autre écran : dans la colonne de cet écran, ses fenêtres comprises.
     if kind == "sway":

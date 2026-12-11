@@ -42,11 +42,8 @@ Scope {
                 screen: view.screen?.name ?? "",
                 selected: view.selectedEntry?.window.title ?? "",
                 missingPreviews: view.missingPreviews(),
-                workspaces: [].concat(...view.layout.columns.map(c => c.workspaces)).map(w => ({ number: w.number, x: w.x, y: w.y, width: w.width, height: w.height })),
-                windows: view.entries.map(e => {
-                    const ws = [].concat(...view.layout.columns.map(c => c.workspaces)).find(w => w.number === e.workspace);
-                    return { title: e.window.title, workspace: e.workspace, x: ws.x + e.x, y: ws.y + e.y, width: e.width, height: e.height };
-                })
+                workspaces: view.flatWorkspaces.map(w => ({ number: w.number, x: w.x, y: w.y, width: w.width, height: w.height })),
+                windows: view.entries.map(e => ({ title: e.window.title, workspace: e.workspace, x: e.wx, y: e.wy, width: e.width, height: e.height }))
             });
         }
     }

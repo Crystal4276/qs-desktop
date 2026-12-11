@@ -13,7 +13,8 @@ import qs.services
 Item {
     id: root
 
-    required property var entry          // { window, wx, wy, width, height, matches, ... } (OverviewWindow.entries)
+    required property var entry          // { window, wx, wy, width, height, wsScale, ... } (OverviewWindow.entries)
+    required property bool matched       // correspond à la recherche courante
     required property bool selected
     required property bool active        // vue ouverte : captures en cours
     required property bool underCapture  // Sway, espace affiché : capture de l'écran dessous
@@ -28,8 +29,9 @@ Item {
     readonly property bool preview: entry.window.toplevel !== null && entry.window.toplevel !== undefined
     readonly property bool tile: !preview && (!underCapture || lifted)
     readonly property bool previewReady: !preview || previewView.hasContent
-    readonly property real expectedW: entry.window.fullWidth ?? entry.window.width
-    readonly property real expectedH: entry.window.fullHeight ?? entry.window.height
+    readonly property real expectedScale: entry.wsScale ?? 1
+    readonly property real expectedW: (entry.window.fullWidth ?? entry.window.width) * expectedScale
+    readonly property real expectedH: (entry.window.fullHeight ?? entry.window.height) * expectedScale
     property real capturedW: 0
     property real capturedH: 0
 
@@ -105,21 +107,24 @@ Item {
     width: entry.width
     height: entry.height
     // En cours de glisser : au-dessus de tout (pastilles et titres compris) ; au repos : sous les pastilles d'espaces (z 20),
-    // sélectionnée au-dessus des autres, onglet ou membre de groupe caché dessous (l'affiché prend le clic).
-    z: lifted ? 100 : selected && framed && !dragging ? 13 : entry.window.hidden ? 11 : 12
+    // sélectionnée au-dessus des autres (14), flottante devant les tuiles (13), tuile (12), onglet ou membre de groupe caché dessous (11).
+    z: lifted ? 100 : selected && framed && !dragging ? 14 : entry.window.hidden ? 11 : entry.window.floating ? 13 : 12
     scale: lifted || (selected && framed && !dragging) ? Theme.overview.selectedScale : 1
-    opacity: lifted || entry.matches ? 1 : Theme.overview.unmatchedOpacity
+    opacity: lifted || matched ? 1 : Theme.overview.unmatchedOpacity
+
+    // Ombre analytique : pas de FBO par fenêtre, pas de re-floutage à chaque trame du ScreencopyView en direct.
+    RectangularShadow {
+        anchors.fill: parent
+        visible: root.lifted || !root.underCapture
+        radius: Theme.overview.windowRadius
+        blur: Theme.overview.shadowBlur
+        color: Theme.overview.shadow
+    }
 
     ClippingRectangle {
         anchors.fill: parent
         radius: Theme.overview.windowRadius
         color: root.tile || (root.preview && !previewView.hasContent) ? Theme.overview.tile : "transparent"
-        layer.enabled: root.lifted || !root.underCapture
-        layer.effect: MultiEffect {
-            shadowEnabled: true
-            shadowColor: Theme.overview.shadow
-            blurMax: Theme.overview.shadowBlur
-        }
 
         // Fenêtre maximisée montrée à sa place de tuile : aperçu à l'échelle des autres, coupé (pas écrasé).
         // Hyprland : si screencopy échoue (redimensionnement animé hors glisser-déposer), Quickshell 0.3.2 arrête définitivement
@@ -137,6 +142,10 @@ Item {
             onHasContentChanged: {
                 if (hasContent) {
                     retries = 0;
+                    if (root.capturedW > 0 && (Math.abs(root.expectedW - root.capturedW) > 16 || Math.abs(root.expectedH - root.capturedH) > 16)) {
+                        root.checkResize();
+                        return;
+                    }
                     root.capturedW = root.expectedW;
                     root.capturedH = root.expectedH;
                 }

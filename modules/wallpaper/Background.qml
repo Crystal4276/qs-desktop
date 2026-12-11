@@ -49,6 +49,7 @@ Variants {
             anchors.fill: parent
             output: window.output
             shown: window.shown
+            saveCopy: true
             onDisplayed: {
                 Wallpapers.markShown(window.modelData?.name ?? "", window.shown ? `${window.shown.kind}:${window.shown.source}` : "");
                 greeterDelay.key = window.shown ? `${window.shown.kind}:${window.shown.source}:${view.width}x${view.height}` : "";
