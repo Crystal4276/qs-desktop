@@ -311,8 +311,17 @@ try:
         pointer.motion_absolute(ms(), int(pane["cx"]) + dx - box[0], int(pane["cy"]) - box[1], extent[0], extent[1]); pointer.frame()
         display.roundtrip(); time.sleep(.3)
     shoot("maximized")
-    check("fenêtre maximisée : place de tuile", all(abs(pane[k] - tiled[k]) <= 3 for k in ("x", "y", "width", "height")),
-          f"{[round(pane[k]) for k in ('x', 'y', 'width', 'height')]} au lieu de {[round(tiled[k]) for k in ('x', 'y', 'width', 'height')]}")
+    if kind == "sway":
+        # Sway, espace affiché : la capture montre la fenêtre plein écran sur tout l'espace ; gardée entière, voisines dessous.
+        data = view()
+        space = next(w for w in data["workspaces"] if w["number"] == third)
+        qemu = next(w for w in data["windows"] if w["title"] == "Windows 11 on QEMU")
+        check("plein écran, espace affiché : fenêtre entière", pane["width"] >= .95 * space["width"], f"{pane['width']:.0f} sur {space['width']:.0f}")
+        click(qemu["cx"], qemu["cy"]); time.sleep(.5)
+        check("plein écran, espace affiché : clic sur la fenêtre plein écran", active() == "Left pane", active())
+    else:
+        check("fenêtre maximisée : place de tuile", all(abs(pane[k] - tiled[k]) <= 3 for k in ("x", "y", "width", "height")),
+              f"{[round(pane[k]) for k in ('x', 'y', 'width', 'height')]} au lieu de {[round(tiled[k]) for k in ('x', 'y', 'width', 'height')]}")
     key("esc"); time.sleep(.3)
     c('[title="^Left pane"] fullscreen disable') if kind == "sway" else c("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })')
     time.sleep(.3)

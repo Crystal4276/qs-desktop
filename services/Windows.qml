@@ -46,9 +46,15 @@ Singleton {
                     toplevel: t.wayland
                 };
             }) : [];
+        // Sway, espace affiché (vue : capture de l'écran) : la fenêtre plein écran y couvre tout ; gardée à sa taille réelle,
+        // les autres cachées dessous (pas de cadre ni de clic sur une fenêtre absente de l'image).
+        const covering = Compositor.isSway ? list.filter(w => w.fullscreen && Compositor.workspaces.some(s => s.number === w.workspace && s.visible)) : [];
         return list.map(w => {
             // Nom et icône de l'application d'après son entrée de bureau (idée reprise du dock d'Omarchy).
             const entry = w.appId !== "" ? DesktopEntries.heuristicLookup(w.appId) : null;   // vide : l'heuristique devinerait
+            const cover = covering.find(c => c.workspace === w.workspace);
+            if (cover)
+                return Object.assign({}, w, { hidden: w.hidden || cover !== w, name: entry?.name ?? w.appId, icon: entry?.icon || w.appId });
             const place = w.fullscreen ? tilePlace(w, list) : null;
             if (place)
                 Object.assign(place, { fullWidth: w.width, fullHeight: w.height });   // aperçu : taille réelle, coupé à la place
