@@ -367,6 +367,9 @@ try:
         c('[title="^Left pane"] focus; layout splith'); time.sleep(.3)
 
     # Glisser-déposer d'une fenêtre vers un autre espace (existant, vide sur un autre écran, marge, Échap en cours).
+    # Hyprland : animations activées comme la vraie config (looknfeel.lua) pour vérifier que les aperçus survivent au redimensionnement.
+    if kind != "sway":
+        c("eval", 'hl.config({ animations = { enabled = true } }); hl.curve("easeOutQuint", { type = "bezier", points = { { 0.23, 1 }, { 0.32, 1 } } }); hl.animation({ leaf = "windows", enabled = true, speed = 4.79, bezier = "easeOutQuint" })')
     focus_workspace(first)
     blocks = json.loads(ipc("outputs", "blocks"))
     first_out = workspace_output(first)
@@ -378,6 +381,12 @@ try:
     src = next(w for w in data["windows"] if w["title"] == "Notes beta")
     dst_existing = next(w for w in data["workspaces"] if w["number"] == second)
     drag(src["cx"], src["cy"], dst_existing["cx"], dst_existing["cy"], mid_shot="drag")
+    if kind != "sway":
+        try:
+            until(lambda: len(view()["missingPreviews"]) == 0, 3)
+            check("glisser-déposer (animations) : tous les aperçus affichés", True)
+        except TimeoutError:
+            check("glisser-déposer (animations) : tous les aperçus affichés", False, view()["missingPreviews"])
     shoot("after-drag")
     check("glisser-déposer (espace existant) : vue reste ouverte", is_open())
     check("glisser-déposer (espace existant) : fenêtre déplacée", window_workspace("Notes beta") == second, window_workspace("Notes beta"))
@@ -405,6 +414,12 @@ try:
     src = next(w for w in data["windows"] if w["title"] == "Terminal alpha")
     dst_same_empty = next(w for w in data["workspaces"] if w["number"] == empty)
     drag(src["cx"], src["cy"], dst_same_empty["cx"], dst_same_empty["cy"])
+    if kind != "sway":
+        try:
+            until(lambda: len(view()["missingPreviews"]) == 0, 3)
+            check("glisser-déposer (espace vide, même écran) : tous les aperçus affichés", True)
+        except TimeoutError:
+            check("glisser-déposer (espace vide, même écran) : tous les aperçus affichés", False, view()["missingPreviews"])
     check("glisser-déposer (espace vide, même écran) : vue reste ouverte", is_open())
     check("glisser-déposer (espace vide, même écran) : fenêtre déplacée",
           window_workspace("Terminal alpha") == empty, window_workspace("Terminal alpha"))

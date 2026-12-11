@@ -23,6 +23,7 @@ Item {
 
     readonly property bool preview: entry.window.toplevel !== null && entry.window.toplevel !== undefined
     readonly property bool tile: !preview && !underCapture
+    readonly property bool previewReady: !preview || previewView.hasContent
 
     signal clicked
     signal hovered(point at)   // `at` : dans la vue
@@ -96,12 +97,31 @@ Item {
         }
 
         // Fenêtre maximisée montrée à sa place de tuile : aperçu à l'échelle des autres, coupé (pas écrasé).
+        // Hyprland : pendant une animation de redimensionnement (déplacement, ouverture, voisin fermé), screencopy peut échouer
+        // et Quickshell 0.3.2 arrête définitivement la capture (`hasContent` à false) ; relance bornée tant que l'image manque.
         ScreencopyView {
+            id: previewView
+            property bool resetting: false
+            property int retries: 0
+
             width: parent.width * (root.entry.window.fullWidth ?? root.entry.window.width) / root.entry.window.width
             height: parent.height * (root.entry.window.fullHeight ?? root.entry.window.height) / root.entry.window.height
             visible: root.preview
-            captureSource: root.preview && root.active ? root.entry.window.toplevel : null
+            captureSource: root.preview && root.active && !resetting ? root.entry.window.toplevel : null
             live: true
+            onHasContentChanged: if (hasContent) retries = 0
+            onCaptureSourceChanged: if (captureSource === null && !resetting) retries = 0
+        }
+
+        Timer {
+            interval: 150
+            repeat: true
+            running: root.preview && root.active && !previewView.hasContent && previewView.retries < 20
+            onTriggered: {
+                previewView.retries++;
+                previewView.resetting = true;
+                previewView.resetting = false;
+            }
         }
 
         Column {

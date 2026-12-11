@@ -41,6 +41,7 @@ Scope {
             return JSON.stringify({
                 screen: view.screen?.name ?? "",
                 selected: view.selectedEntry?.window.title ?? "",
+                missingPreviews: view.missingPreviews(),
                 workspaces: [].concat(...view.layout.columns.map(c => c.workspaces)).map(w => ({ number: w.number, x: w.x, y: w.y, width: w.width, height: w.height })),
                 windows: view.entries.map(e => {
                     const ws = [].concat(...view.layout.columns.map(c => c.workspaces)).find(w => w.number === e.workspace);

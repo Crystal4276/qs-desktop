@@ -60,6 +60,17 @@ Item {
     // la source n'étant posée que vue ouverte : l'image est neuve).
     readonly property bool captureReady: !(screenCapture && frozen) || screenView.hasContent
 
+    // Pour scripts/test-overview.py : titres des fenêtres dont l'aperçu Hyprland n'a pas de contenu.
+    function missingPreviews(): var {
+        const missing = [];
+        for (let i = 0; i < windowThumbs.count; i++) {
+            const item = windowThumbs.itemAt(i);
+            if (item && !item.previewReady)
+                missing.push(item.entry.window.title);
+        }
+        return missing;
+    }
+
     x: workspace.x
     y: workspace.y
     width: workspace.width
@@ -128,6 +139,7 @@ Item {
     }
 
     Repeater {
+        id: windowThumbs
         model: ScriptModel {
             values: root.entries
             objectProp: "key"

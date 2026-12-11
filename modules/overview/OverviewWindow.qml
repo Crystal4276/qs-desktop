@@ -259,6 +259,16 @@ OverlayPopup {
         close();
     }
 
+    function missingPreviews(): var {
+        const missing = [];
+        for (let i = 0; i < thumbs.count; i++) {
+            const ws = thumbs.itemAt(i);
+            if (ws)
+                missing.push(...ws.missingPreviews());
+        }
+        return missing;
+    }
+
     function accept(entry: var): void {
         close();
         Windows.show(entry.window);
@@ -545,12 +555,29 @@ OverlayPopup {
             }
 
             ScreencopyView {
+                id: ghostView
                 readonly property var w: root.dragEntry?.window ?? null
+                property bool resetting: false
+                property int retries: 0
+
                 width: w && w.width > 0 ? parent.width * (w.fullWidth ?? w.width) / w.width : parent.width
                 height: w && w.height > 0 ? parent.height * (w.fullHeight ?? w.height) / w.height : parent.height
                 visible: ghost.preview
-                captureSource: root.dragging && ghost.preview ? (w?.toplevel ?? null) : null
+                captureSource: root.dragging && ghost.preview && !resetting ? (w?.toplevel ?? null) : null
                 live: true
+                onHasContentChanged: if (hasContent) retries = 0
+                onCaptureSourceChanged: if (captureSource === null && !resetting) retries = 0
+            }
+
+            Timer {
+                interval: 150
+                repeat: true
+                running: root.dragging && ghost.preview && !ghostView.hasContent && ghostView.retries < 20
+                onTriggered: {
+                    ghostView.retries++;
+                    ghostView.resetting = true;
+                    ghostView.resetting = false;
+                }
             }
 
             Column {
