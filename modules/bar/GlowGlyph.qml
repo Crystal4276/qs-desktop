@@ -13,6 +13,9 @@ Text {
     font.family: Theme.font.icons
     font.pixelSize: Theme.font.workspaceGlyph
 
+    onColorChanged: halo.requestPaint()
+    onTextChanged: halo.requestPaint()
+
     Canvas {
         id: halo
 
@@ -29,16 +32,6 @@ Text {
         onAvailableChanged: requestPaint()
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
-
-        Connections {
-            target: root
-            function onColorChanged() {
-                halo.requestPaint();
-            }
-            function onTextChanged() {
-                halo.requestPaint();
-            }
-        }
 
         onPaint: {
             const ctx = getContext("2d");

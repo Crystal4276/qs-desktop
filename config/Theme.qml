@@ -253,7 +253,7 @@ Singleton {
         readonly property list<color> workspaces: [root.color.green, root.color.teal, root.color.sapphire, root.color.blue,
             root.color.lavender, root.color.mauve, root.color.pink, root.color.peach, root.color.red]
         readonly property color workspaceEmpty: root.color.surface1
-        readonly property color layout: root.color.text   // indicateur d'agrandissement (Hyprland), deux états (ton choix du 2026-12-11)
+        readonly property color layoutIndicator: root.color.text   // indicateur d'agrandissement (Hyprland), deux états (ton choix du 2026-12-11)
         readonly property color updates: root.color.sapphire
         readonly property color gpu: root.color.sky
         readonly property color cpu: root.color.teal

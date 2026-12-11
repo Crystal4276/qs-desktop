@@ -23,6 +23,12 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 - Vérifié sur banc (Hyprland imbriqué, 2 écrans) : 12 situations comparées à `hyprctl workspaces` (agrandir, changer d'espace et
   revenir, deux écrans, restaurer, fermer la fenêtre agrandie, la déplacer vers un espace caché, vers l'autre écran, la ramener) ;
   halo des espaces identique à l'ancien code ; aucun avertissement nouveau.
+- Revue (Antigravity, sous-agent `code-reviewer`, `docs/DEVELOPMENT.md` § « Revue de code selon le harness ») : aucun défaut
+  bloquant. Constats de fraîcheur testés sur banc avant toute correction, non reproduits (Quickshell suit bien ces cas) :
+  client qui s'agrandit lui-même puis se ferme sur l'écran non focalisé, plein écran fermé hors focus, rafale de deux
+  déplacements, fenêtre ramenée puis restaurée aussitôt. Retenus : repaint du halo simplifié, couleur renommée
+  `Theme.module.layoutIndicator`, commentaire du `clip` corrigé. Non testé : espace de repli (perdu par Quickshell au démarrage)
+  agrandi ensuite, cas rare.
 - À tester à la main : `Super+Tab` sur les trois écrans, en mosaïque puis agrandi.
 
 ## Vue d'ensemble des fenêtres, Super (2026-12-11)

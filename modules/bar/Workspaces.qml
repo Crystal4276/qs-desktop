@@ -42,7 +42,7 @@ Item {
 
     implicitWidth: row.implicitWidth
     implicitHeight: row.implicitHeight
-    clip: true   // halo de l'espace focalisé
+    clip: true   // halos (espace affiché, indicateur) coupés aux limites du module
 
     Row {
         id: row
@@ -51,20 +51,20 @@ Item {
         // Indicateur d'agrandissement (Hyprland) : l'espace affiché sur cet écran contient-il une fenêtre agrandie (`Super+Tab`) ?
         // Le plein écran recouvre la barre : seul l'agrandissement se voit ici. Sous Sway, les onglets du mode `tabbed` le montrent.
         Item {
-            id: layout
+            id: indicator
 
             readonly property bool maximized: root.shown.some(w => w.visible && w.maximized)
 
             visible: Compositor.isHyprland
-            width: layoutGlyph.implicitWidth + 2 * Theme.bar.workspacePadding
+            width: indicatorGlyph.implicitWidth + 2 * Theme.bar.workspacePadding
             height: row.height
 
             GlowGlyph {
-                id: layoutGlyph
+                id: indicatorGlyph
                 anchors.centerIn: parent
-                text: layout.maximized ? Theme.icon.maximized : Theme.icon.tiled
-                color: Theme.module.layout
-                glow: layout.maximized
+                text: indicator.maximized ? Theme.icon.maximized : Theme.icon.tiled
+                color: Theme.module.layoutIndicator
+                glow: indicator.maximized
             }
         }
 
