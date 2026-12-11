@@ -356,13 +356,17 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
   exemple : pas d'en-têtes). Espaces de chaque écran d'après
   `Outputs.blocks`, vides compris, empilés ; une seule échelle, la plus grande qui fait tout tenir.
 - Miniature d'espace (`WorkspaceThumb.qml`) : fond d'écran de son écran (part d'un panorama comprise), pastille du numéro (verte
-  pour l'espace affiché sur chaque écran) ; clic sur le vide : l'espace est affiché (`Outputs.focus`).
+  pour l'espace affiché sur chaque écran) ; clic sur le vide : l'espace est affiché (`Outputs.focus`). Pendant un glisser-déposer,
+  seul l'espace cible survolé porte le cadre vert.
 - Fenêtre (`WindowThumb.qml`) à sa géométrie réelle, réduite à son espace ; maximisée ou plein écran parmi des tuiles : à sa
   place de tuile, déduite de ce que les autres ne couvrent pas (aucun des deux compositeurs ne la donne), aperçu à l'échelle
   des autres et coupé à cette place (Sway, espace affiché donc capturé : fenêtre ou conteneur plein écran gardé entier, les autres à sa place, cachées dessous
   comme des onglets) ; onglet ou membre de
   groupe caché sous celui affiché ; icône à cheval sur le bas ; survol ou sélection : cadre vert, grossissement, titre dessous
-  (gardé dans la largeur de l'espace). Aperçus : Hyprland, `ScreencopyView` du `Toplevel` (espaces cachés compris), en direct
+  (gardé dans la largeur de l'espace). Clic-glisser à la souris (seuil `Qt.styleHints.startDragDistance`) : déplace la fenêtre vers
+  un autre espace sans fermer la vue ni changer les espaces affichés (`Windows.moveToWorkspace` ; aperçu flottant en direct sous
+  Hyprland, tuile sous Sway ; si l'espace affiché de l'écran de la vue change sous Sway, passage en tuiles au lieu de l'image figée).
+  Échap ou relâchement hors d'un espace annule le geste sans fermer la vue. Aperçus : Hyprland, `ScreencopyView` du `Toplevel` (espaces cachés compris), en direct
   pendant l'ouverture seulement ; Sway (Quickshell 0.3.2 ne capture pas une fenêtre, `ext-image-capture-source` non géré) :
   l'espace affiché sur son écran montre la capture de l'écran (figée pour l'écran de la vue, prise juste avant l'affichage),
   fenêtres des espaces cachés en tuiles (icône, titre).

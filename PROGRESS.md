@@ -10,6 +10,28 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Vue d'ensemble : glisser-déposer entre espaces (2026-12-11)
+
+- Ta demande : déplacer une fenêtre vers un autre espace à la souris depuis la vue d'ensemble (choix : option A, ouverture habituelle
+  par Super seul puis simple clic-glisser sans maintenir Super, pour éviter les conflits avec `Super+clic` et `Super+touche`).
+- Interface (`modules/overview/OverviewWindow.qml`, `WorkspaceThumb.qml`, `WindowThumb.qml`) : seuil natif
+  `Qt.styleHints.startDragDistance` pour distinguer clic (focus + fermeture) et glisser-déposer (fenêtre source atténuée à
+  `unmatchedOpacity`, aperçu flottant en direct sous Hyprland ou tuile sous Sway, cadre vert sur le seul espace cible). La vue reste
+  ouverte après le dépôt (plusieurs réorganisations d'affilée possibles) ; relâcher sur l'espace d'origine, dans la marge ou appuyer
+  sur Échap pendant le geste annule sans fermer la vue. Sous Sway, un déplacement depuis ou vers l'espace figé de l'écran de la vue
+  bascule cet espace en tuiles au lieu de laisser une capture périmée. Aucune valeur graphique ajoutée (`Theme.overview` existant).
+- Compositeurs (`services/Windows.qml`, `moveToWorkspace`) : déplacement silencieux sans changer les espaces affichés ni le focus
+  (Hyprland : `hl.dsp.window.move({ …, follow = false })` ; Sway : `[con_id=…] move container to workspace number N`). Si l'espace
+  cible n'existe pas encore sur un autre écran, focalisation brève de cet écran dans la même commande atomique (avec `mouse_warping none`
+  et rétablissement de l'espace affiché sous Sway) : l'espace naît directement sur le bon écran avec la bonne géométrie des fenêtres
+  sous Hyprland (un `workspace.move` après coup laissait les coordonnées sur l'écran de départ).
+- Vérifié sur banc (`scripts/test-overview.py`) : Sway **39/39 PASS**, Hyprland **33/33 PASS** (espace existant, espace vide sur un
+  autre écran, espace vide sur le même écran, marge, Échap en cours puis fermeture, espaces affichés inchangés, vue à jour), aucun
+  avertissement QML nouveau ; captures en cours de glisser et après dépôt vérifiées sur les deux compositeurs. Bureau réel (Hyprland)
+  rechargé au même PID sans avertissement, IPC vérifiée.
+- À tester à la main : Super, clic-glisser d'une fenêtre vers un espace occupé et vers un espace vide d'un autre écran (Hyprland et
+  Sway), clic simple inchangé, Échap en cours de glisser.
+
 ## Indicateur d'agrandissement, Hyprland (2026-12-11)
 
 - Ta demande : sous Hyprland, rien ne montrait qu'une fenêtre était agrandie (`Super+Tab`) ; sous Sway, les onglets du mode

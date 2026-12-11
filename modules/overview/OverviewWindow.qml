@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Wayland
+import Quickshell.Widgets
 import qs.config
 import qs.services
 import qs.modules.bar
@@ -10,8 +11,9 @@ import qs.modules.wallpaper
 // Vue d'ensemble (Super ; docs/superpowers/specs/2026-12-11-overview-design.md) : plein écran sur l'écran focalisé, par-dessus
 // les barres ; une colonne par écran dans l'ordre physique, ses espaces empilés (WorkspaceThumb), fenêtres à leur place (WindowThumb).
 // Frappe : recherche (fenêtres non trouvées atténuées, sélection sur la première trouvée) ; Tab / Maj+Tab : suivante / précédente ;
-// flèches : la plus proche dans la direction ; Entrée ou clic : y aller ; clic sur le vide d'un espace : l'afficher ; Échap, Super
-// ou clic à côté : fermer. OverlayPopup : un seul popup, rien pendant le verrouillage, clic sur un autre écran.
+// flèches : la plus proche dans la direction ; Entrée ou clic : y aller ; glisser-déposer une fenêtre sur un autre espace : la déplacer
+// sans fermer la vue ; clic sur le vide d'un espace : l'afficher ; Échap, Super ou clic à côté : fermer. OverlayPopup : un seul popup,
+// rien pendant le verrouillage, clic sur un autre écran.
 OverlayPopup {
     id: root
 
@@ -21,6 +23,16 @@ OverlayPopup {
     property bool selectFocused: false   // à l'ouverture : la fenêtre focalisée, dès qu'elle est dans la liste (relue après l'ouverture)
     property string focusedId: ""        // Hyprland : fenêtre active à l'ouverture (Sway : lue dans l'arbre)
     property int frozenNumber: -1        // Sway : espace affiché sur l'écran de la vue à l'ouverture (seul capturé sur cet écran)
+    property var dragEntry: null         // fenêtre en cours de glisser-déposer (null au repos)
+    property point dragOffset: Qt.point(0, 0)
+    property point dragPos: Qt.point(0, 0)
+    readonly property bool dragging: dragEntry !== null
+    readonly property int dropWorkspace: {
+        if (!dragging)
+            return -1;
+        const ws = workspaceAt(dragPos);
+        return ws && ws.number !== dragEntry.workspace ? ws.number : -1;
+    }
 
     // Écrans dans l'ordre physique et en-têtes de position (aucun nom d'écran en dur).
     readonly property var outputs: Compositor.outputs.slice().sort((a, b) => a.x - b.x || a.y - b.y)
@@ -114,6 +126,8 @@ OverlayPopup {
     readonly property var selectedEntry: entries.find(e => e.window.id === selectedId) ?? null   // null : fenêtre fermée entre-temps
 
     onEntriesChanged: {
+        if (dragging && !entries.some(e => e.window.id === dragEntry.window.id))
+            cancelDrag();
         if (!selectFocused || entries.length === 0)
             return;
         const id = focusedEntryId();
@@ -137,6 +151,7 @@ OverlayPopup {
         screen = Outputs.focusedScreen();
         prepareOpen(null);   // les autres popups se ferment (OverlayPopup)
         input.text = "";
+        dragEntry = null;
         hoverFrom = null;
         frozenNumber = Compositor.workspaces.find(w => w.visible && w.output === screen?.name)?.number ?? -1;
         // Fenêtre focalisée lue avant l'affichage : la vue prend ensuite le clavier (Hyprland : plus de fenêtre active).
@@ -169,6 +184,8 @@ OverlayPopup {
     // fenêtre apparue sous le pointeur immobile (la fenêtre focalisée garde la sélection), ni les survols synthétiques de Qt
     // quand la scène change (Tab, aperçus) ; pas non plus une fenêtre écartée par la recherche.
     function hover(entry: var, at: point): void {
+        if (dragging)
+            return;
         if (hoverFrom === null) {
             hoverFrom = at;
             return;
@@ -178,6 +195,53 @@ OverlayPopup {
         hoverFrom = at;
         selectFocused = false;
         selectedId = entry.window.id;
+    }
+
+    function workspaceAt(at: point): var {
+        for (const column of layout.columns)
+            for (const ws of column.workspaces)
+                if (at.x >= ws.x && at.x <= ws.x + ws.width && at.y >= ws.y && at.y <= ws.y + ws.height)
+                    return ws;
+        return null;
+    }
+
+    function beginDrag(entry: var, pressAt: point, at: point): void {
+        let originX = 0, originY = 0;
+        for (const column of layout.columns)
+            for (const ws of column.workspaces)
+                if (ws.number === entry.workspace) {
+                    originX = ws.x + entry.x;
+                    originY = ws.y + entry.y;
+                }
+        dragOffset = Qt.point(pressAt.x - originX, pressAt.y - originY);
+        dragPos = at;
+        dragEntry = entry;
+        selectFocused = false;
+        selectedId = entry.window.id;
+    }
+
+    function updateDrag(at: point): void {
+        if (dragging)
+            dragPos = at;
+    }
+
+    function cancelDrag(): void {
+        dragEntry = null;
+    }
+
+    function finishDrag(at: point): void {
+        if (!dragging)
+            return;
+        const entry = dragEntry;
+        const target = workspaceAt(at);
+        dragEntry = null;
+        hoverFrom = at;
+        if (!target || target.number === entry.workspace)
+            return;
+        // Sway : l'espace affiché sur l'écran de la vue a une capture figée ; s'il change, passer en tuiles plutôt que garder une image périmée.
+        if (Compositor.isSway && (entry.workspace === frozenNumber || target.number === frozenNumber))
+            frozenNumber = -1;
+        Windows.moveToWorkspace(entry.window, target.number, target.output.name);
     }
 
     function show(): void {
@@ -237,6 +301,11 @@ OverlayPopup {
     }
 
     function handleKey(event: var): bool {
+        if (dragging) {
+            if (event.key === Qt.Key_Escape)
+                cancelDrag();
+            return true;
+        }
         switch (event.key) {
         case Qt.Key_Escape:
             close();
@@ -275,6 +344,7 @@ OverlayPopup {
     exclusionMode: ExclusionMode.Ignore
     frameItem: search
     onClosing: {
+        cancelDrag();
         showDelay.stop();
         input.text = "";
     }
@@ -432,11 +502,113 @@ OverlayPopup {
             frozen: modelData.output.name === root.screen?.name
             frozenNumber: root.frozenNumber
             pixelRatio: Compositor.outputs.find(o => o.name === root.screen?.name)?.scale ?? 1
+            dragging: root.dragging
+            draggedId: root.dragEntry?.window.id ?? ""
+            dropTarget: root.dropWorkspace === modelData.number
             onWindowClicked: entry => root.accept(entry)
             onWindowHovered: (entry, at) => root.hover(entry, at)
+            onWindowDragStarted: (entry, pressAt, at) => root.beginDrag(entry, pressAt, at)
+            onWindowDragMoved: at => root.updateDrag(at)
+            onWindowDragEnded: at => root.finishDrag(at)
+            onWindowDragCanceled: root.cancelDrag()
             onEmptyClicked: {
                 root.close();
                 Outputs.focus(modelData.number);
+            }
+        }
+    }
+
+    // Aperçu flottant de la fenêtre en cours de glisser-déposer (par-dessus toutes les miniatures).
+    // Hyprland : aperçu en direct + icône ; Sway (aucune capture de fenêtre) : tuile icône + titre, même depuis un espace affiché.
+    Item {
+        id: ghost
+
+        readonly property bool preview: Boolean(root.dragEntry?.window?.toplevel)
+
+        visible: root.dragging
+        z: 100
+        x: root.dragPos.x - root.dragOffset.x
+        y: root.dragPos.y - root.dragOffset.y
+        width: root.dragEntry?.width ?? 0
+        height: root.dragEntry?.height ?? 0
+        scale: Theme.overview.selectedScale
+
+        ClippingRectangle {
+            anchors.fill: parent
+            radius: Theme.overview.windowRadius
+            color: ghost.preview ? "transparent" : Theme.overview.tile
+            layer.enabled: root.dragging && ghost.width > 0 && ghost.height > 0
+            layer.effect: MultiEffect {
+                shadowEnabled: true
+                shadowColor: Theme.overview.shadow
+                blurMax: Theme.overview.shadowBlur
+            }
+
+            ScreencopyView {
+                readonly property var w: root.dragEntry?.window ?? null
+                width: w && w.width > 0 ? parent.width * (w.fullWidth ?? w.width) / w.width : parent.width
+                height: w && w.height > 0 ? parent.height * (w.fullHeight ?? w.height) / w.height : parent.height
+                visible: ghost.preview
+                captureSource: root.dragging && ghost.preview ? (w?.toplevel ?? null) : null
+                live: true
+            }
+
+            Column {
+                visible: !ghost.preview
+                anchors.centerIn: parent
+                width: parent.width
+                spacing: Theme.overview.captionGap
+
+                IconImage {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    implicitSize: Math.min(Theme.overview.tileIconSize, ghost.height / 2)
+                    source: root.dragging && !ghost.preview && root.dragEntry ? Icons.iconSource(root.dragEntry.window.icon) : ""
+                }
+
+                Text {
+                    width: parent.width - 2 * Theme.overview.pillPaddingH
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    horizontalAlignment: Text.AlignHCenter
+                    text: root.dragEntry ? (root.dragEntry.window.title || root.dragEntry.window.name) : ""
+                    font.family: Theme.font.text
+                    font.pointSize: Theme.overview.tilePt
+                    color: Theme.overview.tileText
+                    elide: Text.ElideRight
+                }
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            visible: !ghost.preview
+            radius: Theme.overview.windowRadius
+            color: "transparent"
+            border.width: Theme.overview.tileBorderWidth
+            border.color: Theme.overview.tileBorder
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -Theme.overview.selectedBorder
+            radius: Theme.overview.windowRadius + Theme.overview.selectedBorder
+            color: "transparent"
+            border.width: Theme.overview.selectedBorder
+            border.color: Theme.overview.current
+        }
+
+        Rectangle {
+            visible: ghost.preview
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: parent.height - height / 2
+            width: Theme.overview.iconSize + 2 * Theme.overview.iconPadding
+            height: width
+            radius: Theme.overview.iconRadius
+            color: Theme.overview.iconBackground
+
+            IconImage {
+                anchors.centerIn: parent
+                implicitSize: Theme.overview.iconSize
+                source: root.dragging && ghost.preview && root.dragEntry ? Icons.iconSource(root.dragEntry.window.icon) : ""
             }
         }
     }

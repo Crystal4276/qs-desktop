@@ -159,22 +159,51 @@ try:
         pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
         pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.6)
 
+    def drag(x0, y0, x1, y1, mid_shot=None, cancel_esc=False):
+        pointer.motion_absolute(ms(), int(x0) - box[0], int(y0) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
+        pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
+        steps = 6
+        for i in range(1, steps + 1):
+            xi = x0 + (x1 - x0) * i / steps
+            yi = y0 + (y1 - y0) * i / steps
+            pointer.motion_absolute(ms(), int(xi) - box[0], int(yi) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.05)
+        time.sleep(.25)
+        if mid_shot:
+            shoot(mid_shot)
+        if cancel_esc:
+            key("esc"); time.sleep(.15)
+            pointer.motion_absolute(ms(), int(x1) + 10 - box[0], int(y1) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.05)
+        pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.6)
+
     # Fenêtres GTK factices : deux sur le premier espace, une sur le deuxième, deux côte à côte sur le troisième.
     def focus_workspace(n):
         c(f"workspace number {n}") if kind == "sway" else c("dispatch", f"hl.dsp.focus({{ workspace = {n} }})")
         time.sleep(.3)
     def windows():
         if kind != "sway":
-            return [{"title": w["title"], "rect": (*w["at"], *w["size"]), "focused": w["focusHistoryID"] == 0}
+            return [{"title": w["title"], "workspace": w["workspace"]["id"], "rect": (*w["at"], *w["size"]), "focused": w["focusHistoryID"] == 0}
                     for w in json.loads(c("clients", "-j"))]
-        found, stack = [], [json.loads(c("-r", "-t", "get_tree"))]
+        found, stack = [], [(json.loads(c("-r", "-t", "get_tree")), None)]
         while stack:
-            node = stack.pop()
+            node, ws = stack.pop()
+            if node.get("type") == "workspace":
+                ws = node.get("num")
             if node.get("shell"):
                 r = node["rect"]
-                found.append({"title": node["name"], "rect": (r["x"], r["y"], r["width"], r["height"]), "focused": node["focused"]})
-            stack += node.get("nodes", []) + node.get("floating_nodes", [])
+                found.append({"title": node["name"], "workspace": ws, "rect": (r["x"], r["y"], r["width"], r["height"]), "focused": node["focused"]})
+            for ch in node.get("nodes", []) + node.get("floating_nodes", []):
+                stack.append((ch, ws))
         return found
+    def window_workspace(title):
+        return next((w["workspace"] for w in windows() if w["title"] == title), None)
+    def workspace_output(n):
+        if kind == "sway":
+            return next((w["output"] for w in json.loads(c("-r", "-t", "get_workspaces")) if w["num"] == n), None)
+        return next((w["monitor"] for w in json.loads(c("workspaces", "-j")) if w["id"] == n), None)
+    def visible_workspaces():
+        if kind == "sway":
+            return {w["output"]: w["num"] for w in json.loads(c("-r", "-t", "get_workspaces")) if w["visible"]}
+        return {m["name"]: m["activeWorkspace"]["id"] for m in json.loads(c("monitors", "-j")) if not m.get("disabled")}
     def active():
         return next((w["title"] for w in windows() if w["focused"]), None)
     def active_workspace():
@@ -336,6 +365,74 @@ try:
         click(pane["cx"], pane["cy"]); time.sleep(.8)
         check("onglets : clic sur l'onglet affiché", active() == "Left pane", active())
         c('[title="^Left pane"] focus; layout splith'); time.sleep(.3)
+
+    # Glisser-déposer d'une fenêtre vers un autre espace (existant, vide sur un autre écran, marge, Échap en cours).
+    focus_workspace(first)
+    blocks = json.loads(ipc("outputs", "blocks"))
+    first_out = workspace_output(first)
+    other_out, empty_other = next((o, n) for o, nums in blocks.items() if o != first_out for n in nums
+                                  if n not in (first, second, third, empty) and workspace_output(n) is None)
+    ipc("overview", "open"); time.sleep(.8)
+    vis_before = visible_workspaces()
+    data = view()
+    src = next(w for w in data["windows"] if w["title"] == "Notes beta")
+    dst_existing = next(w for w in data["workspaces"] if w["number"] == second)
+    drag(src["cx"], src["cy"], dst_existing["cx"], dst_existing["cy"], mid_shot="drag")
+    shoot("after-drag")
+    check("glisser-déposer (espace existant) : vue reste ouverte", is_open())
+    check("glisser-déposer (espace existant) : fenêtre déplacée", window_workspace("Notes beta") == second, window_workspace("Notes beta"))
+    check("glisser-déposer (espace existant) : vue à jour",
+          next((w["workspace"] for w in view()["windows"] if w["title"] == "Notes beta"), None) == second)
+    check("glisser-déposer (espace existant) : espaces affichés inchangés", visible_workspaces() == vis_before, visible_workspaces())
+
+    data = view()
+    src = next(w for w in data["windows"] if w["title"] == "Notes beta")
+    dst_empty = next(w for w in data["workspaces"] if w["number"] == empty_other)
+    drag(src["cx"], src["cy"], dst_empty["cx"], dst_empty["cy"])
+    time.sleep(.4)   # laisser le temps à Outputs.correctCreated s'il devait intervenir
+    check("glisser-déposer (espace vide, autre écran) : vue reste ouverte", is_open())
+    check("glisser-déposer (espace vide, autre écran) : fenêtre déplacée",
+          window_workspace("Notes beta") == empty_other, window_workspace("Notes beta"))
+    check("glisser-déposer (espace vide, autre écran) : espace sur son écran",
+          workspace_output(empty_other) == other_out, f"{workspace_output(empty_other)} au lieu de {other_out}")
+    check("glisser-déposer (espace vide, autre écran) : espaces affichés inchangés",
+          visible_workspaces() == vis_before, f"{visible_workspaces()} au lieu de {vis_before}")
+    check("glisser-déposer (espace vide, autre écran) : vue à jour",
+          next((w["workspace"] for w in view()["windows"] if w["title"] == "Notes beta"), None) == empty_other)
+
+    # Glisser-déposer vers un espace vide du même écran (focusedOutput) : espaces affichés inchangés.
+    data = view()
+    src = next(w for w in data["windows"] if w["title"] == "Terminal alpha")
+    dst_same_empty = next(w for w in data["workspaces"] if w["number"] == empty)
+    drag(src["cx"], src["cy"], dst_same_empty["cx"], dst_same_empty["cy"])
+    check("glisser-déposer (espace vide, même écran) : vue reste ouverte", is_open())
+    check("glisser-déposer (espace vide, même écran) : fenêtre déplacée",
+          window_workspace("Terminal alpha") == empty, window_workspace("Terminal alpha"))
+    check("glisser-déposer (espace vide, même écran) : espaces affichés inchangés",
+          visible_workspaces() == vis_before, f"{visible_workspaces()} au lieu de {vis_before}")
+    # Ramener Terminal alpha sur first.
+    data = view()
+    src = next(w for w in data["windows"] if w["title"] == "Terminal alpha")
+    dst_first = next(w for w in data["workspaces"] if w["number"] == first)
+    drag(src["cx"], src["cy"], dst_first["cx"], dst_first["cy"])
+
+    # Relâcher dans la marge : annulation, vue ouverte, fenêtre pas déplacée.
+    data = view()
+    src = next(w for w in data["windows"] if w["title"] == "Notes beta")
+    origin = layout[data["screen"]]
+    drag(src["cx"], src["cy"], origin["x"] + 10, origin["y"] + 10)
+    check("glisser-déposer (marge) : vue reste ouverte", is_open())
+    check("glisser-déposer (marge) : fenêtre inchangée", window_workspace("Notes beta") == empty_other, window_workspace("Notes beta"))
+
+    # Échap pendant le glisser : annule sans fermer la vue ; second Échap ferme.
+    data = view()
+    src = next(w for w in data["windows"] if w["title"] == "Notes beta")
+    dst_back = next(w for w in data["workspaces"] if w["number"] == first)
+    drag(src["cx"], src["cy"], dst_back["cx"], dst_back["cy"], cancel_esc=True)
+    check("Échap pendant glisser : vue reste ouverte", is_open())
+    check("Échap pendant glisser : fenêtre pas déplacée", window_workspace("Notes beta") == empty_other, window_workspace("Notes beta"))
+    key("esc"); time.sleep(.4)
+    check("Échap après annulation : vue fermée", not is_open())
 
     # Sway : espace déplacé à la main sur un autre écran : dans la colonne de cet écran, ses fenêtres comprises.
     if kind == "sway":

@@ -26,7 +26,7 @@ Idées et défauts connus hors du programme des phases. Rien ici n'est implémen
 - Titre de la fenêtre active / mode Sway dans la barre (retirés de `Compositor` faute de widget : à rétablir avec lui).
 - Notifications : relâcher les verrous d'image (`RetainableLock`, `Notifs.qml`) au rechargement, sans perdre l'historique ;
   retenus, ils gardent l'ancienne génération et bloquent l'IPC (`docs/DEVELOPMENT.md`, vu le 2026-12-11).
-- Vue d'ensemble (Super) : animations (ouverture, passage à une fenêtre), glisser-déposer d'une fenêtre vers un autre espace ;
+- Vue d'ensemble (Super) : animations (ouverture, passage à une fenêtre) ;
   aperçus des fenêtres sous Sway quand Quickshell gérera `ext-image-capture-source` (0.3.2 : Hyprland seulement).
 - Animations (ouverture des panneaux, menus, notifications, changement d'espace) avec `EasingCurve` et Qt Quick.
 - Effet verre : panneaux, menu et lanceur semi-transparents sur le fond d'écran flouté par Quickshell (`MultiEffect`) ; les fenêtres

@@ -18,12 +18,61 @@ Item {
     required property bool underCapture  // Sway, espace affiché : capture de l'écran dessous
     required property real captionWidth  // largeur maximale du titre
     required property bool framed        // sélection montrée sur la fenêtre (cadre, grossissement) ; seule dans son espace : sur l'espace
+    required property bool dragging      // glisser-déposer en cours dans la vue
+    required property bool dragged       // cette fenêtre est celle en cours de déplacement
 
     readonly property bool preview: entry.window.toplevel !== null && entry.window.toplevel !== undefined
     readonly property bool tile: !preview && !underCapture
 
     signal clicked
     signal hovered(point at)   // `at` : dans la vue
+    signal dragStarted(point pressAt, point at)
+    signal dragMoved(point at)
+    signal dragEnded(point at)
+    signal dragCanceled
+
+    property point pressPos: Qt.point(0, 0)
+    property bool wasDragged: false
+
+    function onPointerPressed(at: point): void {
+        pressPos = at;
+        wasDragged = false;
+    }
+
+    function onPointerMoved(pressed: bool, at: point): void {
+        if (!pressed) {
+            if (!root.dragging)
+                root.hovered(at);
+            return;
+        }
+        if (!wasDragged && Math.hypot(at.x - pressPos.x, at.y - pressPos.y) >= Qt.styleHints.startDragDistance) {
+            wasDragged = true;
+            root.dragStarted(pressPos, at);
+        } else if (wasDragged && root.dragged) {
+            root.dragMoved(at);
+        }
+    }
+
+    function onPointerReleased(inside: bool, at: point): void {
+        if (wasDragged) {
+            if (root.dragged)
+                root.dragEnded(at);
+        } else if (inside) {
+            root.clicked();
+        }
+        wasDragged = false;
+    }
+
+    function onPointerCanceled(): void {
+        if (root.dragged)
+            root.dragCanceled();
+        wasDragged = false;
+    }
+
+    Component.onDestruction: {
+        if (root.dragged)
+            root.dragCanceled();
+    }
 
     x: entry.x
     y: entry.y
@@ -31,9 +80,9 @@ Item {
     height: entry.height
     // Sélectionnée (cadre) : au-dessus des autres ; onglet ou membre de groupe caché : sous la fenêtre affichée à la même place
     // (qui prend le clic).
-    z: selected && framed ? 3 : entry.window.hidden ? 1 : 2
-    scale: selected && framed ? Theme.overview.selectedScale : 1
-    opacity: entry.matches ? 1 : Theme.overview.unmatchedOpacity
+    z: selected && framed && !dragging ? 3 : entry.window.hidden ? 1 : 2
+    scale: selected && framed && !dragging ? Theme.overview.selectedScale : 1
+    opacity: dragged ? Theme.overview.unmatchedOpacity : entry.matches ? 1 : Theme.overview.unmatchedOpacity
 
     ClippingRectangle {
         anchors.fill: parent
@@ -92,7 +141,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -Theme.overview.selectedBorder
-        visible: root.selected && root.framed
+        visible: root.selected && root.framed && !root.dragging
         radius: Theme.overview.windowRadius + Theme.overview.selectedBorder
         color: "transparent"
         border.width: Theme.overview.selectedBorder
@@ -102,8 +151,10 @@ Item {
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
-        onPositionChanged: mouse => root.hovered(mapToItem(null, mouse.x, mouse.y))
-        onClicked: root.clicked()
+        onPressed: mouse => root.onPointerPressed(mapToItem(null, mouse.x, mouse.y))
+        onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
+        onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))
+        onCanceled: root.onPointerCanceled()
     }
 
     // Icône : à cheval sur le bas (sous la tuile, qui la montre déjà en grand : absente).
@@ -126,14 +177,16 @@ Item {
         MouseArea {
             anchors.fill: parent
             hoverEnabled: true
-            onPositionChanged: mouse => root.hovered(mapToItem(null, mouse.x, mouse.y))
-            onClicked: root.clicked()
+            onPressed: mouse => root.onPointerPressed(mapToItem(null, mouse.x, mouse.y))
+            onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
+            onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))
+            onCanceled: root.onPointerCanceled()
         }
     }
 
     // Titre centré sous la fenêtre, gardé dans la largeur de l'espace (fenêtre au bord d'un écran).
     Rectangle {
-        visible: root.selected
+        visible: root.selected && !root.dragging
         x: Math.max(-root.x, Math.min((root.width - width) / 2, root.captionWidth - root.x - width))
         y: (root.tile ? parent.height : icon.y + icon.height) + Theme.overview.captionGap
         width: caption.width + 2 * Theme.overview.pillPaddingH
@@ -154,7 +207,7 @@ Item {
 
         MouseArea {
             anchors.fill: parent
-            onClicked: root.clicked()
+            onClicked: if (!root.dragging) root.clicked()
         }
     }
 }

@@ -127,6 +127,42 @@ Singleton {
         Compositor.hyprlandBatch(calls, "fenêtre choisie");
     }
 
+    // Déplace la fenêtre vers l'espace `workspace` sans changer d'espace affiché ni de focus (glisser-déposer de la vue).
+    // Espace inexistant sur un autre écran (`output`) : cet écran est focalisé le temps du déplacement pour que l'espace y naisse
+    // directement (avec la bonne géométrie de ses fenêtres sous Hyprland, et sans basculer l'espace affiché sous Sway).
+    function moveToWorkspace(w: var, workspace: int, output: string): void {
+        if (!w || w.workspace === workspace)
+            return;
+        const from = Compositor.focusedOutput;
+        const exists = Compositor.workspaces.some(s => s.number === workspace);
+        const switchOutput = !exists && output !== "" && output !== from;
+        if (Compositor.isSway) {
+            const move = `[con_id=${w.id}] move container to workspace number ${workspace}`;
+            if (!switchOutput) {
+                I3.dispatch(move);
+                return;
+            }
+            const shown = Compositor.workspaces.find(s => s.visible && s.output === output)?.number;
+            const commands = ["mouse_warping none", `focus output ${Compositor.luaString(output)}`, move];
+            if (shown !== undefined && shown !== workspace)
+                commands.push(`workspace number ${shown}`);
+            if (from !== "")
+                commands.push(`focus output ${Compositor.luaString(from)}`);
+            commands.push("mouse_warping output");
+            I3.dispatch(commands.join("; "));
+            return;
+        }
+        if (Compositor.isHyprland) {
+            const calls = [];
+            if (switchOutput)
+                calls.push(`hl.dsp.focus({ monitor = ${Compositor.luaString(output)} })`);
+            calls.push(`hl.dsp.window.move({ window = "address:0x${w.id}", workspace = ${workspace}, follow = false })`);
+            if (switchOutput && from !== "")
+                calls.push(`hl.dsp.focus({ monitor = ${Compositor.luaString(from)} })`);
+            Compositor.hyprlandBatch(calls, "fenêtre déplacée");
+        }
+    }
+
     // Fenêtres ouvertes, fermées, déplacées relues : Sway, vue ouverte (arbre, titres compris : Compositor.watchTitles) ;
     // Hyprland, toujours (lastIpcObject à jour dès l'ouverture ; un événement par fenêtre, pas par titre). Sans événement
     // d'Hyprland (redimensionnement, membre actif d'un groupe) : relu à l'ouverture, juste après l'affichage.
