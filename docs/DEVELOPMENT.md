@@ -276,6 +276,10 @@ Construite sur le laptop (2026-11-11) pour `plymouth-setup.sh` en mode UKI, dans
   restauration de l'historique.
 - `qs kill` moins d'une seconde après un rechargement à chaud peut planter (deux générations du moteur) : rapport dans
   `~/.cache/quickshell/crashes/`, sans gravité.
+- « Not ready to accept queries yet » qui dure après un rechargement : l'IPC ne répond que s'il ne reste qu'une génération
+  (`EngineGeneration::currentGeneration`). Une notification à image de l'historique (`RetainableLock` de `Notifs.qml`) garde
+  l'ancienne en vie : tous les raccourcis par `qs ipc` sont alors inopérants. Remède : `scripts/desktop.sh restart` (vide
+  l'historique des notifications ; demander d'abord). Éviter les rechargements en rafale sur le bureau réel.
 - Pendant le démontage d’un rechargement, Quickshell interrompt l’ancien moteur avant de détruire ses singletons.
   Un signal natif peut encore invalider une liaison : son résultat devient `undefined` sans exécuter son repli `??`.
   Pour les valeurs concernées, `Bluez.busy` et le titre suivi par `FileOps` sont conservés et actualisés par les gestionnaires
