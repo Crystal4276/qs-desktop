@@ -34,19 +34,24 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 
 - Ta demande : Alt+Tab (Alt+Maj+Tab à rebours) passe à la fenêtre suivante de l'espace ; si la fenêtre active est agrandie,
   la suivante prend l'agrandissement. Natif, sans script ni Quickshell.
-- Hyprland (`dotfiles/hypr/lua/binds.lua`) : `hl.dsp.window.cycle_next` dans un `hl.bind` en fonction. `cycle_next` ignore les
-  fenêtres pavées cachées derrière une fenêtre agrandie (focus bloqué ; première version refusée par toi pour ça : mes essais
-  utilisaient des dialogues flottants, que `cycle_next` atteint) ; `misc.on_focus_under_fullscreen` n'y change rien (0 bloque,
-  1 et 2 perdent l'agrandissement, vérifié sur banc). Hyprland n'ayant pas d'action native pour ça, la fonction `cycle(forward)`
-  restaure la fenêtre agrandie, passe à la suivante puis réagrandit (plein écran de même) ; groupes à onglets et option à 2
-  écartés (ton choix).
-- Sway (`dotfiles/sway/config`) : `focus next` / `focus prev` ; en onglets (`$mod+Tab`, l'agrandissement de Sway), onglet suivant,
-  disposition conservée.
-- Vérifié sur banc : Hyprland imbriqué, 3 fenêtres GTK pavées (mosaïque, agrandie avec tour complet dans les deux sens, plein
-  écran, fenêtre seule agrandie qui le reste, espace vide) ; Sway headless (mosaïque, onglets, dans les deux sens) ; `luac -p`,
-  `sway -C`. Hyprland réel : config rechargée sans erreur, logique jouée par `hyprctl eval` sur l'espace affiché (fenêtre
-  agrandie passée à la suivante, puis retour à l'état initial).
-- À tester à la main : Alt+Tab et Alt+Maj+Tab sous Hyprland (mosaïque puis agrandi) et sous Sway (mosaïque puis onglets).
+- Hyprland (`dotfiles/hypr/lua/binds.lua`) : `hl.dsp.window.cycle_next` dans un `hl.bind` en fonction. Sous une fenêtre agrandie,
+  `cycle_next` seul ne convient pas (première version refusée par toi : mes essais utilisaient des dialogues flottants) :
+  focus refusé avec `misc.on_focus_under_fullscreen = 0`, agrandissement perdu avec 1 ou 2 (vérifié sur banc, 0.57.2). Pas
+  d'action native : la fonction `cycle(forward)` restaure la fenêtre agrandie, passe à la fenêtre pavée suivante puis
+  réagrandit ; groupes à onglets et option à 2 écartés (ton choix). Plein écran (`Super+F`) laissé à `cycle_next` natif.
+- Sway (`dotfiles/sway/config`) : `focus next` / `focus prev`, sans répétition ; en onglets (`$mod+Tab`, l'agrandissement de
+  Sway), onglet suivant, disposition conservée. `focus_wrapping workspace` : au bord, bouclage dans l'espace au lieu de passer
+  à l'écran voisin. Conteneurs imbriqués : le cycle tourne dans le conteneur le plus interne (sémantique de Sway).
+- Revue en boucle (Antigravity, sous-agent `code-reviewer`), passe 1 — reproduits puis corrigés : sous Sway multi-écran,
+  `focus prev` depuis la première fenêtre passait à l'écran voisin ; sous Hyprland, une flottante de l'espace recevait
+  l'agrandissement (cycle limité aux pavées quand une fenêtre est agrandie) ; plein écran retiré puis rendu à chaque appui
+  (limité à l'agrandissement, ta demande). Non reproduits : focus bloqué depuis une flottante au-dessus d'une fenêtre
+  agrandie ; focus rendu par un mouvement de souris après Alt+Tab (`follow_mouse`, au pointeur simulé seulement).
+- Vérifié sur banc : Hyprland imbriqué, 3 fenêtres GTK pavées et une flottante (mosaïque, agrandie avec tour complet dans les deux
+  sens, focus sur la flottante, plein écran, fenêtre seule agrandie qui le reste, espace vide) ; Sway headless à 1 et 2 sorties
+  (mosaïque, onglets, bords, dans les deux sens) ; `luac -p`, `sway -C`. Hyprland réel : config rechargée sans erreur.
+- À tester à la main : Alt+Tab et Alt+Maj+Tab sous Hyprland (mosaïque puis agrandi ; puis bouger la souris : le focus doit
+  rester) et sous Sway (mosaïque puis onglets, au bord de l'écran central).
 
 ## Vue d'ensemble des fenêtres, Super (2026-12-11)
 

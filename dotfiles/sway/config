@@ -127,9 +127,11 @@
 
     # Toggle window maximize
     bindsym $mod+Tab layout toggle tabbed split
-    # Fenêtre suivante / précédente du conteneur (en onglets : onglet suivant, l'« agrandissement » est conservé)
-    bindsym Mod1+Tab focus next
-    bindsym Mod1+Shift+Tab focus prev
+    # Fenêtre suivante / précédente du conteneur (en onglets : onglet suivant, l'« agrandissement » est conservé). Bouclage dans
+    # l'espace : sinon, au bord, `focus next/prev` passe à l'écran voisin. Sans répétition, comme sous Hyprland.
+    focus_wrapping workspace
+    bindsym --no-repeat Mod1+Tab focus next
+    bindsym --no-repeat Mod1+Shift+Tab focus prev
 
 # Utilities:
     # Volume et micro, avec OSD
