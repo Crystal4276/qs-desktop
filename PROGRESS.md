@@ -38,8 +38,23 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
      avec garde `no_anim` 100 ms factorisée dans `hyprlandNoAnim` sous Hyprland, `[con_id=…] swap container with con_id …` sous Sway,
      relecture 30 ms plus tard car aucun des deux compositeurs n'émet d'événement `move` sur un swap ; cadre vert `swapTarget` sur
      la fenêtre cible pendant le glisser, Échap annule).
+- Revue de code en boucle (`cf39f9f..54219f8`, 3 passes sur sous-agents `code-reviewer` indépendants) :
+  - **Passe 1 (`3aa342e`)** — reproduits sur `80b4299` puis corrigés : décodage inutile des fonds d'écran vue fermée (`showWallpaper`
+    conditionné à `active && !loading`), attente de `Windows.loading` avant `tryShow()` sous Sway, survol d'un espace vide ignoré
+    pendant une recherche active (ne détourne plus `Entrée`), `hoverFrom = dragPos` dans `cancelDrag()` (plus de vol de highlight sur
+    `Échap` sans mouvement), `clearPendingShow()` + réutilisation d'`OverlayPopup.keyboardActive` (suppression de `focusProbe`
+    dupliqué) et vérification d'existence dans `Windows.show`, garde `pendingDropId` sur le survol et `held` sur la saisie, emprise
+    tuilée conditionnée à ≥ 85 % de `validArea` (fenêtre pseudo-tuilée `Super+P` plus étirée), filet `Windows.sync()` dans
+    `dropHoldTimer`, tests étendus (échange asymétrique 3 fenêtres avec animations, recherche + survol vide, Échap sans mouvement,
+    fenêtre pseudo-tuilée). Sway **58/58 PASS**, Hyprland **68/68 PASS**.
+  - **Passe 2 (`54219f8`)** — reproduits sur `3aa342e` puis corrigés : `Windows.refreshing` dédié à la lecture initiale `refresh()`
+    (supprime le clignotement / déchargement des 8 espaces vides à chaque `windowEvent` sous Sway : 17 chutes → 0), `pressActive`
+    dans `WindowThumb` (évite un clic ou faux glisser après appui pendant `held`), `frozenNumber` filtré sur `!w.empty` (évite une
+    capture récursive de la vue si une fenêtre apparaît sur un espace vide affiché sous Sway). Sway **58/58 PASS**, Hyprland **68/68
+    PASS**.
+  - **Passe 3** : **APPROVE** — 0 défaut bloquant, important ou mineur (2 remarques négligeables seulement).
 - Vérifié sur banc (`scripts/test-overview.py`, `on_focus_under_fullscreen = 0` aligné sur `dotfiles/hypr/lua/input.lua`) : Sway
-  **56/56 PASS**, Hyprland **63/63 PASS** (0 coupure screencopy sur déplacements et échanges avec animations activées, test de
+  **58/58 PASS**, Hyprland **68/68 PASS** (0 coupure screencopy sur déplacements et échanges avec animations activées, test de
   robustesse 10/10 bascules maximisées consécutives, captures vérifiées sur les deux compositeurs), 0 avertissement QML nouveau.
   Bureau réel (Hyprland) rechargé au même PID sans avertissement, IPC vérifiée.
 - À tester à la main : passage du pointeur d'une fenêtre vers un espace vide, rendu des espaces occupés/vides et des pastilles de
