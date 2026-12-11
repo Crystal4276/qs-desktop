@@ -60,7 +60,7 @@ try:
         c("exec", f"echo $WAYLAND_DISPLAY > {work}/wayland")
         env["WAYLAND_DISPLAY"] = until(lambda: (work / "wayland").read_text().strip())
         outs = sorted(o["name"] for o in json.loads(c("-r", "-t", "get_outputs")))
-        for name, mode, scale, pos in zip(outs, ["3840x2160", "3440x1440", "3840x2160"], [1.5, 1, 1.5], ["0 0", "2560 0", "6000 0"]):
+        for name, mode, scale, pos in zip(outs, ["3840x2160", "3440x1440", "3840x2160"], [1.5, 1, 1.5], ["500 0", "3060 0", "6500 0"]):
             c(f"output {name} mode {mode} scale {scale} pos {pos}")
         workspaces = (1, 4, 7, 3)   # premier, deuxième, troisième (2 fenêtres), vide
     else:
@@ -74,7 +74,7 @@ try:
         signature = until(lambda: list((runtime / "hypr").glob("*/.socket.sock")))[0].parent.name
         env.update(HYPRLAND_INSTANCE_SIGNATURE=signature, WAYLAND_DISPLAY=until(lambda: [p for p in runtime.glob("wayland-*") if p.is_socket()])[0].name)
         time.sleep(1)
-        for w in json.loads(run("hyprctl", "clients", "-j", env=parent)):
+        for w in json.loads(run("hyprctl", "clients", "-j", env=parent)) if parent.get("HYPRLAND_INSTANCE_SIGNATURE") else []:
             if w["pid"] == session.pid:
                 run("hyprctl", "dispatch", f'hl.dsp.window.move({{window="address:{w["address"]}",workspace="special:qs-overview-test",follow=false}})', env=parent)
         c = lambda *a: run("hyprctl", *a, env=env)
@@ -150,10 +150,12 @@ try:
     else:
         c("eval", f'hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("{toggle}"), {{ release = true }}); hl.bind("SUPER + W", hl.dsp.exec_cmd("true"))')
         layout = {m["name"]: {"x": m["x"], "y": m["y"], "width": m["width"], "height": m["height"]} for m in json.loads(c("monitors", "-j"))}
-    extent = (max(r["x"] + r["width"] for r in layout.values()), max(r["y"] + r["height"] for r in layout.values()))
+    # Disposition qui ne commence pas forcément en 0 (Sway : écran de gauche décalé, comme un écran éteint à gauche).
+    box = (min(r["x"] for r in layout.values()), min(r["y"] for r in layout.values()))
+    extent = (max(r["x"] + r["width"] for r in layout.values()) - box[0], max(r["y"] + r["height"] for r in layout.values()) - box[1])
 
     def click(x, y):
-        pointer.motion_absolute(ms(), int(x), int(y), extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.2)
+        pointer.motion_absolute(ms(), int(x) - box[0], int(y) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.2)
         pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
         pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.6)
 
@@ -246,11 +248,18 @@ try:
     focus_workspace(first)
     ipc("overview", "open"); time.sleep(.8)
     target = next(item for item in view()["windows"] if item["title"] == "Outlook Inbox")
+    for dx in (0, 6):   # survol : sélection après un vrai mouvement
+        pointer.motion_absolute(ms(), int(target["cx"]) + dx - box[0], int(target["cy"]) - box[1], extent[0], extent[1]); pointer.frame()
+        display.roundtrip(); time.sleep(.3)
+    shoot("hover-single")
     click(target["cx"], target["cy"])
     check("clic sur une fenêtre : focus", active() == "Outlook Inbox", active())
     check(f"clic sur une fenêtre : espace {second}", active_workspace() == second, active_workspace())
     ipc("overview", "open"); time.sleep(.8)
     slot = next(item for item in view()["workspaces"] if item["number"] == empty)
+    pointer.motion_absolute(ms(), int(slot["cx"]) - box[0], int(slot["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip()
+    time.sleep(.4)
+    shoot("hover-empty")
     click(slot["cx"], slot["cy"])
     check(f"clic sur le vide : espace {empty} affiché", active_workspace() == empty, active_workspace())
 
@@ -273,6 +282,71 @@ try:
     key("esc"); time.sleep(.4)
     check("Échap : vue fermée", not is_open())
     check("Échap : focus inchangé", active() == before, active())
+
+    # Fenêtre ouverte pendant que la vue l'est : ajoutée à la vue.
+    ipc("overview", "open"); time.sleep(.8)
+    subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), "Late window", "late"], env=env,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        until(lambda: any(w["title"] == "Late window" for w in view()["windows"]), 8)
+        check("vue ouverte : fenêtre nouvelle ajoutée", True)
+    except TimeoutError:
+        check("vue ouverte : fenêtre nouvelle ajoutée", False, "absente")
+    ipc("overview", "close"); time.sleep(.3)
+
+    # Fenêtre maximisée à côté d'une autre : montrée à sa place de tuile, pas sur tout l'espace.
+    focus_workspace(third)
+    ipc("overview", "open"); time.sleep(.8)
+    tiled = next(w for w in view()["windows"] if w["title"] == "Left pane")
+    key("esc"); time.sleep(.3)
+    if kind == "sway":
+        c('[title="^Left pane"] fullscreen enable')
+    else:
+        c("dispatch", 'hl.dsp.focus({ window = "title:Left pane" })')
+        c("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })')
+    time.sleep(.5)
+    ipc("overview", "open"); time.sleep(.8)
+    pane = next(w for w in view()["windows"] if w["title"] == "Left pane")
+    for dx in (0, 6):   # survol (capture : aperçu coupé, pas écrasé)
+        pointer.motion_absolute(ms(), int(pane["cx"]) + dx - box[0], int(pane["cy"]) - box[1], extent[0], extent[1]); pointer.frame()
+        display.roundtrip(); time.sleep(.3)
+    shoot("maximized")
+    if kind == "sway":
+        # Sway, espace affiché : la capture montre la fenêtre plein écran sur tout l'espace ; gardée entière, voisines dessous.
+        data = view()
+        space = next(w for w in data["workspaces"] if w["number"] == third)
+        qemu = next(w for w in data["windows"] if w["title"] == "Windows 11 on QEMU")
+        check("plein écran, espace affiché : fenêtre entière", pane["width"] >= .95 * space["width"], f"{pane['width']:.0f} sur {space['width']:.0f}")
+        check("plein écran, espace affiché : voisine cachée dessous", all(abs(qemu[k] - pane[k]) <= 1 for k in ("x", "y", "width", "height")),
+              f"{[round(qemu[k]) for k in ('x', 'y', 'width', 'height')]}")
+        click(qemu["cx"], qemu["cy"]); time.sleep(.5)
+        check("plein écran, espace affiché : clic sur la fenêtre plein écran", active() == "Left pane", active())
+    else:
+        check("fenêtre maximisée : place de tuile", all(abs(pane[k] - tiled[k]) <= 3 for k in ("x", "y", "width", "height")),
+              f"{[round(pane[k]) for k in ('x', 'y', 'width', 'height')]} au lieu de {[round(tiled[k]) for k in ('x', 'y', 'width', 'height')]}")
+    key("esc"); time.sleep(.3)
+    c('[title="^Left pane"] fullscreen disable') if kind == "sway" else c("dispatch", 'hl.dsp.window.fullscreen({ mode = "maximized" })')
+    time.sleep(.3)
+
+    # Sway : onglets : un clic sur l'onglet affiché y va (les onglets cachés, à la même place, sont dessous).
+    if kind == "sway":
+        c('[title="^Left pane"] focus; layout tabbed'); time.sleep(.5)
+        ipc("overview", "open"); time.sleep(.8)
+        pane = next(w for w in view()["windows"] if w["title"] == "Left pane")
+        click(pane["cx"], pane["cy"]); time.sleep(.8)
+        check("onglets : clic sur l'onglet affiché", active() == "Left pane", active())
+        c('[title="^Left pane"] focus; layout splith'); time.sleep(.3)
+
+    # Sway : espace déplacé à la main sur un autre écran : dans la colonne de cet écran, ses fenêtres comprises.
+    if kind == "sway":
+        focus_workspace(second)
+        c(f"move workspace to output {outs[1]}"); time.sleep(.3)
+        ipc("overview", "open"); time.sleep(.8)
+        data = view()
+        x = {w["number"]: w["x"] for w in data["workspaces"]}
+        check(f"espace {second} déplacé : colonne de son écran", x[second] == x[first], x)
+        check(f"espace {second} déplacé : fenêtre présente", any(w["title"] == "Outlook Inbox" for w in data["windows"]))
+        key("esc"); time.sleep(.3)
 
     print("--- WARN / ERROR de Quickshell ---")
     print("\n".join(l for l in (work / "qs.log").read_text().splitlines() if " WARN" in l or "ERROR" in l) or "(aucun)")

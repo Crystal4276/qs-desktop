@@ -352,24 +352,31 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
   ferment (`OverlayPopup`). IPC `overview toggle|open|close|isOpen|rects` (`rects` : géométrie, pour le test).
 - Plein écran sur l'écran focalisé, barres comprises (couche Overlay, `ExclusionMode.Ignore`) : fond d'écran flouté sous un voile
   (comme le verrouillage), recherche en haut, une colonne par écran dans l'ordre physique, en-têtes de position calculés
-  (aucun nom d'écran : 2 écrans Left/Right, 3 Left/Center/Right, plus : Center 1…N). Espaces de chaque écran d'après
+  (aucun nom d'écran : 2 écrans Left/Right, 3 Left/Center/Right, plus : Center 1…N ; écrans pas en rangée, empilés par
+  exemple : pas d'en-têtes). Espaces de chaque écran d'après
   `Outputs.blocks`, vides compris, empilés ; une seule échelle, la plus grande qui fait tout tenir.
-- Miniature d'espace (`WorkspaceThumb.qml`) : fond d'écran de son écran (part d'un panorama comprise), pastille du numéro, bord
-  vert pour l'espace focalisé ; clic sur le vide : l'espace est affiché (`Outputs.focus`).
-- Fenêtre (`WindowThumb.qml`) à sa géométrie réelle, réduite à son espace ; icône à cheval sur le bas ; survol ou sélection :
-  cadre vert, grossissement, titre dessous. Aperçus : Hyprland, `ScreencopyView` du `Toplevel` (espaces cachés compris), en direct
+- Miniature d'espace (`WorkspaceThumb.qml`) : fond d'écran de son écran (part d'un panorama comprise), pastille du numéro (verte
+  pour l'espace affiché sur chaque écran) ; clic sur le vide : l'espace est affiché (`Outputs.focus`).
+- Fenêtre (`WindowThumb.qml`) à sa géométrie réelle, réduite à son espace ; maximisée ou plein écran parmi des tuiles : à sa
+  place de tuile, déduite de ce que les autres ne couvrent pas (aucun des deux compositeurs ne la donne), aperçu à l'échelle
+  des autres et coupé à cette place (Sway, espace affiché donc capturé : fenêtre ou conteneur plein écran gardé entier, les autres à sa place, cachées dessous
+  comme des onglets) ; onglet ou membre de
+  groupe caché sous celui affiché ; icône à cheval sur le bas ; survol ou sélection : cadre vert, grossissement, titre dessous
+  (gardé dans la largeur de l'espace). Aperçus : Hyprland, `ScreencopyView` du `Toplevel` (espaces cachés compris), en direct
   pendant l'ouverture seulement ; Sway (Quickshell 0.3.2 ne capture pas une fenêtre, `ext-image-capture-source` non géré) :
   l'espace affiché sur son écran montre la capture de l'écran (figée pour l'écran de la vue, prise juste avant l'affichage),
   fenêtres des espaces cachés en tuiles (icône, titre).
 - Clavier : la frappe cherche (titre, nom, app_id ; « -mot » exclut ; fenêtres non trouvées atténuées, sélection sur la première
   trouvée) ; Tab / Maj+Tab ; flèches : la plus proche dans la direction ; Entrée ou clic : focus, espace affiché, pointeur au
-  centre (Sway : `mouse_warping container` le temps du focus ; Hyprland : `hl.dsp.cursor.move`, `no_warps` gardé). À
+  centre (Sway : `seat - cursor set`, `mouse_warping` intact ; Hyprland : `hl.dsp.cursor.move`, `no_warps` gardé). À
   l'ouverture : la fenêtre focalisée sélectionnée.
-- `services/Windows.qml` : fenêtres des espaces numérotés (ni scratchpad ni espaces spéciaux), géométrie relative à l'écran ;
-  nom et icône par `DesktopEntries.heuristicLookup(app_id)` (idée du dock d'Omarchy). Sous Sway, arbre relu à chaque ouverture
-  (`swaymsg -t get_tree` : `Quickshell.I3` ne suit pas les fenêtres) ; sous Hyprland, `Quickshell.Hyprland`.
+- `services/Windows.qml` : fenêtres des espaces numérotés (ni scratchpad ni espaces spéciaux ; un espace hors des 9 de
+  `Outputs.blocks`, créé à la main, n'a pas de miniature), géométrie relative à l'écran ; nom et icône par
+  `DesktopEntries.heuristicLookup(app_id)` (idée du dock d'Omarchy). Sous Sway, arbre relu à l'ouverture et, vue ouverte, sur
+  les événements de fenêtres, titres compris (`swaymsg -t get_tree` : `Quickshell.I3` ne suit pas les fenêtres) ; sous
+  Hyprland, `Quickshell.Hyprland`, géométrie relue sur les événements de fenêtres même vue fermée (à jour dès l'ouverture).
 - `ScriptModel` (clés : numéro d'espace, id de fenêtre) : miniatures, images et captures gardées quand la disposition est
-  recalculée. Test : `scripts/test-overview.py`.
+  recalculée ; fond flouté gardé chargé après la première ouverture. Test : `scripts/test-overview.py`.
 
 ### 7.4 Menu d'applications (`modules/menus/AppMenu.qml`, bouton Arch)
 

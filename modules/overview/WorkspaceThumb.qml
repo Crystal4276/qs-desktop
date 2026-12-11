@@ -15,12 +15,22 @@ Item {
     required property var workspace       // { number, x, y, width, height, output } (OverviewWindow.layout)
     required property var entries         // fenêtres de cet espace (OverviewWindow.entries)
     required property string selectedId
-    required property bool active         // vue ouverte
+    required property bool active         // vue ouverte (ou sur le point de l'être) : captures en cours
     required property bool frozen         // écran de la vue (capture d'une seule image, avant l'affichage)
+    required property int frozenNumber    // espace affiché sur cet écran à l'ouverture
+    required property real pixelRatio     // échelle de l'écran de la vue (images décodées à sa taille)
 
     readonly property var info: Compositor.workspaces.find(w => w.number === workspace.number) ?? null
-    readonly property bool current: info?.focused ?? false
-    readonly property bool screenCapture: Compositor.isSway && (info?.visible ?? false)
+    readonly property bool shown: info?.visible ?? false   // affiché sur son écran (un par écran) : pastille verte
+    // Bord de sélection sur l'espace : vide survolé, ou fenêtre seule visible (sélectionnée, ou vide autour d'elle survolé ;
+    // rendu plus net qu'un cadre sur une fenêtre qui le remplit ; onglets cachés dessous comptés avec elle). Plusieurs fenêtres
+    // visibles : sélection sur les fenêtres seulement.
+    readonly property int visibleCount: entries.filter(e => !e.window.hidden).length
+    readonly property bool highlighted: visibleCount <= 1 && emptyArea.containsMouse
+        || visibleCount === 1 && entries.some(e => e.window.id === selectedId)
+    // Sway : espace affiché sur son écran ; sur l'écran de la vue, celui de l'ouverture seulement (affiché ensuite : la capture
+    // montrerait la vue elle-même, tuiles à la place).
+    readonly property bool screenCapture: Compositor.isSway && (info?.visible ?? false) && (!frozen || workspace.number === frozenNumber)
     readonly property var wallpaper: Wallpapers.forOutput(workspace.output, Compositor.outputs)
     // Surface couverte par l'image : l'écran, ou tous les écrans (panorama, recadré comme WallpaperView), en px logiques.
     readonly property var bounds: {
@@ -35,14 +45,12 @@ Item {
     }
 
     signal windowClicked(var entry)
-    signal windowHovered(var entry)
+    signal windowHovered(var entry, point at)
     signal emptyClicked
 
-    // Écran de la vue (Sway) : nouvelle image, prise avant l'affichage de la vue.
-    function capture(): void {
-        if (screenCapture && frozen)
-            screenView.captureFrame();
-    }
+    // Écran de la vue (Sway) : image prise à l'ouverture, avant l'affichage (ScreencopyView en prend une en créant son contexte,
+    // la source n'étant posée que vue ouverte : l'image est neuve).
+    readonly property bool captureReady: !(screenCapture && frozen) || screenView.hasContent
 
     x: workspace.x
     y: workspace.y
@@ -70,7 +78,7 @@ Item {
             height: root.bounds.height * k
             source: root.wallpaper?.kind === "panorama" ? Wallpapers.panorama.source : root.wallpaper?.source ?? ""
             fillMode: Image.PreserveAspectCrop
-            sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio), Math.ceil(height * Screen.devicePixelRatio))
+            sourceSize: Qt.size(Math.ceil(width * root.pixelRatio), Math.ceil(height * root.pixelRatio))
             asynchronous: true
             retainWhileLoading: true
         }
@@ -79,12 +87,14 @@ Item {
             id: screenView
             anchors.fill: parent
             visible: root.screenCapture
-            captureSource: root.screenCapture ? Quickshell.screens.find(s => s.name === root.workspace.output.name) ?? null : null
+            captureSource: root.screenCapture && root.active ? Quickshell.screens.find(s => s.name === root.workspace.output.name) ?? null : null
             live: root.active && !root.frozen
         }
 
         MouseArea {
+            id: emptyArea
             anchors.fill: parent
+            hoverEnabled: true
             onClicked: root.emptyClicked()
         }
     }
@@ -94,7 +104,19 @@ Item {
         radius: Theme.overview.radius
         color: "transparent"
         border.width: Theme.overview.border
-        border.color: root.current ? Theme.overview.current : Theme.overview.borderColor
+        border.color: Theme.overview.borderColor
+    }
+
+    // Bord de sélection autour de l'espace (comme le cadre d'une fenêtre) : aucune fenêtre ne le cache, les icônes à cheval sur
+    // le bas passent devant.
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -Theme.overview.selectedBorder
+        visible: root.highlighted
+        radius: Theme.overview.radius + Theme.overview.selectedBorder
+        color: "transparent"
+        border.width: Theme.overview.selectedBorder
+        border.color: Theme.overview.current
     }
 
     Repeater {
@@ -110,8 +132,9 @@ Item {
             active: root.active
             underCapture: root.screenCapture
             captionWidth: root.width
+            framed: root.visibleCount > 1
             onClicked: root.windowClicked(modelData)
-            onHovered: root.windowHovered(modelData)
+            onHovered: at => root.windowHovered(modelData, at)
         }
     }
 
@@ -121,8 +144,8 @@ Item {
         width: number.implicitWidth + 2 * Theme.overview.pillPaddingH
         height: number.implicitHeight + 2 * Theme.overview.pillPaddingV
         radius: Theme.squareSurfaceCorners ? 0 : height / 2
-        color: root.current ? Theme.overview.current : Theme.overview.numberBackground
-        z: 2
+        color: root.shown ? Theme.overview.current : Theme.overview.numberBackground
+        z: 5
 
         Text {
             id: number
@@ -131,7 +154,7 @@ Item {
             font.family: Theme.font.text
             font.pixelSize: Theme.overview.numberPx
             font.bold: true
-            color: root.current ? Theme.overview.currentNumberText : Theme.overview.numberText
+            color: root.shown ? Theme.overview.currentNumberText : Theme.overview.numberText
         }
     }
 }

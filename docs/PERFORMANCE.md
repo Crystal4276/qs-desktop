@@ -15,7 +15,9 @@ Référence : Sway, RTX 2080, trois écrans, Quickshell 0.3.2, Qt 6.12 (mesures 
 
 Mémoire : surtout les fonds décodés (décodés à l'échelle réelle de la sortie) et le pilote Nvidia (un contexte graphique par
 fenêtre) ; les objets QML pèsent ~25 Mo. Le QML est le levier du CPU au repos (largeurs fixes mesurées une fois, `WidthTexts`),
-pas de la mémoire.
+pas de la mémoire. Vue d'ensemble (Super) : son fond flouté reste chargé après la première ouverture (une copie de plus du
+fond de son écran, ~33 Mo pour un 4K à 1,5, plus le flou en mémoire graphique), pour ne pas montrer un fond uni à chaque
+ouverture.
 
 ## Réglages du processus (`scripts/qs-env.sh`)
 

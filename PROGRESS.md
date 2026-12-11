@@ -56,9 +56,49 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   pas d'icône. Régénérés depuis les modèles du dépôt comme le ferait `install.sh` (sans le lancer, à ta demande), anciens
   fichiers en `.bak-20261211-121318` à côté : WhatsApp a son icône ; Discord ouvre désormais `channels/@me` et l'aura une fois
   relancé (l'app_id de Chromium vient de l'URL au lancement).
+- Revue (2026-12-11), corrigé : ouverture en attente (Sway) annulée par Super, `overview close` ou un autre popup ; survol
+  d'une fenêtre écartée par la recherche sans effet ; la fenêtre apparue sous le pointeur immobile ne prend plus la sélection ;
+  espace déplacé à la main dans la colonne de son écran (test Sway) ; disposition calculée d'après l'écran, avant l'affichage,
+  et vue Sway affichée quand l'image de son écran est prête (300 ms au plus) ; bordures dans `Theme.overview`. Passe 2 : clic sur l'icône (sous la fenêtre) ; place du titre sous le dernier
+  espace d'une colonne ; captures Sway seulement vue ouverte (image de l'écran de la vue forcément neuve) ; survols
+  synthétiques de Qt sans effet ; « - » seul ignoré ; Maj+Tab sans sélection : la dernière ; banc Hyprland lançable hors
+  d'Hyprland. Passe 3 : sélection à la frappe d'après la nouvelle recherche ; survol lent pris en compte ; titre cliquable ;
+  liste des fenêtres calculée vue ouverte seulement ; fonds décodés à l'échelle de l'écran. Gardé : un clic sur une fenêtre
+  atténuée par la recherche y va (choix explicite). Passe 4 : sélection en attente sous Sway seulement ; sur l'écran de
+  la vue, seul l'espace affiché à l'ouverture est capturé (Super+N vue ouverte : tuiles) ; pas d'entrée de bureau devinée pour
+  un app_id vide ; liste relue sur les événements de fenêtres vue ouverte (Sway : signal `Compositor.windowEvent` de
+  l'écoute existante ; test « fenêtre nouvelle ajoutée ») ; espaces hors des 9 notés comme limite. Gardé : l'icône d'une
+  fenêtre au bas d'un espace déborde de 2 px sur le suivant (écart de 24 px validé). Passe 5 : fenêtre focalisée lue avant l'affichage et
+  attendue (Hyprland) tant que la relecture ne l'a pas ajoutée ; relecture aussi au plein écran, au changement d'écran d'un
+  espace, à l'ajout ou au retrait d'un écran ; relance Sway par `Qt.callLater`. Ta demande : espace survolé (hors fenêtres)
+  entouré du vert de sélection ; cadre de sélection ramené de 3 à 2 px ; fenêtre seule de son espace : sélection
+  montrée sur le bord de l'espace (ni cadre ni grossissement) ; plusieurs fenêtres : sélection sur les fenêtres seulement, pas
+  de bord d'espace au survol du vide ; plus de bord vert pour l'espace focalisé, pastille verte pour l'espace
+  affiché sur chaque écran ; fenêtre maximisée parmi des tuiles montrée à sa place de tuile (déduite, ni Sway ni Hyprland
+  ne la donnent ; test « place de tuile » ; aperçu à l'échelle des autres, coupé à la place, plus écrasé). Passe 6 : onglets Sway et groupes Hyprland, l'onglet affiché au-dessus (test
+  « onglets ») ; titre gardé dans la largeur de l'espace ; fond flouté gardé chargé (plus de fond uni à l'ouverture) ;
+  géométrie Hyprland relue même vue fermée ; titres Sway suivis vue ouverte ; pointeur Sway placé par `seat - cursor set`
+  (`mouse_warping` de la config plus touché) ; en-têtes seulement pour des écrans en rangée. Passe 7 : `cursor set` compté
+  depuis l'origine de la disposition (écran de gauche éteint ; banc Sway décalé de 500 px, contre-épreuve négative) ; onglet
+  affiché trouvé malgré une fenêtre flottante focalisée ; relecture Hyprland aux changements de groupe ; pas de bande
+  d'en-têtes sans en-têtes ; coût mémoire du fond gardé noté (`PERFORMANCE.md`). Gardé : redimensionnement et membre actif
+  d'un groupe sous Hyprland sans événement, relus à l'ouverture (un instant à l'ancienne place). Passe 8 : Sway, plein écran
+  sur l'espace affiché (capture de l'écran) gardé entier, voisines dessous (tests « plein écran, espace affiché »,
+  contre-épreuve négative) ; le reste vérifié sans défaut Ta remarque : bord de l'espace survolé dessiné autour de
+  l'espace et sous les fenêtres (l'icône d'une fenêtre seule passe devant). Passe 9 : voisines d'un plein écran Sway (fenêtre
+  ou conteneur) à sa place, cachées dessous comme des onglets (plus d'icône sur l'image, Tab ne les montre plus ailleurs) ;
+  bord d'espace et cadre d'après les fenêtres visibles. Gardé : espace affiché après l'ouverture sur l'écran de la vue
+  (montré en tuiles) avec un plein écran : voisines cachées quand même (rare). Passe 10 : plus aucun défaut important ;
+  plein écran global de Sway de nouveau compté. Gardés, négligeables : l'ombre d'une fenêtre qui touche presque le bord
+  assombrit un peu le bord vert de l'espace (Hyprland, tuiles Sway) ; le bord vert d'un espace survolé croise de 2 px le
+  bas d'une icône de l'espace au-dessus (déjà accepté pour l'icône elle-même). Après ces rechargements, IPC bloquée par une
+  notification à image retenue (piège connu, `DEVELOPMENT.md`) : bureau redémarré avec ton accord. Mesuré et
+  accepté tel quel (ta décision) : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue,
+  les compositeurs n'annulant « Super seul » que sur une autre touche.
 - À tester à la main : Super seul et Super+touche sous Hyprland et sous Sway ; sous Sway, capture des écrans (figée pour l'écran
   de la vue : la vue ne doit pas s'y voir) et tuiles des espaces cachés ; clic sur une fenêtre d'un autre écran (pointeur
-  amené dessus) ; recherche « Outlook », flèches ; fenêtres XWayland (classe comme nom) ; fluidité à l'ouverture.
+  amené dessus) ; recherche « Outlook », flèches ; fenêtres XWayland (classe comme nom) ; fluidité à l'ouverture ; fenêtre
+  maximisée (Super+Tab sous Hyprland) à côté d'autres : à sa place de tuile, grossie au survol sans couvrir l'espace.
 
 ## ZeroTier : liaison directe, Samba lent (2026-12-04)
 

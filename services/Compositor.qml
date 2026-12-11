@@ -124,6 +124,7 @@ Singleton {
     // Bounded, event-driven verification before placement, never polling at idle.
     property var workspaceSnapshot: []
     property bool snapshotDirty: false
+    property bool watchTitles: false   // Sway : titres suivis (windowEvent), vue d'ensemble ouverte (Windows)
     property int snapshotAttempts: 0
     signal workspaceSnapshotReady(bool success)
 
@@ -188,6 +189,9 @@ Singleton {
     // Hyprland : écran ajouté ou retiré, avant que `outputs` soit relu. Il a déjà déplacé les espaces (il ramène ceux d'un écran
     // rallumé) : ce qu'on lit jusque-là n'est plus la vue de l'utilisateur.
     signal outputsChanging
+
+    // Sway : fenêtre ouverte, fermée, déplacée, plein écran, ou espace changé d'écran (Windows relit l'arbre, vue ouverte).
+    signal windowEvent
 
     // Placement des espaces (docs/ARCHITECTURE.md § 3.2), en une seule commande :
     //   moves : [{ number, output }]  espaces existants à déplacer ;
@@ -668,7 +672,7 @@ Singleton {
         onIpcEvent: event => {
             // Changement de titre (fréquent : navigateur) : utile seulement si une activation est attendue, pas analysé sinon ; de focus
             // (à chaque fenêtre survolée) : aucun usage.
-            if (event.type === "window" && Date.now() > root.monitorPlacementDeadline && Date.now() > root.activationDeadline && /^\s*\{\s*"change"\s*:\s*"(title|focus)"/.test(event.data))
+            if (event.type === "window" && !root.watchTitles && Date.now() > root.monitorPlacementDeadline && Date.now() > root.activationDeadline && /^\s*\{\s*"change"\s*:\s*"(title|focus)"/.test(event.data))
                 return;
             const data = JSON.parse(event.data);
             // Fenêtre déjà urgente avant le clic : Sway n'envoie pas de nouvel « urgent » ; Chromium change alors d'onglet, donc
@@ -677,6 +681,8 @@ Singleton {
                     && !data.container.focused && root.takeActivation(data.container.app_id ?? ""))
                 I3.dispatch(`[con_id=${data.container.id}] focus`);
             if (event.type === "workspace") {
+                if (data.change === "move")   // vers un autre écran : géométrie de ses fenêtres changée
+                    root.windowEvent();
                 if (data.change === "init" && data.current)
                     root.workspaceCreated(data.current.num, data.current.output ?? "");
                 // Focus et visibilité relus après chaque événement d'espace : ceux que portent les événements sont souvent faux
@@ -686,9 +692,12 @@ Singleton {
             }
             if (["new", "title"].includes(data.change))
                 root.placeSwayMonitor(data.container);
-            // Ouverture, fermeture, déplacement : l'état vide des espaces change, I3 ne le relit pas de lui-même.
+            // Ouverture, fermeture, déplacement : l'état vide des espaces change, I3 ne le relit pas de lui-même ; la liste des
+            // fenêtres (Windows, vue ouverte) aussi.
             if (["new", "close", "move", "floating"].includes(data.change))
                 Qt.callLater(root.refreshWorkspaces);
+            if (["new", "close", "move", "floating", "fullscreen_mode"].includes(data.change) || root.watchTitles && data.change === "title")
+                root.windowEvent();
         }
     }
 
