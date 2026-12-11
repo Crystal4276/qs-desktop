@@ -47,7 +47,10 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   la vue, seul l'espace affiché à l'ouverture est capturé (Super+N vue ouverte : tuiles) ; pas d'entrée de bureau devinée pour
   un app_id vide ; liste relue sur les événements de fenêtres vue ouverte (Sway : signal `Compositor.windowEvent` de
   l'écoute existante ; test « fenêtre nouvelle ajoutée ») ; espaces hors des 9 notés comme limite. Gardé : l'icône d'une
-  fenêtre au bas d'un espace déborde de 2 px sur le suivant (écart de 24 px validé). Mesuré et
+  fenêtre au bas d'un espace déborde de 2 px sur le suivant (écart de 24 px validé). Passe 5 : fenêtre focalisée lue avant l'affichage et
+  attendue (Hyprland) tant que la relecture ne l'a pas ajoutée ; relecture aussi au plein écran, au changement d'écran d'un
+  espace, à l'ajout ou au retrait d'un écran ; relance Sway par `Qt.callLater`. Ta demande : espace survolé (hors fenêtres)
+  entouré du vert de sélection ; cadre de sélection ramené de 3 à 2 px. Mesuré et
   accepté tel quel (ta décision) : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue,
   les compositeurs n'annulant « Super seul » que sur une autre touche.
 - À tester à la main : Super seul et Super+touche sous Hyprland et sous Sway ; sous Sway, capture des écrans (figée pour l'écran

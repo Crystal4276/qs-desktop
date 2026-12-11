@@ -53,6 +53,11 @@ Singleton {
             Hyprland.refreshToplevels();
     }
 
+    // Fenêtre active (Hyprland, lue à l'ouverture de la vue, avant qu'elle prenne le clavier) ; "" sous Sway (arbre : `focused`).
+    function focusedId(): string {
+        return Compositor.isHyprland ? Hyprland.activeToplevel?.address ?? "" : "";
+    }
+
     // Recherche : tous les mots, sans casse, dans titre, nom et app_id ; « -mot » exclut.
     function matches(w: var, query: string): bool {
         const fields = [w.title, w.name, w.appId].map(f => f.toLowerCase());
@@ -86,7 +91,8 @@ Singleton {
     Connections {
         target: root.active && Compositor.isHyprland ? Hyprland : null
         function onRawEvent(event) {
-            if (["openwindow", "closewindow", "movewindowv2", "changefloatingmode", "fullscreen"].includes(event.name))
+            if (["openwindow", "closewindow", "movewindowv2", "changefloatingmode", "fullscreen", "moveworkspacev2", "monitoradded",
+                 "monitorremoved"].includes(event.name))
                 Qt.callLater(Hyprland.refreshToplevels);
         }
     }
@@ -106,7 +112,7 @@ Singleton {
         onExited: {
             if (root.treeAgain) {
                 root.treeAgain = false;
-                running = true;
+                Qt.callLater(() => swayTree.running = true);
             }
         }
         stdout: StdioCollector {

@@ -513,7 +513,7 @@ Singleton {
         readonly property color numberText: root.color.text
         readonly property color currentNumberText: root.color.crust
         readonly property int windowRadius: root.squareSurfaceCorners ? 0 : 8
-        readonly property int selectedBorder: 3
+        readonly property int selectedBorder: 2                           // cadre de sélection (fenêtre, espace survolé)
         readonly property real selectedScale: 1.03
         readonly property real unmatchedOpacity: 0.25
         readonly property int iconSize: 40                               // icône d'application, à cheval sur le bas de la fenêtre

@@ -251,6 +251,9 @@ try:
     check(f"clic sur une fenêtre : espace {second}", active_workspace() == second, active_workspace())
     ipc("overview", "open"); time.sleep(.8)
     slot = next(item for item in view()["workspaces"] if item["number"] == empty)
+    pointer.motion_absolute(ms(), int(slot["cx"]), int(slot["cy"]), extent[0], extent[1]); pointer.frame(); display.roundtrip()
+    time.sleep(.4)
+    shoot("hover-empty")
     click(slot["cx"], slot["cy"])
     check(f"clic sur le vide : espace {empty} affiché", active_workspace() == empty, active_workspace())
 

@@ -86,7 +86,9 @@ Item {
         }
 
         MouseArea {
+            id: emptyArea
             anchors.fill: parent
+            hoverEnabled: true
             onClicked: root.emptyClicked()
         }
     }
@@ -95,8 +97,9 @@ Item {
         anchors.fill: parent
         radius: Theme.overview.radius
         color: "transparent"
-        border.width: Theme.overview.border
-        border.color: root.current ? Theme.overview.current : Theme.overview.borderColor
+        // Pointeur sur le vide de l'espace (un clic l'affiche) : bordure de sélection, comme une fenêtre.
+        border.width: emptyArea.containsMouse ? Theme.overview.selectedBorder : Theme.overview.border
+        border.color: root.current || emptyArea.containsMouse ? Theme.overview.current : Theme.overview.borderColor
     }
 
     Repeater {

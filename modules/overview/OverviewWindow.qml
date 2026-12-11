@@ -18,8 +18,9 @@ OverlayPopup {
     property string query: ""
     property string selectedId: ""
     property var hoverFrom: null         // référence du survol : premier depuis l'ouverture, puis dernière sélection par la souris
-    property bool selectFocused: false
-    property int frozenNumber: -1        // Sway : espace affiché sur l'écran de la vue à l'ouverture (seul capturé sur cet écran)   // à l'ouverture : la fenêtre focalisée, dès que la liste (Sway) est relue
+    property bool selectFocused: false   // à l'ouverture : la fenêtre focalisée, dès qu'elle est dans la liste (relue après l'ouverture)
+    property string focusedId: ""        // Hyprland : fenêtre active à l'ouverture (Sway : lue dans l'arbre)
+    property int frozenNumber: -1        // Sway : espace affiché sur l'écran de la vue à l'ouverture (seul capturé sur cet écran)
 
     // Écrans dans l'ordre physique et en-têtes de position (aucun nom d'écran en dur).
     readonly property var outputs: Compositor.outputs.slice().sort((a, b) => a.x - b.x || a.y - b.y)
@@ -111,10 +112,17 @@ OverlayPopup {
     readonly property var selectedEntry: entries.find(e => e.window.id === selectedId) ?? null   // null : fenêtre fermée entre-temps
 
     onEntriesChanged: {
-        if (selectFocused && entries.length > 0) {
+        if (!selectFocused || entries.length === 0)
+            return;
+        const id = focusedEntryId();
+        if (id !== "" || focusedId === "") {   // Hyprland : attendue jusqu'à ce que la relecture l'ajoute
             selectFocused = false;
-            selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
+            selectedId = id;
         }
+    }
+
+    function focusedEntryId(): string {
+        return entries.find(e => focusedId !== "" ? e.window.id === focusedId : e.window.focused)?.window.id ?? "";
     }
     onQueryChanged: {
         selectFocused = false;
@@ -132,8 +140,9 @@ OverlayPopup {
         // Fenêtre focalisée lue avant l'affichage : la vue prend ensuite le clavier (Hyprland : plus de fenêtre active).
         opening = true;
         Windows.refresh();
-        selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
-        selectFocused = Compositor.isSway && selectedId === "";
+        focusedId = Windows.focusedId();
+        selectedId = focusedEntryId();
+        selectFocused = selectedId === "";
         // Sway : captures démarrées (`active`) ; affichage une fois l'image de l'écran de la vue prise (WorkspaceThumb.captureReady).
         if (Compositor.isSway) {
             showWaits = 0;
@@ -163,6 +172,7 @@ OverlayPopup {
         if (Math.abs(at.x - hoverFrom.x) + Math.abs(at.y - hoverFrom.y) < 2 || !entry.matches)
             return;
         hoverFrom = at;
+        selectFocused = false;
         selectedId = entry.window.id;
     }
 
@@ -192,6 +202,7 @@ OverlayPopup {
         if (found.length === 0)
             return;
         const i = found.findIndex(e => e.window.id === selectedId);
+        selectFocused = false;
         selectedId = found[i >= 0 ? (i + direction + found.length) % found.length : direction > 0 ? 0 : found.length - 1].window.id;
     }
 
@@ -215,8 +226,10 @@ OverlayPopup {
                 bestScore = score;
             }
         }
-        if (best)
+        if (best) {
+            selectFocused = false;
             selectedId = best.window.id;
+        }
     }
 
     function handleKey(event: var): bool {
