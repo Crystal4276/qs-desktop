@@ -787,9 +787,18 @@ OverlayPopup {
             border.color: Theme.overview.badgeBorder
             z: 20
 
+            TextMetrics {
+                id: badgeMetrics
+                font: badge.font
+                text: badge.text
+            }
+
             Text {
                 id: badge
+                readonly property rect ink: badgeMetrics.tightBoundingRect
                 anchors.centerIn: parent
+                anchors.horizontalCenterOffset: parent.hasGlyph && ink.width > 0 ? Math.round(implicitWidth / 2 - (ink.x + ink.width / 2)) : 0
+                anchors.verticalCenterOffset: parent.hasGlyph && ink.height > 0 ? Math.round(implicitHeight / 2 - (baselineOffset + ink.y + ink.height / 2)) : 0
                 text: parent.hasGlyph ? parent.glyphs[modelData.number - 1] : modelData.number
                 font.family: parent.hasGlyph ? Theme.font.icons : Theme.font.text
                 font.pixelSize: Theme.overview.glyphPx

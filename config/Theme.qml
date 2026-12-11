@@ -515,7 +515,7 @@ Singleton {
         readonly property int pillPaddingV: 4
         readonly property color badgeBackground: root.color.crust        // opaque, lisible sur toute fenêtre
         readonly property color badgeBorder: root.color.overlay1         // bordure de fenêtre active du compositeur, toujours identique
-        readonly property int badgeBorderWidth: 2                        // comme `border` et `selectedBorder`
+        readonly property int badgeBorderWidth: 1                        // comme la bordure de fenêtre du compositeur (1 px)
         readonly property color badgeText: root.color.text
         readonly property int windowRadius: root.squareSurfaceCorners ? 0 : 8
         readonly property int selectedBorder: 2                           // cadre de sélection (fenêtre, espace survolé)

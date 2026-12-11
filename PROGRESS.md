@@ -29,9 +29,10 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
      `!Window.active`) avant d'envoyer le lot IPC, supprimant la course sur le même écran où `hl.dsp.window.fullscreen` n'avait plus
      de fenêtre active.
   4. **Pastilles de glyphes d'espaces** : remplacement des numéros par les glyphes du profil (`Theme.icon.workspaces[Settings.profile]`,
-     `Symbols Nerd Font Mono`, `Theme.overview.glyphPx` = 24 px, pastille circulaire opaque `crust` de diamètre fixe 40 px avec
-     bordure constante 2 px `overlay1` — couleur de bordure de fenêtre active du compositeur — et glyphe `green` pour les affichés
-     / `text` pour les autres ; repli sur le numéro hors 1–9 ; `THEME.md` § 5b mis à jour).
+     `Symbols Nerd Font Mono`, `Theme.overview.glyphPx` = 24 px centré sur la boîte d'encre réelle via `TextMetrics.tightBoundingRect`
+     pour corriger le décalage gauche de Discord `\uf1ff`, pastille circulaire opaque `crust` de diamètre fixe 38 px avec bordure
+     constante 1 px `overlay1` — bordure de fenêtre active du compositeur — et glyphe `green` pour les affichés / `text` pour les
+     autres ; repli sur le numéro hors 1–9 ; `THEME.md` § 5b mis à jour).
 - Vérifié sur banc (`scripts/test-overview.py`, `on_focus_under_fullscreen = 0` aligné sur `dotfiles/hypr/lua/input.lua`) : Sway
   **50/50 PASS**, Hyprland **56/56 PASS** (0 coupure screencopy, test de robustesse 10/10 bascules maximisées consécutives avec
   animations activées, captures vérifiées sur les deux compositeurs), 0 avertissement QML nouveau. Bureau réel (Hyprland) rechargé
