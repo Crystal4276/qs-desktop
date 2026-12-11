@@ -82,7 +82,10 @@ d’une seule espace Inter après le glyphe du calendrier. Espaces de travail : 
 N premières couleurs pour ses N espaces, sans interpolation ni espacement dans la palette. Espace affiché avec un halo
 (ombre floue d'un `Canvas`), vide en `surface1` ; un glyphe par numéro selon le
 profil de la machine (`Theme.icon.workspaces.jeux` : 5 Discord, 6 Spotify, 7 goutte de Deluge, 9 Steam ; `.travail` :
-5 DigitalMicrograph (`nf-md-microscope`), 6 Windows 11 (`nf-dev-windows11`, U+E8E5), 7 Thunderbird, 8 Discord, 9 Spotify). Couleurs des modules : `Theme.module` ; luminosité `peach`, batterie `teal` (rouge à 30 % ou moins en décharge, même sur un chargeur trop faible).
+5 DigitalMicrograph (`nf-md-microscope`), 6 Windows 11 (`nf-dev-windows11`, U+E8E5), 7 Thunderbird, 8 Discord, 9 Spotify). Sous Hyprland,
+les espaces sont précédés, dans la même pilule, de l'indicateur d'agrandissement (maquette B, ton choix du 2026-12-11) : glyphe de
+34 px en `text`, `nf-md-view_dashboard_outline` en mosaïque, `nf-cod-window` avec le halo quand l'espace affiché sur l'écran a
+une fenêtre agrandie (`Theme.icon.tiled` / `.maximized`, `Theme.module.layout`) ; ni survol ni clic. Couleurs des modules : `Theme.module` ; luminosité `peach`, batterie `teal` (rouge à 30 % ou moins en décharge, même sur un chargeur trop faible).
 Batterie : éclair seulement pendant une vraie charge ; sur secteur sans charge (seuil de préservation, pleine), glyphe de niveau décalé
 de 2/20 et prise `power-plug` de Material Design en badge (2/3, en bas à droite), entaillée de 1,5/20 comme `battery-lock`
 (`BatteryIcon.qml`, barre, carte et réglages).

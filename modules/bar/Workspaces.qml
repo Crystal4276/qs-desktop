@@ -3,7 +3,7 @@ import Quickshell
 import qs.config
 import qs.services
 
-// Espaces de travail de l'écran de la barre (THEME.md § 3).
+// Espaces de travail de l'écran de la barre (THEME.md § 3), précédés sous Hyprland de l'indicateur d'agrandissement.
 // Boutons : exactement les numéros du bloc de cet écran (services/Outputs.qml), qu'ils existent ou non, pas la position
 // instantanée des espaces (un espace créé ailleurs puis déplacé faisait sauter les pilules). Écart à Waybar : BACKLOG.md.
 Item {
@@ -48,6 +48,26 @@ Item {
         id: row
         height: parent.height
 
+        // Indicateur d'agrandissement (Hyprland) : l'espace affiché sur cet écran contient-il une fenêtre agrandie (`Super+Tab`) ?
+        // Le plein écran recouvre la barre : seul l'agrandissement se voit ici. Sous Sway, les onglets du mode `tabbed` le montrent.
+        Item {
+            id: layout
+
+            readonly property bool maximized: root.shown.some(w => w.visible && w.maximized)
+
+            visible: Compositor.isHyprland
+            width: layoutGlyph.implicitWidth + 2 * Theme.bar.workspacePadding
+            height: row.height
+
+            GlowGlyph {
+                id: layoutGlyph
+                anchors.centerIn: parent
+                text: layout.maximized ? Theme.icon.maximized : Theme.icon.tiled
+                color: Theme.module.layout
+                glow: layout.maximized
+            }
+        }
+
         Repeater {
             // ScriptModel : boutons conservés d'un changement à l'autre (survol gardé), données mises à jour sur place.
             model: ScriptModel {
@@ -75,52 +95,14 @@ Item {
                     color: Qt.alpha(button.positionColor, Theme.bar.workspaceHoverAlpha)
                 }
 
-                // Espace affiché sur cet écran (Waybar : seulement le focalisé ; ton choix du 2026-10-16 : un par écran) :
-                // halo `text-shadow 0 0 6px currentColor` de Waybar, reproduit par l'ombre floue (shadowBlur) du glyphe
-                // dessiné dans un Canvas (le flou de MultiEffect, approché par paliers, faisait un carré visible autour).
-                // Coupé aux limites du module (clip de root), pour ne pas déborder de la pilule sur le fond d'écran.
-                Canvas {
-                    id: glow
-
-                    readonly property int margin: Theme.bar.workspaceGlowMargin
-
-                    visible: button.modelData.visible
-                    x: glyph.x - margin
-                    y: glyph.y - margin
-                    width: glyph.width + 2 * margin
-                    height: glyph.height + 2 * margin
-
-                    onVisibleChanged: requestPaint()
-                    onAvailableChanged: requestPaint()
-                    onWidthChanged: requestPaint()
-                    onHeightChanged: requestPaint()
-
-                    Connections {
-                        target: button
-                        function onGlyphColorChanged() {
-                            glow.requestPaint();
-                        }
-                    }
-
-                    onPaint: {
-                        const ctx = getContext("2d");
-                        ctx.reset();
-                        ctx.font = `${glyph.font.pixelSize}px "${glyph.font.family}"`;
-                        ctx.fillStyle = button.glyphColor;
-                        ctx.shadowColor = button.glyphColor;
-                        ctx.shadowBlur = Theme.bar.workspaceGlowBlur;
-                        ctx.fillText(glyph.text, margin, margin + glyph.baselineOffset);
-                    }
-                }
-
-                Text {
+                // Espace affiché sur cet écran (Waybar : seulement le focalisé ; ton choix du 2026-10-16 : un par écran) : halo.
+                GlowGlyph {
                     id: glyph
                     anchors.centerIn: parent
                     text: button.modelData.number >= 1 && button.modelData.number <= root.glyphs.length
                         ? root.glyphs[button.modelData.number - 1] : button.modelData.name
-                    font.family: Theme.font.icons
-                    font.pixelSize: Theme.font.workspaceGlyph
                     color: button.glyphColor
+                    glow: button.modelData.visible
                 }
 
                 HoverHandler {

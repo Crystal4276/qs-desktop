@@ -79,8 +79,10 @@ Singleton {
         return [];
     }
 
-    // Espaces de travail existants : { number, name, output, focused, visible, urgent, empty }
+    // Espaces de travail existants : { number, name, output, focused, visible, urgent, empty, maximized }
     // empty = aucune fenêtre, flottantes comprises (classe `empty` de Waybar).
+    // maximized (Hyprland seulement) : une fenêtre agrandie ou en plein écran (`hasfullscreen`) ; sous Sway, le mode `tabbed`
+    // se voit déjà à ses onglets.
     // Sway : focus et visibilité lus dans l'objet IPC de l'espace (relu après chaque événement d'espace), pas dans `focused` et
     // `active` de Quickshell, qui ne suivent que les événements « focus » : déplacer le seul espace d'un écran en envoie un faux
     // vers l'espace que Sway y crée, et un espace déplacé d'écran ne change pas `active` (vérifié, Sway 1.12, Quickshell 0.3.2).
@@ -103,7 +105,8 @@ Singleton {
                 focused: w.focused,
                 visible: w.active,
                 urgent: w.urgent,
-                empty: w.toplevels.values.length === 0
+                empty: w.toplevels.values.length === 0,
+                maximized: w.hasFullscreen
             }));
             // QS 0.3.2 can discard a workspace created during its initial query.
             // Ordinary refreshWorkspaces() cannot recreate it. Supplement only missing/incomplete records.
@@ -112,7 +115,7 @@ Singleton {
                 number: w.id, name: w.name, output: w.monitor,
                 focused: Hyprland.focusedWorkspace?.id === w.id,
                 visible: Hyprland.monitors.values.some(m => m.activeWorkspace?.id === w.id),
-                urgent: false, empty: w.windows === 0
+                urgent: false, empty: w.windows === 0, maximized: w.hasfullscreen === true
             })));
         }
         return [];
@@ -725,6 +728,9 @@ Singleton {
             }
             else if (event.name === "configreloaded")
                 root.replayRuntimeRules();
+            // Fenêtre agrandie déplacée vers un autre espace : Quickshell laisse `hasFullscreen` à l'ancien (0.3.2, vérifié sur banc).
+            else if (event.name === "movewindowv2")
+                Hyprland.refreshWorkspaces();
             else if (event.name === "urgent" && root.takeActivation(Hyprland.toplevels.values.find(t => t.address === event.data)?.wayland?.appId ?? ""))   // « ADRESSE » (hexadécimal, sans 0x, vérifié)
                 hyprlandBatch([`hl.dsp.focus({ window = "address:0x${event.data}" })`]);
         }

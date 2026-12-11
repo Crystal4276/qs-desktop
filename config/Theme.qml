@@ -253,6 +253,7 @@ Singleton {
         readonly property list<color> workspaces: [root.color.green, root.color.teal, root.color.sapphire, root.color.blue,
             root.color.lavender, root.color.mauve, root.color.pink, root.color.peach, root.color.red]
         readonly property color workspaceEmpty: root.color.surface1
+        readonly property color layout: root.color.text   // indicateur d'agrandissement (Hyprland), deux états (ton choix du 2026-12-11)
         readonly property color updates: root.color.sapphire
         readonly property color gpu: root.color.sky
         readonly property color cpu: root.color.teal
@@ -313,6 +314,9 @@ Singleton {
         readonly property string vrr: "\u{f1104}"              // nf-md-monitor_shimmer
         readonly property string airplane: "\u{f001d}"         // nf-md-airplane
         readonly property string history: "\u{f02da}"          // nf-md-history : menu, aucun fichier récent (2026-10-21)
+        // Indicateur d'agrandissement, à gauche des espaces (Hyprland ; maquette B choisie le 2026-12-11)
+        readonly property string tiled: "\u{f0a1d}"            // nf-md-view_dashboard_outline : fenêtres en mosaïque
+        readonly property string maximized: "\ueb7f"           // nf-cod-window : fenêtre agrandie
 
         // font.inlineIcons (Hack Nerd Font)
         readonly property string updates: "\u{f01a7}"

@@ -10,6 +10,21 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Indicateur d'agrandissement, Hyprland (2026-12-11)
+
+- Ta demande : sous Hyprland, rien ne montrait qu'une fenêtre était agrandie (`Super+Tab`) ; sous Sway, les onglets du mode
+  `tabbed` le montrent déjà. Maquettes A à G comparées dans Chromium ; choix : **B** (mosaïque ↔ fenêtre), glyphe agrandi
+  `nf-cod-window`, couleur `text` pour les deux états, pas de clic.
+- Dans la pilule des espaces, à gauche, sur chaque barre : état de l'espace affiché sur cet écran. Source native :
+  `HyprlandWorkspace.hasFullscreen` (`Compositor.workspaces[].maximized`) ; Quickshell 0.3.2 ne le remet pas à jour quand une
+  fenêtre agrandie change d'espace : relecture des espaces sur `movewindowv2`. Halo partagé avec les espaces
+  (`modules/bar/GlowGlyph.qml`, ex-Canvas de `Workspaces.qml`). Charte : `THEME.md` § 3.
+- Développé sur la branche `feat/hypr-maximized-indicator` (copie de travail séparée, une autre session travaillait sur `master`).
+- Vérifié sur banc (Hyprland imbriqué, 2 écrans) : 12 situations comparées à `hyprctl workspaces` (agrandir, changer d'espace et
+  revenir, deux écrans, restaurer, fermer la fenêtre agrandie, la déplacer vers un espace caché, vers l'autre écran, la ramener) ;
+  halo des espaces identique à l'ancien code ; aucun avertissement nouveau.
+- À tester à la main : `Super+Tab` sur les trois écrans, en mosaïque puis agrandi.
+
 ## Vue d'ensemble des fenêtres, Super (2026-12-11)
 
 - Ta demande (`BACKLOG.md`, vue des fenêtres). Première version (mode fenêtres du lanceur, Alt+Tab, `8d2dc6c`) refusée : trop
