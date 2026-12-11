@@ -8,5 +8,5 @@ X-MultipleArgs=false
 Type=Application
 Icon=ms-outlook
 Categories=GTK;Office;Email;
-StartupWMClass=WebApp-Outlook
+StartupWMClass=chrome-outlook.cloud.microsoft__mail_-Default
 StartupNotify=true

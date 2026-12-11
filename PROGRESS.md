@@ -10,6 +10,29 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Liste des fenêtres, Alt+Tab (2026-12-11)
+
+- Ta demande (`BACKLOG.md`, vue des fenêtres), sans aperçus pour commencer. Choix : **Alt+Tab** ; en-tête « Workspace N » seul.
+  Mode fenêtres du lanceur (`rofi -show window`) : même cadre, recherche (titre, nom de l'application, app_id ; tous les mots,
+  « -mot » exclut), fenêtres par écran (principal, puis de gauche à droite) puis par espace, en-têtes non sélectionnables.
+  Entrée ou double clic : focus, espace affiché, pointeur au centre de la fenêtre. Alt+Tab repris liste ouverte : fenêtre
+  suivante (Alt+Maj+Tab non lié : Maj+Tab remonte). Échap ferme. Sans historique ni commande dans ce mode.
+- Tout dans Quickshell (ta remarque) : `services/Windows.qml` (`Quickshell.Hyprland` ; sous Sway, l'arbre relu à chaque ouverture
+  par `swaymsg -t get_tree`, `Quickshell.I3` ne suivant pas les fenêtres), lanceur, IPC `launcher windows`.
+- Omarchy (shell Quickshell, dépôt du 2026-12-11) : pas de sélecteur de fenêtres ; repris de son dock l'association
+  app_id → entrée de bureau par `DesktopEntries.heuristicLookup` (nom et icône). Sa correspondance des web apps Chromium par
+  hôte n'est pas reprise : le dépôt le fait déjà nativement (`StartupWMClass` = app_id Wayland), Outlook et Copilot alignés.
+- Couleur des en-têtes : celle du prompt du lanceur (`Theme.launcher.prompt`), valeur existante ; à valider sur la capture.
+- Vérifié : `scripts/test-windows.py sway` 8/8 (avec contre-épreuve du pointeur), `hyprland` 7/7 (pointeur lu par
+  `hyprctl cursorpos`) ; seuls avertissements, ceux du banc (Qt 6.12.0, portail, PipeWire hors de son dossier) ; configs
+  validées (`sway -C`, `luac -p`), `test-install.py` 0 échec. Bureau réel rechargé, raccourci présent dans `hyprctl binds`,
+  liste ouverte par IPC et capturée (`.shots/windows-real-crop.png`).
+- Lanceurs des web apps installés sur terrier : anciens (`StartupWMClass=WebApp-…`, URL de Discord différente du modèle), d'où
+  Discord et WhatsApp sans icône dans la liste. Les modèles du dépôt sont justes : l'étape « réglages » d'`install.sh` les
+  remplacerait (sauvegarde faite) ; à décider par toi.
+- À tester à la main : Alt+Tab sous Hyprland et sous Sway, recherche « Outlook », Entrée et clic (double), pointeur amené sur
+  l'autre écran ; Alt+Tab répété ; fenêtres XWayland (classe comme nom).
+
 ## ZeroTier : liaison directe, Samba lent (2026-12-04)
 
 - Constat (ta question) : Samba du laptop très lent par ZeroTier. Les deux machines se voyaient en `RELAY` : relais ZeroTier

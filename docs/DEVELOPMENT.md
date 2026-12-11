@@ -88,6 +88,7 @@ verrouillage).
 | `ipc.sh` | `qs ipc call` des raccourcis vers l'instance de la session (par PID) |
 | `qs-env.sh` | variables du processus Quickshell (allocateur, atlas…) |
 | `test-outputs.sh [sway\|hyprland]` | répartition dynamique des espaces sur banc isolé, ~45 contrôles |
+| `test-windows.py [sway\|hyprland]` | mode fenêtres du lanceur (Alt+Tab) : focus, espace, pointeur au centre |
 | `shot.sh <nom> [sortie\|géométrie]` | capture `grim` dans `.shots/` |
 | `crop.sh <image> <géométrie>` | recadrage ImageMagick |
 | `perf.sh snap\|idle\|ab` | mesures mémoire / CPU (`docs/PERFORMANCE.md`) |
@@ -309,6 +310,9 @@ Construite sur le laptop (2026-11-11) pour `plymouth-setup.sh` en mode UKI, dans
 
 **Sway**
 - `swaymsg` et `Quickshell.I3` lisent `I3SOCK` avant `SWAYSOCK` (voir Bancs).
+- Position du pointeur absente de l'IPC ; `seat - cursor move|set` ne déclenche pas `focus_follows_mouse` sur banc. Mesure : pointeur
+  virtuel (`wlr-virtual-pointer`, `scripts/tests/windows/`), dont le passage sur une autre fenêtre la focalise (`test-windows.py`).
+  Les dialogues zenity flottent : fenêtres tuilées par `scripts/tests/windows/win.py` (GTK 3).
 - `GIO_USE_VFS=local` dans tout banc : sinon son `gvfsd` tente de monter à côté du vrai.
 
 ## Vérification des mesures CPU

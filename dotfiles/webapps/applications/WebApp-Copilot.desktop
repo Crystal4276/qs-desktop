@@ -8,5 +8,5 @@ X-MultipleArgs=false
 Type=Application
 Icon=@WEBAPPS@/icons/copilot.png
 Categories=Office;
-StartupWMClass=WebApp-Copilot
+StartupWMClass=chrome-copilot.cloud.microsoft__chat-Default
 StartupNotify=true

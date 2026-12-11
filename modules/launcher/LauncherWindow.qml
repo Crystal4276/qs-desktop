@@ -14,14 +14,17 @@ import qs.modules.bar
 // Ctrl+Maj+Entrée dans un terminal, Haut/Bas/Tab/Pages/Début/Fin pour la sélection, Ctrl+Haut/Bas pour les textes déjà saisis,
 // Maj+Suppr retire de l'historique, raccourcis d'édition Emacs de Rofi, Échap (ou Ctrl+G, Ctrl+[) ferme.
 // Souris : clic = sélection, double clic = lancement, molette = ligne suivante ou précédente. Défilement par page.
+// Mode fenêtres (Alt+Tab, `rofi -show window`) : fenêtres ouvertes groupées par espace de travail (services/Windows.qml) ; Entrée
+// ou double clic y amène le focus et le pointeur ; ni commande, ni textes déjà saisis, ni historique.
 OverlayPopup {
     id: root
 
+    property bool windowMode: false
     property int selected: 0
-    readonly property var results: Apps.filter(input.text)
+    readonly property var results: windowMode ? Windows.rows(input.text) : Apps.filter(input.text)
     // Liste raccourcie sans saisie (application désinstallée, filtres relus) : sélection gardée dans la liste, sinon Entrée lancerait
     // le texte comme commande.
-    onResultsChanged: selected = Math.max(0, Math.min(selected, results.length - 1))
+    onResultsChanged: select(selected, 1)
     readonly property int rowHeight: Math.max(Theme.launcher.itemIconSize, measure.implicitHeight + 2 * Theme.launcher.itemTextMargin)
         + 2 * Theme.launcher.itemPadding
     readonly property int rows: Math.max(1, Math.floor((list.height + Theme.launcher.listSpacing) / (rowHeight + Theme.launcher.listSpacing)))
@@ -33,24 +36,41 @@ OverlayPopup {
 
     // Sur l'écran focalisé ; déjà ouvert : remis à zéro sur place (sans se fermer, ce qui enregistrerait la saisie en cours, ni
     // changer d'écran).
-    function open(): void {
+    function open(windows: bool): void {
         if (!visible)
             screen = Outputs.focusedScreen();
         prepareOpen(null);   // les autres popups se ferment (OverlayPopup)
+        if (windows)
+            Windows.refresh();
+        windowMode = windows;
         inputHistory = [...Apps.inputs, ""];
         inputIndex = inputHistory.length - 1;
         input.text = "";
-        selected = 0;
+        select(0, 1);
         visible = true;
         input.forceActiveFocus();
     }
 
     function toggle(): void {
-        visible ? close() : open();
+        visible && !windowMode ? close() : open(false);
+    }
+
+    // Raccourci repris liste ouverte (Alt maintenu, Tab répété) : fenêtre suivante, de la dernière à la première.
+    function toggleWindows(): void {
+        if (visible && windowMode)
+            select(selected + 1 < results.length ? selected + 1 : 0, 1);
+        else
+            open(true);
     }
 
     function accept(terminal: bool): void {
         const entry = results[selected];
+        if (windowMode) {
+            close();   // clavier rendu avant le focus
+            if (entry)
+                Windows.show(entry);
+            return;
+        }
         if (entry)
             Apps.launch(entry);
         else if (input.text !== "")
@@ -59,14 +79,29 @@ OverlayPopup {
     }
 
     function runText(terminal: bool): void {
+        if (windowMode) {
+            accept(false);
+            return;
+        }
         if (input.text !== "")
             Apps.run(input.text, terminal);
         close();
     }
 
-    function select(index: int): void {
-        if (results.length > 0)
-            selected = Math.max(0, Math.min(index, results.length - 1));
+    // En-têtes d'espace (mode fenêtres) sautés dans le sens `step`, sinon dans l'autre (en-tête au bout de la liste).
+    function select(index: int, step: int): void {
+        const n = results.length;
+        let i = Math.max(0, Math.min(index, n - 1));
+        for (const dir of [step, -step]) {
+            let j = i;
+            while (j >= 0 && j < n && results[j].header)
+                j += dir;
+            if (j >= 0 && j < n) {
+                selected = j;
+                return;
+            }
+        }
+        selected = 0;
     }
 
     function recall(step: int): void {
@@ -110,24 +145,24 @@ OverlayPopup {
             runText(shift);
         else if (enter || (ctrl && !alt && (k === Qt.Key_J || k === Qt.Key_M)))
             accept(enter && shift);
-        else if (ctrl && k === Qt.Key_Up)
-            recall(-1);
-        else if (ctrl && k === Qt.Key_Down)
-            recall(1);
+        else if (ctrl && (k === Qt.Key_Up || k === Qt.Key_Down)) {
+            if (!windowMode)
+                recall(k === Qt.Key_Up ? -1 : 1);
+        }
         else if (k === Qt.Key_Up || k === Qt.Key_Backtab || (ctrl && k === Qt.Key_P))
-            select(selected - 1);
+            select(selected - 1, -1);
         else if (k === Qt.Key_Down || k === Qt.Key_Tab || (ctrl && k === Qt.Key_N))
-            select(selected + 1);
+            select(selected + 1, 1);
         else if (k === Qt.Key_PageUp)
-            select(selected < rows ? 0 : selected - rows);
+            select(selected < rows ? 0 : selected - rows, -1);
         else if (k === Qt.Key_PageDown)
-            select(selected + rows);
+            select(selected + rows, 1);
         else if (k === Qt.Key_Home)
-            select(0);
+            select(0, 1);
         else if (k === Qt.Key_End)
-            select(results.length - 1);
+            select(results.length - 1, -1);
         else if (shift && k === Qt.Key_Delete) {
-            if (results[selected] && Apps.inHistory(results[selected]))
+            if (!windowMode && results[selected] && Apps.inHistory(results[selected]))
                 Apps.forget(results[selected]);
         } else if (ctrl && alt && k === Qt.Key_H)
             input.remove(wordBack(pos), pos);
@@ -165,7 +200,8 @@ OverlayPopup {
     frameItem: frame
     onClosing: {
         inputHistory[inputIndex] = input.text;
-        Apps.saveInputs(inputHistory);
+        if (!windowMode)
+            Apps.saveInputs(inputHistory);
         input.text = "";   // le lanceur caché ne recalcule pas ses résultats (comme le menu)
     }
 
@@ -279,7 +315,7 @@ OverlayPopup {
                         font.family: Theme.font.text
                         font.pointSize: Theme.font.launcherPt
                         color: Theme.launcher.text
-                        onTextChanged: root.selected = 0
+                        onTextChanged: root.select(0, 1)
                         Keys.onPressed: event => event.accepted = root.handleKey(event)
 
                         Text {
@@ -347,26 +383,30 @@ OverlayPopup {
                                 spacing: Theme.launcher.itemSpacing
 
                                 IconImage {
+                                    visible: !row.modelData.header
                                     anchors.verticalCenter: parent.verticalCenter
                                     implicitSize: Theme.launcher.itemIconSize
-                                    source: Icons.iconSource(row.modelData.icon)
+                                    source: Icons.iconSource(row.modelData.icon ?? "")
                                 }
 
+                                // Mode fenêtres : titre (sinon nom de l'application) ; en-tête « Workspace N » à la couleur du prompt.
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
                                     leftPadding: Theme.launcher.itemTextMargin
-                                    width: parent.width - Theme.launcher.itemIconSize - Theme.launcher.itemSpacing
-                                    text: row.modelData.name
+                                    width: parent.width - (row.modelData.header ? 0 : Theme.launcher.itemIconSize + Theme.launcher.itemSpacing)
+                                    text: row.modelData.header ? `Workspace ${row.modelData.workspace}`
+                                        : root.windowMode ? row.modelData.title || row.modelData.name : row.modelData.name
                                     font.family: Theme.font.text
                                     font.pointSize: Theme.font.launcherPt
-                                    color: Theme.launcher.text
+                                    color: row.modelData.header ? Theme.launcher.prompt : Theme.launcher.text
                                     elide: Text.ElideRight
                                 }
                             }
 
                             MouseArea {
                                 anchors.fill: parent
-                                onPressed: root.select(root.pageStart + row.index)
+                                enabled: !row.modelData.header
+                                onPressed: root.select(root.pageStart + row.index, 1)
                                 onDoubleClicked: root.accept(false)
                             }
                         }
@@ -374,7 +414,7 @@ OverlayPopup {
                 }
 
                 WheelSteps {
-                    onStep: direction => root.select(root.selected - direction)
+                    onStep: direction => root.select(root.selected - direction, -direction)
                 }
             }
         }

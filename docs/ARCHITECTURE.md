@@ -281,6 +281,7 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Screenshot` | outil de capture | `ScreencopyView`, `Toplevel`, `wl-copy` |
 | `Wallpapers` | fonds d'écran | `FileView`, cache |
 | `Apps` | applications (lanceur, menu), historique, favoris | `DesktopEntries` + filtres `find`/`awk` |
+| `Windows` | fenêtres ouvertes (mode fenêtres du lanceur), focus et pointeur | `Quickshell.Hyprland` ; `swaymsg -t get_tree` ; `DesktopEntries` |
 | `Places` | dossiers XDG, fichiers récents | `xdg-user-dir`, `recently-used.xbel`, `xdg-open` |
 | `Icons` | icônes du tray et des types MIME, choisies comme GTK | thème Papirus-Dark |
 | `Launch` | lancement d'applications sans l'environnement propre au processus (`qs-env.sh`) | `Quickshell.execDetached` |
@@ -341,6 +342,13 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
 - Surface couvrant la zone utile de l'écran focalisé ; clavier de Rofi (Entrée, Ctrl+J/M, Haut/Bas, Ctrl+P/N, Tab, Pages, Début/Fin,
   Ctrl+Haut/Bas = textes précédents, Maj+Suppr = retirer de l'historique, édition Emacs, Échap) ; souris : clic sélectionne, double clic
   lance. Hauteur bornée à l'écran. IPC `launcher toggle|open|close`.
+- **Mode fenêtres** (`rofi -show window`, Alt+Tab, IPC `launcher windows`) : fenêtres des espaces numérotés (`services/Windows.qml`),
+  par écran (`Outputs.ordered`) puis par espace, en-tête « Workspace N » (couleur du prompt) ; nom et icône par
+  `DesktopEntries.heuristicLookup(app_id)` (idée du dock d'Omarchy) ; recherche dans titre, nom, app_id. Entrée ou double clic :
+  focus (espace affiché) et pointeur au centre de la fenêtre (Sway : `mouse_warping container` le temps du focus ; Hyprland :
+  `hl.dsp.cursor.move`, `no_warps` gardé). Le raccourci repris liste ouverte passe à la fenêtre suivante (le compositeur prend
+  Alt+Tab avant la surface). Sous Sway, liste relue à chaque ouverture (`swaymsg -t get_tree` : `Quickshell.I3` ne suit pas les
+  fenêtres) ; sous Hyprland, `Quickshell.Hyprland`. Ni scratchpad ni espaces spéciaux. Test : `scripts/test-windows.py`.
 
 ### 7.4 Menu d'applications (`modules/menus/AppMenu.qml`, bouton Arch)
 
