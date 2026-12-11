@@ -3163,3 +3163,5 @@ titre ou fermeture : retour aux prochains. Pour les jours passés, `mcp_thunderb
 pâle d'Exchange se confondait avec le texte). `mcp_thunderbird.agenda` donne le rang de chaque calendrier (ids triés, stable tant
 que les calendriers ne changent pas), et la carte prend `Theme.calendar.calendars` = `mauve`, `peach`, `sky`, `pink` (**à valider**).
 Plus d'exception de charte. Banc Sway headless sans avertissement, faux et vrai agendas : `.shots/agenda/pal-both.png`.
+- Mauve refusé : cinq combinaisons rendues sur `mantle` (`.shots/agenda/palettes.png`), ton choix **D** : `teal` (Exchange),
+  `peach`, `maroon`. Banc sans avertissement (`.shots/agenda/teal-real.png`), bureau réel rechargé.
