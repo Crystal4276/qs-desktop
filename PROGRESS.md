@@ -3191,4 +3191,5 @@ mcp-thunderbird).
   bornés aux jours lus (rendez-vous de plusieurs années) ; `calendars` en `list<color>`. Laissés (négligeables) : liste recalculée
   chaque minute carte fermée (trois lignes au plus) ; rendez-vous gardés indéfiniment si Thunderbird disparaît ; libellés anglais
   (« Today »…) à côté des jours dans la langue du système (anglais ici) ; horloge système qui recule. Banc : `.shots/agenda/r3.png`.
-- Passe 3, mcp-thunderbird : une régression de la passe 2 (réponse sous deux adresses) corrigée, détails ; passe 4 en cours.
+- Passe 3, mcp-thunderbird : une régression de la passe 2 (réponse sous deux adresses) corrigée, détails. Passe 4 : plus rien
+  d'important, **série arrêtée** (détail dans son `PROGRESS.md`). 470 tests.
