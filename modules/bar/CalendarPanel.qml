@@ -8,7 +8,8 @@ import qs.services
 // comme celles du tray (Panel.qml) : aperçu du mois en cours au survol, épinglée au clic, mêmes fermetures.
 // Épinglée : flèches (clic ou clavier) et molette changent de mois, clic sur le titre : retour au mois en cours.
 // Semaine selon la locale du système (dimanche en premier pour en_US, comme Waybar).
-// Sous le mois : les trois prochains rendez-vous de Thunderbird (services/Agenda.qml), relus à chaque ouverture.
+// Sous le mois : les trois prochains rendez-vous de Thunderbird (services/Agenda.qml), relus à chaque ouverture ; jours occupés
+// surlignés dans le mois.
 Panel {
     id: root
 
@@ -125,15 +126,16 @@ Panel {
                     required property date modelData
                     readonly property bool inMonth: modelData.getMonth() === root.month.getMonth()
                     readonly property bool isToday: modelData.toDateString() === root.today.toDateString()
+                    readonly property bool hasEvent: Agenda.days[modelData.toDateString()] === true
 
                     Layout.preferredWidth: Theme.calendar.cell
                     Layout.preferredHeight: Theme.calendar.cell
 
                     Rectangle {
                         anchors.fill: parent
-                        visible: day.isToday
+                        visible: day.isToday || day.hasEvent
                         radius: Theme.calendar.todayRadius
-                        color: Theme.calendar.today
+                        color: day.isToday ? Theme.calendar.today : Theme.calendar.eventDay
                     }
 
                     Text {
@@ -150,13 +152,12 @@ Panel {
 
         // Rendez-vous : pastille de la couleur du calendrier dans Thunderbird, jour et heure, titre coupé à la largeur du mois.
         Repeater {
-            model: Agenda.events
+            model: Agenda.events.slice(0, 3)
             RowLayout {
                 id: event
 
                 required property var modelData
-                // Journée entière : date seule, lue comme une date locale.
-                readonly property date start: new Date(modelData.all_day ? modelData.start + "T00:00" : modelData.start)
+                readonly property date start: Agenda.start(modelData.start, modelData.all_day)
                 readonly property int days: Math.round((new Date(start).setHours(0, 0, 0, 0) - new Date(root.today).setHours(0, 0, 0, 0)) / 86400000)
 
                 Layout.preferredWidth: grid.implicitWidth

@@ -3135,3 +3135,13 @@ du cache, récurrences, fuseaux) sert aussi au bureau par `python3 -m mcp_thunde
   dans les propriétés de ces calendriers dans Thunderbird.
 - Laptop : `git pull` dans `~/mcp-thunderbird` et ici.
 - **À vérifier à la main** : survol de l'horloge → rendez-vous sous le mois ; lisibilité des titres coupés (largeur du mois).
+
+## Calendrier : jours occupés surlignés (2026-12-11)
+
+À ta demande : dans le mois, chaque jour qui a un rendez-vous (sur les 30 jours que lit l'agenda) est surligné en vert
+transparent (`Theme.calendar.eventDay` = `green` à 25 %, comme le remplissage du graphe réseau ; **à valider**). Aujourd'hui garde
+son vert plein. `mcp_thunderbird.agenda` rend désormais tous les rendez-vous par défaut (commit dans ce dépôt-là) ; la carte en
+liste trois. Jours d'un rendez-vous : du jour de début à celui de fin, journée entière incluse, fin à minuit exclue.
+- Banc Sway headless sans avertissement : faux agenda (journée entière, trois jours, fin à minuit → jours attendus exactement),
+  vrai agenda. Captures `.shots/agenda/days-fake.png`, `days-real.png`. Bureau réel rechargé sans avertissement.
+- **À vérifier à la main** : teinte du surlignage sur ton écran.

@@ -704,7 +704,8 @@ Sous le mois, les trois prochains rendez-vous de Thunderbird (ta demande du 2026
 `mcp-thunderbird` (`python3 -m mcp_thunderbird.agenda`), qui lit déjà le cache du calendrier de Thunderbird (copie privée, récurrences,
 fuseaux) : rien n'est réécrit ici. Tous les calendriers activés ; annulés et refusés écartés, en cours gardés ; 30 jours. Un calendrier
 CalDAV n'est en cache qu'avec « Support hors ligne » coché dans Thunderbird. Titre en `Text.PlainText` (donnée d'une invitation).
-Sans commande, ou si elle échoue : section masquée.
+Sans commande, ou si elle échoue : section masquée. La commande rend tous les rendez-vous des 30 jours : trois en liste, et les
+jours de tous surlignés dans le mois (`Agenda.days`, du jour de début à celui de fin ; fin à minuit exclue).
 
 ## 8. Choix structurants
 
