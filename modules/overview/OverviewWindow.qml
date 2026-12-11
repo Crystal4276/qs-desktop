@@ -129,6 +129,11 @@ OverlayPopup {
         input.text = "";
         hoverFrom = null;
         frozenNumber = Compositor.workspaces.find(w => w.visible && w.output === screen?.name)?.number ?? -1;
+        // Fenêtre focalisée lue avant l'affichage : la vue prend ensuite le clavier (Hyprland : plus de fenêtre active).
+        opening = true;
+        Windows.refresh();
+        selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
+        selectFocused = Compositor.isSway && selectedId === "";
         // Sway : captures démarrées (`active`) ; affichage une fois l'image de l'écran de la vue prise (WorkspaceThumb.captureReady).
         if (Compositor.isSway) {
             showWaits = 0;
@@ -136,16 +141,15 @@ OverlayPopup {
         } else {
             show();
         }
-        Windows.refresh();
-        selectedId = entries.find(e => e.window.focused)?.window.id ?? "";
-        selectFocused = Compositor.isSway && selectedId === "";
+        opening = false;
     }
+    property bool opening: false
 
     // Liste des fenêtres tenue à jour vue ouverte (ou sur le point de l'être) seulement.
     Binding {
         target: Windows
         property: "active"
-        value: root.visible || showDelay.running
+        value: root.opening || root.visible || showDelay.running
     }
 
     // Survol d'une fenêtre (`at` : dans la vue). Sélection seulement si le pointeur s'est éloigné de la référence : ni la
