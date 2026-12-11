@@ -127,6 +127,9 @@
 
     # Toggle window maximize
     bindsym $mod+Tab layout toggle tabbed split
+    # Fenêtre suivante / précédente du conteneur (en onglets : onglet suivant, l'« agrandissement » est conservé)
+    bindsym Mod1+Tab focus next
+    bindsym Mod1+Shift+Tab focus prev
 
 # Utilities:
     # Volume et micro, avec OSD

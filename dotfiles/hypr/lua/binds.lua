@@ -77,19 +77,21 @@ hl.bind(mod .. " + F", hl.dsp.window.fullscreen())
 -- conservées), à distinguer du plein écran réel ci-dessus.
 hl.bind(mod .. " + TAB", hl.dsp.window.fullscreen({ mode = "maximized" }))
 
--- Alt+Tab / Alt+Maj+Tab : fenêtre suivante / précédente de l'espace. L'agrandissement (ou le plein écran) suit le focus :
--- `cycle_next` seul laisserait la fenêtre agrandie devant celle qui reçoit le focus (on_focus_under_fullscreen sans effet ici).
+-- Alt+Tab / Alt+Maj+Tab : fenêtre suivante / précédente de l'espace. L'agrandissement (ou le plein écran) suit le focus.
+-- `cycle_next` ignore les fenêtres pavées cachées derrière une fenêtre agrandie (focus bloqué, vérifié sur banc) : on la
+-- restaure, on passe à la suivante, puis on rebascule sur la nouvelle fenêtre active (la même si elle est seule).
 for key, nxt in pairs({ ["ALT + TAB"] = true, ["ALT + SHIFT + TAB"] = false }) do
    hl.bind(key, function()
       local window = hl.get_active_window()
       local mode = window and window.fullscreen or 0   -- 0 aucun, 1 agrandie, 2 plein écran
-      hl.dispatch(hl.dsp.window.cycle_next({ next = nxt }))
-      local focused = hl.get_active_window()
-      -- Focus inchangé (seule fenêtre de l'espace) : la rebascule la restaurerait.
-      if mode == 0 or not focused or focused.address == window.address then
-         return
+      local toggle = mode == 1 and hl.dsp.window.fullscreen({ mode = "maximized" }) or hl.dsp.window.fullscreen()
+      if mode ~= 0 then
+         hl.dispatch(toggle)
       end
-      hl.dispatch(mode == 1 and hl.dsp.window.fullscreen({ mode = "maximized" }) or hl.dsp.window.fullscreen())
+      hl.dispatch(hl.dsp.window.cycle_next({ next = nxt }))
+      if mode ~= 0 then
+         hl.dispatch(toggle)
+      end
    end)
 end
 

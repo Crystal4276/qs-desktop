@@ -30,17 +30,21 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   agrandi ensuite, cas rare.
 - À tester à la main : `Super+Tab` sur les trois écrans, en mosaïque puis agrandi.
 
-## Alt+Tab dans l'espace, Hyprland (2026-12-11)
+## Alt+Tab dans l'espace (2026-12-11)
 
 - Ta demande : Alt+Tab (Alt+Maj+Tab à rebours) passe à la fenêtre suivante de l'espace ; si la fenêtre active est agrandie,
-  la suivante prend l'agrandissement (le plein écran de même). Natif : `hl.dsp.window.cycle_next` dans un `hl.bind` en fonction
-  (`dotfiles/hypr/lua/binds.lua`), sans script ni Quickshell. `cycle_next` seul laissait la fenêtre agrandie devant celle qui
-  recevait le focus, quelle que soit `misc.on_focus_under_fullscreen` (0, 1 et 2 essayés sur banc) : la fonction rebascule
-  l'agrandissement sur la nouvelle fenêtre active, sauf si le focus n'a pas changé (seule fenêtre de l'espace).
-- Vérifié sur banc (Hyprland imbriqué, 3 fenêtres) : mosaïque, agrandie (le cycle fait le tour, à rebours aussi), plein écran,
-  fenêtre seule agrandie (reste agrandie), espace vide ; `luac -p` ; config rechargée sur le vrai Hyprland sans erreur, les deux
-  raccourcis dans `hyprctl binds`. Sway inchangé.
-- À tester à la main : Alt+Tab et Alt+Maj+Tab sur un espace en mosaïque puis agrandi.
+  la suivante prend l'agrandissement. Natif, sans script ni Quickshell.
+- Hyprland (`dotfiles/hypr/lua/binds.lua`) : `hl.dsp.window.cycle_next` dans un `hl.bind` en fonction. `cycle_next` ignore les
+  fenêtres pavées cachées derrière une fenêtre agrandie (focus bloqué ; première version refusée par toi pour ça : mes essais
+  utilisaient des dialogues flottants, que `cycle_next` atteint), quelle que soit `misc.on_focus_under_fullscreen` : la fonction
+  restaure la fenêtre agrandie, passe à la suivante puis rebascule sur la nouvelle fenêtre active (plein écran de même).
+- Sway (`dotfiles/sway/config`) : `focus next` / `focus prev` ; en onglets (`$mod+Tab`, l'agrandissement de Sway), onglet suivant,
+  disposition conservée.
+- Vérifié sur banc : Hyprland imbriqué, 3 fenêtres GTK pavées (mosaïque, agrandie avec tour complet dans les deux sens, plein
+  écran, fenêtre seule agrandie qui le reste, espace vide) ; Sway headless (mosaïque, onglets, dans les deux sens) ; `luac -p`,
+  `sway -C`. Hyprland réel : config rechargée sans erreur, logique jouée par `hyprctl eval` sur l'espace affiché (fenêtre
+  agrandie passée à la suivante, puis retour à l'état initial).
+- À tester à la main : Alt+Tab et Alt+Maj+Tab sous Hyprland (mosaïque puis agrandi) et sous Sway (mosaïque puis onglets).
 
 ## Vue d'ensemble des fenêtres, Super (2026-12-11)
 
