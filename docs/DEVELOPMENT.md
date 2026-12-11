@@ -30,13 +30,32 @@ Savoir-faire pour modifier le bureau sans le casser. Version cible : **Quickshel
    après « Configuration Loaded ») ; toute erreur de ce genre → `scripts/dev.sh` (démarrage complet).
 4. Si les écrans ou les espaces sont touchés : `scripts/test-outputs.sh sway` et `scripts/test-outputs.sh hyprland` (0 échec).
 5. Un banc ne prouve pas le focus clavier : vérifier l'ouverture des popups sur la vraie session avant d'annoncer un succès.
-6. **Revue en boucle** (quand demandée) : `/code-review high` sur les fichiers entiers, chaque constat reproduit sur banc avant
+6. **Revue en boucle** (quand demandée) : revue de code du harness (§ « Revue de code selon le harness ») sur les fichiers entiers, chaque constat reproduit sur banc avant
    correction (contre-épreuve sur l'ancien code), un commit par passe, arrêt quand une passe ne trouve plus que du négligeable.
    Chaque passe juge aussi l'altitude : une solution native ou plus courte remplacerait-elle le code revu (`CLAUDE.md`, règle 6) ?
    Partir de l'usage réel (applications, réglages, chemins vraiment utilisés) ; ignorer les rapports en retard sur du code remplacé.
 7. **Jamais d'action `nordvpn`** (connexion, déconnexion, réglage), ni sur le vrai système ni sur banc : faux `nordvpn` qui transmet
    les lectures et simule les actions. Consigne à transmettre à tout sous-agent, avec celles des bancs.
 8. Ne pas laisser traîner d'instance de test : l'arrêter avec tout son groupe de processus (bus privés, `gdbus monitor`).
+
+## Revue de code selon le harness
+
+Trois harnesses travaillent sur ce dépôt et lisent les mêmes règles (`CLAUDE.md` ; Codex et Antigravity par `AGENTS.md`). Seul
+l'outil de revue change : utiliser celui du harness où l'on tourne. En cas de doute :
+`env | grep -oE '^(CLAUDECODE|CODEX_[A-Z_]*|ANTIGRAVITY_[A-Z_]*)=' | sort -u`.
+
+| Harness | Reconnu à | Revue | Revue indépendante (contexte neuf) |
+|---|---|---|---|
+| Claude Code | `CLAUDECODE` | `/code-review [effort]` intégré (`high`, `xhigh`) | — |
+| Codex | variables `CODEX_*` | `/review` intégré (changements non commités, branche de base, commit, consignes libres) | skill système `review-agent` |
+| Antigravity | variables `ANTIGRAVITY_*` | skill `/agent-skills:code-review-and-quality` | sous-agent `code-reviewer` |
+
+- Antigravity : plugin `agent-skills` d'Addy Osmani (open source, pas un produit Google), installé hors dépôt, par machine :
+  `agy plugin install https://github.com/addyosmani/agent-skills.git` (`~/.gemini/config/plugins/`, aucun hook actif). Son
+  raccourci `/review` n'apparaît pas dans agy 1.x (limite connue de la conversion des commandes) : nom complet ci-dessus.
+- Quel que soit l'outil : donner la cible exacte (branche contre son point de départ sur `master`, `git merge-base`), les fichiers
+  entiers et les règles de `CLAUDE.md` (charte, natif d'abord, règle 6) ; la revue ne touche ni au bureau réel ni au compositeur.
+  Puis méthode du point 6 : chaque constat reproduit sur banc avant correction.
 
 ## Bancs d'essai
 
