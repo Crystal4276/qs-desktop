@@ -779,10 +779,12 @@ OverlayPopup {
 
             x: modelData.x + Theme.overview.pillMargin
             y: modelData.y + Theme.overview.pillMargin
-            height: badge.implicitHeight + 2 * (hasGlyph ? Theme.overview.iconPadding : Theme.overview.pillPaddingV)
-            width: Math.max(height, badge.implicitWidth + 2 * (hasGlyph ? Theme.overview.iconPadding : Theme.overview.pillPaddingH))
+            height: hasGlyph ? Theme.overview.glyphPx + 2 * Theme.overview.iconPadding : badge.implicitHeight + 2 * Theme.overview.pillPaddingV
+            width: hasGlyph ? height : Math.max(height, badge.implicitWidth + 2 * Theme.overview.pillPaddingH)
             radius: Theme.squareSurfaceCorners ? 0 : height / 2
             color: shown ? Theme.overview.current : Theme.overview.badgeBackground
+            border.width: shown ? 0 : Theme.overview.badgeBorderWidth
+            border.color: Theme.overview.badgeBorder
             z: 20
 
             Text {

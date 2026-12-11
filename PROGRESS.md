@@ -29,7 +29,8 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
      `!Window.active`) avant d'envoyer le lot IPC, supprimant la course sur le même écran où `hl.dsp.window.fullscreen` n'avait plus
      de fenêtre active.
   4. **Pastilles de glyphes d'espaces** : remplacement des numéros par les glyphes du profil (`Theme.icon.workspaces[Settings.profile]`,
-     `Symbols Nerd Font Mono`, `Theme.overview.glyphPx` = 24 px, pastille circulaire avec `iconPadding` = 6 px ; repli sur le numéro
+     `Symbols Nerd Font Mono`, `Theme.overview.glyphPx` = 24 px, pastille circulaire de diamètre fixe `glyphPx + 2 * iconPadding` =
+     36 px, bordure 1 px `surface1` sur les espaces inactifs pour garder la même taille perçue sur fond sombre ; repli sur le numéro
      hors 1–9 ; `THEME.md` § 5b mis à jour).
 - Vérifié sur banc (`scripts/test-overview.py`, `on_focus_under_fullscreen = 0` aligné sur `dotfiles/hypr/lua/input.lua`) : Sway
   **50/50 PASS**, Hyprland **56/56 PASS** (0 coupure screencopy, test de robustesse 10/10 bascules maximisées consécutives avec
