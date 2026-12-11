@@ -63,12 +63,14 @@ Item {
     signal dragCanceled
 
     property point pressPos: Qt.point(0, 0)
+    property bool pressActive: false
     property bool wasDragged: false
 
     function onPointerPressed(at: point): void {
         if (root.held)
             return;
         pressPos = at;
+        pressActive = true;
         wasDragged = false;
     }
 
@@ -80,6 +82,8 @@ Item {
                 root.hovered(at);
             return;
         }
+        if (!pressActive)
+            return;
         if (!wasDragged && Math.hypot(at.x - pressPos.x, at.y - pressPos.y) >= Qt.styleHints.startDragDistance) {
             wasDragged = true;
             root.dragStarted(pressPos, at);
@@ -89,16 +93,19 @@ Item {
     }
 
     function onPointerReleased(inside: bool, at: point): void {
+        const active = pressActive;
+        pressActive = false;
         if (wasDragged) {
             if (root.dragged)
                 root.dragEnded(at);
-        } else if (inside) {
+        } else if (active && inside && !root.held) {
             root.clicked();
         }
         wasDragged = false;
     }
 
     function onPointerCanceled(): void {
+        pressActive = false;
         if (root.dragged)
             root.dragCanceled();
         wasDragged = false;

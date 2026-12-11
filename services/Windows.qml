@@ -19,7 +19,9 @@ Singleton {
 
     property var swayWindows: []
     property bool active: false   // vue ouverte : liste tenue à jour ; sinon vide, aucun calcul
-    readonly property bool loading: Compositor.isSway && (swayTree.running || treeAgain)
+    property bool refreshing: false   // Sway : lecture initiale de refresh() seulement (les relectures vue ouverte ne masquent rien)
+    readonly property bool loading: Compositor.isSway && refreshing
+    onActiveChanged: if (!active) refreshing = false
 
     readonly property var windows: {
         const list = !active ? [] : Compositor.isSway ? swayWindows : Compositor.isHyprland ? Hyprland.toplevels.values
@@ -97,6 +99,7 @@ Singleton {
     // Sway : liste vidée jusqu'à la relecture (aucune sélection sur une liste périmée).
     function refresh(): void {
         if (Compositor.isSway) {
+            refreshing = true;
             swayWindows = [];
             readSwayTree();
         } else if (Compositor.isHyprland)
@@ -283,6 +286,8 @@ Singleton {
             root.treeAgain = false;
             if (again && root.active)
                 Qt.callLater(() => swayTree.running = true);
+            else
+                root.refreshing = false;
         }
         stdout: StdioCollector {
             onStreamFinished: {
@@ -338,6 +343,8 @@ Singleton {
                     console.warn("Windows: arbre de Sway illisible");
                 }
                 root.swayWindows = list.map(w => covers[w.workspace] ? Object.assign(w, { cover: covers[w.workspace], covered: !w.under }) : w);
+                if (!root.treeAgain)
+                    root.refreshing = false;
             }
         }
     }

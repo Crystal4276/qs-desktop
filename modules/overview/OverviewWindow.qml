@@ -248,7 +248,7 @@ OverlayPopup {
         clearPendingShow();
         clearPendingDrop();
         hoverFrom = null;
-        frozenNumber = Compositor.workspaces.find(w => w.visible && w.output === screen?.name)?.number ?? -1;
+        frozenNumber = Compositor.workspaces.find(w => w.visible && !w.empty && w.output === screen?.name)?.number ?? -1;
         // Fenêtre focalisée lue avant l'affichage : la vue prend ensuite le clavier (Hyprland : plus de fenêtre active).
         opening = true;
         syncBackground();
@@ -863,7 +863,7 @@ OverlayPopup {
     // Titre de la fenêtre sélectionnée, centré dessous et gardé dans la largeur de son espace (au-dessus des pastilles d'espaces).
     Rectangle {
         readonly property var entry: root.selectedEntry
-        readonly property bool isTile: entry !== null && entry.window.toplevel === null
+        readonly property bool isTile: entry !== null && entry.window.toplevel == null
             && !root.isScreenCaptured(entry.workspace, entry.wsOutput)
         readonly property real iconFoot: Theme.overview.iconSize + 2 * Theme.overview.iconPadding
 
