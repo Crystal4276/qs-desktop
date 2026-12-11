@@ -19,18 +19,21 @@ Singleton {
     property var last: null
     property real readAt: 0
 
-    // Rendez-vous de chaque jour, clés `Date.toDateString()` : du jour de début à celui de fin (fin exclue).
+    // Rendez-vous de chaque jour, clés `Date.toDateString()` : du jour de début à celui de fin (fin exclue), dans les jours lus.
     readonly property var days: {
         const out = {};
+        const after = last && new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1);
         for (const e of events) {
-            const last = end(e);
+            const stop = after && after < end(e) ? after : end(e);
             const d = start(e);
             d.setHours(0, 0, 0, 0);
+            if (first && d < first)
+                d.setTime(first.getTime());
             do {
                 const key = d.toDateString();
                 (out[key] ?? (out[key] = [])).push(e);
                 d.setDate(d.getDate() + 1);
-            } while (d < last);
+            } while (d < stop);
         }
         return out;
     }
@@ -51,19 +54,20 @@ Singleton {
         return first !== null && first <= day && day <= last;
     }
 
-    // Survols répétés de l'horloge : une lecture par minute au plus.
+    // Survols répétés de l'horloge : une lecture par minute au plus, réussie ou non.
     function refresh(): void {
         if (!Settings.agendaCommand) {
             events = [];
             first = last = null;
-        } else if (Date.now() - readAt > 60 * 1000) {
+        } else if (!read.running && Date.now() - readAt > 60 * 1000) {
+            readAt = Date.now();
             read.running = true;
         }
     }
 
     Process {
         id: read
-        command: ["sh", "-c", Settings.agendaCommand]
+        command: ["timeout", "30", "sh", "-c", Settings.agendaCommand]   // jamais bloquée pour de bon
         stdout: StdioCollector {
             onStreamFinished: {
                 let read = null;
@@ -72,10 +76,9 @@ Singleton {
                 } catch (e) {}   // échec : sortie vide ou message d'erreur
                 if (!Array.isArray(read?.events))
                     return;
-                root.events = read.events;
-                root.first = new Date(read.from + "T00:00");
+                root.first = new Date(read.from + "T00:00");   // avant `events` : `days` reste dans les jours lus
                 root.last = new Date(read.to + "T00:00");
-                root.readAt = Date.now();
+                root.events = read.events;
             }
         }
     }

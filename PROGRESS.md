@@ -3186,3 +3186,9 @@ mcp-thunderbird).
   survol suivant ; points espacés d'un entier (`dayDotSpacing`, `selectedInset` dans `Theme.calendar`) ; commentaires.
   Laissé (négligeable) : événement sans `calendar` (seul un ancien mcp-thunderbird le ferait, et son format est désormais refusé).
   Banc : fenêtre lue (`covers`), échec simulé (carte identique), `.shots/agenda/r2-*.png`.
+- Passe 3, bureau : plus que des détails, aucun bug à l'usage → **arrêt de la série côté bureau**. Corrigés quand même (une ou
+  deux lignes) : échecs aussi limités à une lecture par minute ; lecture arrêtée au bout de 30 s (`timeout`) ; jours marqués
+  bornés aux jours lus (rendez-vous de plusieurs années) ; `calendars` en `list<color>`. Laissés (négligeables) : liste recalculée
+  chaque minute carte fermée (trois lignes au plus) ; rendez-vous gardés indéfiniment si Thunderbird disparaît ; libellés anglais
+  (« Today »…) à côté des jours dans la langue du système (anglais ici) ; horloge système qui recule. Banc : `.shots/agenda/r3.png`.
+- Passe 3, mcp-thunderbird : une régression de la passe 2 (réponse sous deux adresses) corrigée, détails ; passe 4 en cours.
