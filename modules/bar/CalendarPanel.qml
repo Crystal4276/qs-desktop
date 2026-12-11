@@ -18,7 +18,8 @@ Panel {
     property int monthOffset: 0
     // Jour choisi (null : prochains rendez-vous) et rendez-vous listés.
     property var selected: null
-    readonly property var shown: selected ? Agenda.days[selected.toDateString()] ?? [] : Agenda.upcoming.slice(0, 3)
+    readonly property var shown: selected ? Agenda.days[selected.toDateString()] ?? []
+                                          : Agenda.events.filter(e => Agenda.end(e) > minutes.date).slice(0, 3)   // pas encore finis
 
     frameWidth: Math.ceil(frameItem.bodyWidth) + 2 * Theme.panel.padding
     initialFocus: content
@@ -37,6 +38,13 @@ Panel {
     SystemClock {
         id: clock
         precision: SystemClock.Hours
+    }
+
+    // Fin des rendez-vous listés, carte ouverte (à part : le mois n'est pas reconstruit chaque minute).
+    SystemClock {
+        id: minutes
+        enabled: root.visible
+        precision: SystemClock.Minutes
     }
 
     readonly property date today: clock.date
@@ -142,7 +150,7 @@ Panel {
                     readonly property bool inMonth: modelData.getMonth() === root.month.getMonth()
                     readonly property bool isToday: modelData.toDateString() === root.today.toDateString()
                     readonly property bool isSelected: modelData.toDateString() === root.selected?.toDateString()
-                    readonly property var calendars: (Agenda.days[modelData.toDateString()] ?? []).map(e => e.calendar).filter((c, i, all) => all.indexOf(c) === i).sort()
+                    readonly property var calendars: (Agenda.days[modelData.toDateString()] ?? []).map(e => e.calendar).filter((c, i, all) => all.indexOf(c) === i).sort((a, b) => a - b)
 
                     Layout.preferredWidth: Theme.calendar.cell
                     Layout.preferredHeight: Theme.calendar.cell
@@ -152,6 +160,17 @@ Panel {
                         visible: day.isToday
                         radius: Theme.calendar.todayRadius
                         color: Theme.calendar.today
+
+                        // Aujourd'hui choisi : contour sombre dans le vert, en retrait de deux traits.
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 2 * Theme.panel.border
+                            visible: day.isSelected
+                            radius: Theme.calendar.todayRadius - anchors.margins
+                            color: "transparent"
+                            border.width: Theme.panel.border
+                            border.color: Theme.calendar.todayText
+                        }
                     }
 
                     Rectangle {
@@ -209,6 +228,12 @@ Panel {
                 required property var modelData
                 readonly property date start: Agenda.start(modelData)
                 readonly property int days: Math.round((new Date(start).setHours(0, 0, 0, 0) - new Date(root.today).setHours(0, 0, 0, 0)) / 86400000)
+                // Jour de référence (choisi, sinon aujourd'hui) : commencé avant, le rendez-vous le couvre (`spans`) ou y finit (`ends`).
+                readonly property date dayStart: new Date(new Date(root.selected ?? root.today).setHours(0, 0, 0, 0))
+                readonly property bool begunBefore: start < dayStart
+                readonly property bool spans: modelData.all_day || begunBefore && Agenda.end(modelData) >= new Date(dayStart).setDate(dayStart.getDate() + 1)
+                readonly property bool ends: begunBefore && !spans
+                readonly property string time: (ends ? Agenda.end(modelData) : start).toLocaleTimeString(Qt.locale(), "HH:mm")
 
                 Layout.preferredWidth: grid.implicitWidth
                 spacing: Theme.calendar.spacing
@@ -221,10 +246,9 @@ Panel {
                 }
 
                 Text {
-                    readonly property string time: event.start.toLocaleTimeString(Qt.locale(), "HH:mm")
-                    text: root.selected ? (event.modelData.all_day ? "All day" : time)
+                    text: root.selected ? (event.spans ? "All day" : event.ends ? "Until " + event.time : event.time)
                                         : (event.days <= 0 ? "Today" : event.days === 1 ? "Tomorrow" : event.start.toLocaleDateString(Qt.locale(), "ddd d"))
-                                          + (event.modelData.all_day ? "" : " " + time)
+                                          + (event.spans ? "" : event.ends ? " until " + event.time : " " + event.time)
                     font.family: Theme.font.text
                     font.pixelSize: Theme.calendar.fontSize
                     color: Theme.calendar.weekday

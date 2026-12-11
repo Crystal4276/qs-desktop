@@ -14,6 +14,7 @@ libsecret       # secret-tool : mot de passe OpenConnect gardé dans le troussea
 tailscale       # onglet Tailscale du panneau VPN (état, appareils, nœud de sortie, options) ; masqué si absent. Actions : `sudo tailscale set --operator=$USER` une fois (install.sh, phase 11)
 xorg-xinit      # startx : sessions X11 proposées par l'écran de connexion (scripts/greeter-session.sh) ; sans lui, elles sont masquées
 xorg-server     # serveur X des sessions X11 de l'écran de connexion (avec xorg-xinit)
+python-dateutil # rendez-vous de la carte du calendrier : `agendaCommand` (python3 -m mcp_thunderbird.agenda, dépôt mcp-thunderbird cloné à part) ; absent : section masquée
 socat           # transmission au Chromium déjà lancé ; absent : lancement normal (scripts/chromium-launch.sh)
 
 # GRUB Horizon (construction/VM uniquement ; ne pas remplacer un autre chargeur)

@@ -3165,3 +3165,16 @@ que les calendriers ne changent pas), et la carte prend `Theme.calendar.calendar
 Plus d'exception de charte. Banc Sway headless sans avertissement, faux et vrai agendas : `.shots/agenda/pal-both.png`.
 - Mauve refusé : cinq combinaisons rendues sur `mantle` (`.shots/agenda/palettes.png`), ton choix **D** : `teal` (Exchange),
   `peach`, `maroon`. Banc sans avertissement (`.shots/agenda/teal-real.png`), bureau réel rechargé.
+
+## Calendrier et agenda : revue en boucle (2026-12-11)
+
+À ta demande, revues successives jusqu'à ne plus avoir que du négligeable (`/code-review high` sur le bureau, relecture du côté
+mcp-thunderbird).
+- Passe 1, mcp-thunderbird (tests d'abord en échec) : `list_events` s'arrêtait à 200 rendez-vous (des jours sans point) → lecture
+  complète ; un rendez-vous refusé sous une autre identité du profil (calendrier Google) restait affiché → toutes les identités
+  du profil sont à toi. 462 tests.
+- Passe 1, bureau : rendez-vous déjà commencé affiché à son heure de début → « Today until 23:00 », « Until 18:00 », « All day » ;
+  liste « prochains » relue chaque minute carte ouverte (plus de calcul figé à la lecture) ; JSON qui n'est pas une liste ignoré ;
+  tri numérique des points ; lecture une fois par minute au plus (survols) ; aujourd'hui choisi : contour sombre en retrait dans le
+  vert ; commentaire de `dayDot` corrigé ; `python-dateutil` dans `deps/optional.txt`. Banc : faux agendas (commencé hier, sur trois
+  jours, fini ce matin, `null`), captures `.shots/agenda/r1-*.png`.

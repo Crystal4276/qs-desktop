@@ -132,7 +132,7 @@ Singleton {
         readonly property color today: root.color.green
         readonly property color todayText: root.color.mantle
         readonly property color selected: root.color.green   // contour du jour choisi (vert de la sélection)
-        readonly property int dayDot: 5   // point sous un jour avec rendez-vous, un par calendrier, espacé de sa taille (nouveau, à valider)
+        readonly property int dayDot: 5   // point sous un jour avec rendez-vous, un par calendrier : espacés de la moitié, à sa taille sous la ligne de base
         readonly property int eventDot: root.network.dotSize   // pastille du calendrier Thunderbird d'un rendez-vous, comme les appareils du panneau réseau
         // Couleur de chaque calendrier Thunderbird, dans l'ordre de l'agenda (puis on recommence) : teintes vives, ni le vert
         // d'aujourd'hui ni le jaune du titre (ton choix du 2026-12-11).

@@ -14,8 +14,7 @@ Singleton {
     // [{ title, start, end, all_day, calendar }] : dates ISO, date seule pour un événement d'une journée entière ; `calendar` :
     // rang du calendrier (sa couleur : `Theme.calendar.calendars`).
     property var events: []
-    // Pas encore finis à la lecture (en cours compris).
-    property var upcoming: []
+    property real readAt: 0
 
     // Rendez-vous de chaque jour, clés `Date.toDateString()` : du jour de début à celui de fin (fin exclue).
     readonly property var days: {
@@ -45,11 +44,12 @@ Singleton {
         return d;
     }
 
+    // Survols répétés de l'horloge : une lecture par minute au plus.
     function refresh(): void {
-        if (Settings.agendaCommand)
+        if (!Settings.agendaCommand)
+            events = [];
+        else if (Date.now() - readAt > 60 * 1000)
             read.running = true;
-        else
-            events = upcoming = [];
     }
 
     Process {
@@ -57,13 +57,12 @@ Singleton {
         command: ["sh", "-c", Settings.agendaCommand]
         stdout: StdioCollector {
             onStreamFinished: {
+                let parsed = [];
                 try {
-                    root.events = JSON.parse(text);
-                } catch (e) {
-                    root.events = [];   // échec : sortie vide
-                }
-                const now = new Date();
-                root.upcoming = root.events.filter(e => root.end(e) > now);
+                    parsed = JSON.parse(text);
+                } catch (e) {}   // échec : sortie vide
+                root.events = Array.isArray(parsed) ? parsed : [];
+                root.readAt = Date.now();
             }
         }
     }
