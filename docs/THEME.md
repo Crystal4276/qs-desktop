@@ -136,9 +136,8 @@ Hyprland. Icônes d’applications de 32 px. Les lignes gardent 10 px entre le c
 `Theme.overview` (valeurs choisies ensemble le 2026-12-11 sur maquette) : fond d'écran flouté (`MultiEffect`, rayon 64) sous un voile
 `crust` à 55 % ; marges 48 px (bord), 40 px (colonnes), 24 px (espaces). Recherche : pilule 640 × 48, `base` à 90 %, bord `surface1`,
 Inter `launcherPt`. En-têtes de colonnes : Inter 14 px gras, majuscules espacées, `overlay1`. Miniature d'espace : rayon 16, bord
-2 px `surface0`, ombre noire 50 % flou 24 ; pastille du numéro Inter 16 px gras sur `crust`
-75 % (espace affiché sur son écran, un par écran : fond vert `green` (`panel.accent`), texte `crust`). Fenêtre : rayon 8, ombre ; survol ou sélection : cadre vert 2 px, échelle 1,03 ; espace vide survolé, ou fenêtre seule de son espace sélectionnée : bord vert 2 px autour de l'espace, sous les icônes (pas de cadre sur la fenêtre ;
-plusieurs fenêtres : sélection sur les fenêtres seulement) ; non
+2 px `surface0`, ombre noire 50 % flou 24 ; pastille du glyphe d'espace (`Theme.icon.workspaces[Settings.profile]`, Symbols Nerd Font Mono 24 px, marge interne `iconPadding`, circulaire) sur `crust`
+75 % (espace affiché sur son écran, un par écran : fond vert `green` (`panel.accent`), glyphe `crust`). Fenêtre : rayon 8 (rayon 16 si pavée seule), ombre ; survol ou sélection : cadre vert 2 px, échelle 1,03 (1 si seule) ; espace vide : fond d'écran seul, bord vert 2 px au survol ; espace occupé : fenêtres seules sans fond d'écran ni bande de barre ; non
 trouvée : opacité 0,25. Icône 40 px sur carré `surface0` de rayon 10 ; titre Inter 16 pt sur `crust` à 90 %. Tuile (Sway, espace
 caché) : `mantle`, bord 1 px `surface1`, icône 64 px, titre Inter 14 pt `subtext1`. Coins carrés sous Sway.
 

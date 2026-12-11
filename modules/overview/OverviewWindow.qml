@@ -763,7 +763,7 @@ OverlayPopup {
         }
     }
 
-    // Pastilles des numéros d'espaces : au-dessus des fenêtres au repos (z 11–15), sous le titre sélectionné (z 30) et la fenêtre
+    // Pastilles des glyphes d'espaces : au-dessus des fenêtres au repos (z 11–15), sous le titre sélectionné (z 30) et la fenêtre
     // en cours de glisser-déposer (z 100).
     Repeater {
         model: ScriptModel {
@@ -774,23 +774,25 @@ OverlayPopup {
         Rectangle {
             required property var modelData
             readonly property bool shown: Compositor.workspaces.find(w => w.number === modelData.number)?.visible ?? false
+            readonly property var glyphs: Theme.icon.workspaces[Settings.profile] ?? []
+            readonly property bool hasGlyph: modelData.number >= 1 && modelData.number <= glyphs.length
 
             x: modelData.x + Theme.overview.pillMargin
             y: modelData.y + Theme.overview.pillMargin
-            width: number.implicitWidth + 2 * Theme.overview.pillPaddingH
-            height: number.implicitHeight + 2 * Theme.overview.pillPaddingV
+            height: badge.implicitHeight + 2 * (hasGlyph ? Theme.overview.iconPadding : Theme.overview.pillPaddingV)
+            width: Math.max(height, badge.implicitWidth + 2 * (hasGlyph ? Theme.overview.iconPadding : Theme.overview.pillPaddingH))
             radius: Theme.squareSurfaceCorners ? 0 : height / 2
-            color: shown ? Theme.overview.current : Theme.overview.numberBackground
+            color: shown ? Theme.overview.current : Theme.overview.badgeBackground
             z: 20
 
             Text {
-                id: number
+                id: badge
                 anchors.centerIn: parent
-                text: modelData.number
-                font.family: Theme.font.text
-                font.pixelSize: Theme.overview.numberPx
-                font.bold: true
-                color: parent.shown ? Theme.overview.currentNumberText : Theme.overview.numberText
+                text: parent.hasGlyph ? parent.glyphs[modelData.number - 1] : modelData.number
+                font.family: parent.hasGlyph ? Theme.font.icons : Theme.font.text
+                font.pixelSize: Theme.overview.glyphPx
+                font.bold: !parent.hasGlyph
+                color: parent.shown ? Theme.overview.currentBadgeText : Theme.overview.badgeText
             }
         }
     }

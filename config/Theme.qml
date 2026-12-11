@@ -509,13 +509,13 @@ Singleton {
         readonly property color background: root.color.mantle           // miniature sans fond d'écran
         readonly property color shadow: Qt.rgba(0, 0, 0, 0.5)
         readonly property int shadowBlur: 24
-        readonly property int numberPx: 16                               // pastille du numéro, gras
+        readonly property int glyphPx: 24                                // pastille du glyphe d'espace (Symbols Nerd Font Mono)
         readonly property int pillMargin: 12                             // pastille : écart au coin de la miniature
         readonly property int pillPaddingH: 12
         readonly property int pillPaddingV: 4
-        readonly property color numberBackground: Qt.alpha(root.color.crust, 0.75)
-        readonly property color numberText: root.color.text
-        readonly property color currentNumberText: root.color.crust
+        readonly property color badgeBackground: Qt.alpha(root.color.crust, 0.75)
+        readonly property color badgeText: root.color.text
+        readonly property color currentBadgeText: root.color.crust
         readonly property int windowRadius: root.squareSurfaceCorners ? 0 : 8
         readonly property int selectedBorder: 2                           // cadre de sélection (fenêtre, espace survolé)
         readonly property real selectedScale: 1.03
