@@ -193,8 +193,9 @@ OverlayPopup {
         focusedId = Windows.focusedId();
         selectedId = focusedEntryId();
         selectFocused = selectedId === "";
-        // Sway : captures démarrées (`active`) ; affichage une fois l'image de l'écran de la vue prise (WorkspaceThumb.captureReady).
-        if (Compositor.isSway) {
+        // Fond d'écran (1re ouverture ou changement d'écran) et captures Sway : attendre qu'ils soient prêts (300 ms au plus)
+        // pour éviter tout flash de fond uni `crust` à l'affichage.
+        if (Compositor.isSway || !bgReady) {
             showWaits = 0;
             showDelay.restart();
         } else {
@@ -204,6 +205,23 @@ OverlayPopup {
     }
     property bool opening: false
     property bool loaded: false   // vue déjà ouverte une fois : fond flouté gardé
+    readonly property bool bgReady: !loaded || (bgLoader.item?.ready ?? false)
+
+    function capturesReady(): bool {
+        if (!Compositor.isSway)
+            return true;
+        for (let i = 0; i < thumbs.count; i++)
+            if (!(thumbs.itemAt(i)?.captureReady ?? true))
+                return false;
+        return true;
+    }
+
+    function tryShow(): void {
+        if (showDelay.running && bgReady && capturesReady()) {
+            showDelay.stop();
+            show();
+        }
+    }
 
     // Liste des fenêtres tenue à jour vue ouverte (ou sur le point de l'être) seulement.
     Binding {
@@ -416,12 +434,9 @@ OverlayPopup {
     property int showWaits: 0
     Timer {
         id: showDelay
-        interval: 100
+        interval: 50
         onTriggered: {
-            let ready = true;
-            for (let i = 0; i < thumbs.count; i++)
-                ready = ready && (thumbs.itemAt(i)?.captureReady ?? true);
-            if (!ready && ++root.showWaits < 3) {
+            if ((!root.bgReady || !root.capturesReady()) && ++root.showWaits < 6) {
                 restart();
                 return;
             }
@@ -435,14 +450,18 @@ OverlayPopup {
         color: Theme.color.crust
     }
 
-    // Gardé chargé après la première ouverture : fond prêt dès l'affichage (sinon un instant uni à chaque ouverture).
+    // Gardé chargé après la première ouverture et dimensionné d'après l'écran (pas `anchors.fill`, qui passe par 0×0 à la
+    // réouverture de la surface PanelWindow) : fond prêt dès l'affichage, sans flash uni.
     Loader {
-        anchors.fill: parent
+        id: bgLoader
+        width: root.viewWidth
+        height: root.viewHeight
         active: root.loaded
         sourceComponent: WallpaperView {
             readonly property var here: Compositor.outputs.find(o => o.name === root.screen?.name) ?? null
             output: here
             shown: Wallpapers.forOutput(here, Compositor.outputs)
+            onDisplayed: root.tryShow()
         }
         layer.enabled: active
         layer.effect: MultiEffect {

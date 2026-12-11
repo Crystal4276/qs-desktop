@@ -14,6 +14,14 @@ Item {
     // Fond affiché (image prête, ou illisible : rien ne viendra) ; Background.qml le signale au service (barres au démarrage).
     signal displayed
 
+    readonly property bool isImage: root.shown?.kind === "image"
+    readonly property bool isPanorama: root.shown?.kind === "panorama"
+    readonly property bool ready: (!isImage && !isPanorama)
+        || (isImage && image.width > 0 && image.height > 0
+            && (image.source.toString() === "" || image.status === Image.Ready || image.status === Image.Error))
+        || (isPanorama && panoImage.width > 0 && panoImage.height > 0
+            && (panoImage.source.toString() === "" || panoImage.status === Image.Ready || panoImage.status === Image.Error))
+
     function reportStatus(status: int): void {
         if (status === Image.Ready || status === Image.Error)
             displayed();
@@ -29,7 +37,7 @@ Item {
         readonly property string path: root.shown?.path ?? ""
 
         anchors.fill: parent
-        visible: root.shown?.kind === "image"
+        visible: root.isImage
         // Copie à la taille de l'écran si elle existe (Wallpapers.hasCopy), sauf celle de l'image que cette vue a déjà chargée
         // depuis l'original (`keptName` : même image, pas relue quand la copie est écrite). Pas de source avant la taille finale :
         // sinon une première lecture à la taille du fichier (sourceSize nulle), puis une autre.
@@ -41,7 +49,8 @@ Item {
         }
         readonly property string copyName: path !== "" ? Wallpapers.screenName(path, sourceSize) : ""
         readonly property bool fromCopy: copyName !== "" && copyName !== keptName && Wallpapers.hasCopy(copyName)
-        source: visible && width > 0 && height > 0 ? (fromCopy ? Wallpapers.copyUrl(copyName) : root.shown?.source ?? "") : ""
+        // `root.isImage`, pas `visible` : dans une fenêtre cachée (OverviewWindow), `visible` passe à faux et déchargerait le fond.
+        source: root.isImage && width > 0 && height > 0 ? (fromCopy ? Wallpapers.copyUrl(copyName) : root.shown?.source ?? "") : ""
         fillMode: Image.PreserveAspectCrop
         sourceSize: Qt.size(Math.ceil(width * root.pixelRatio), Math.ceil(height * root.pixelRatio))
         asynchronous: true
@@ -81,7 +90,7 @@ Item {
         id: panorama
 
         anchors.fill: parent
-        visible: root.shown?.kind === "panorama"
+        visible: root.isPanorama
         clip: true
 
         readonly property var bounds: {
@@ -96,7 +105,7 @@ Item {
         }
         readonly property var b: bounds
         // Panorama mesuré par le service (le précédent tant que le nouveau n'est pas mesuré) et taille de son fichier.
-        readonly property string source: visible && b.height > 0 ? Wallpapers.panorama.source : ""
+        readonly property string source: root.isPanorama && b.height > 0 ? Wallpapers.panorama.source : ""
         readonly property size natural: Wallpapers.panorama.size
         readonly property real dpr: root.pixelRatio
         readonly property real ratio: natural.height > 0 ? natural.width / natural.height : 0
@@ -118,6 +127,7 @@ Item {
 
         // Seule la part de cet écran est décodée (sourceClipRect, en pixels de l'image réduite à sourceSize).
         Image {
+            id: panoImage
             readonly property real cx: Math.floor(panorama.lx * panorama.k)
             readonly property real cy: Math.floor(panorama.ly * panorama.k)
 

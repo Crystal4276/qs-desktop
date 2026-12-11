@@ -208,6 +208,7 @@ Item {
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
+        cursorShape: root.dragged ? Qt.ClosedHandCursor : Qt.ArrowCursor
         onPressed: mouse => root.onPointerPressed(mapToItem(null, mouse.x, mouse.y))
         onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
         onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))
@@ -234,6 +235,7 @@ Item {
         MouseArea {
             anchors.fill: parent
             hoverEnabled: true
+            cursorShape: root.dragged ? Qt.ClosedHandCursor : Qt.ArrowCursor
             onPressed: mouse => root.onPointerPressed(mapToItem(null, mouse.x, mouse.y))
             onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
             onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))

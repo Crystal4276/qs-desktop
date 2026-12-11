@@ -55,8 +55,17 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
      ou centrée en bande étroite), corrigé par une réinitialisation immédiate du contexte `ScreencopyView` dans `WindowThumb.qml` dès
      que `expectedW` ou `expectedH` varie de plus de 16 px (avec fond `Theme.overview.tile` pendant la ~20 ms de réallocation). Les
      5 films après correction confirment l'absence totale de déformation et d'aller-retour ; Sway **39/39 PASS**, Hyprland **36/36 PASS**.
-- À tester à la main : Super, clic-glisser d'une fenêtre vers un espace occupé et vers un espace vide d'un autre écran (Hyprland et
-  Sway), vérifier l'apparition propre sans vignette tassée ni clignotement, clic simple inchangé, Échap en cours de glisser.
+  5. Flash de fond uni sombre (`Theme.color.crust`) à l'ouverture de la vue (reproduit sur 3/8 cycles Super sur banc Hyprland 2 écrans
+     avec animations `layersIn` / `fadeLayersIn`) : `WallpaperView.qml` conditionnait `source` à `visible` (visibilité effective Qt
+     Quick, fausse dès que `OverviewWindow` se cache, ce qui déchargeait le fond à chaque fermeture) et le `Loader` d'`OverviewWindow`
+     utilisait `anchors.fill: parent` (qui passait par `0×0` au réaffichage), imposant ~210 ms de redécodage BMP à chaque ouverture.
+     Corrigé : `WallpaperView.qml` s'appuie sur `isImage` / `isPanorama` et expose `ready` ; `OverviewWindow.qml` dimensionne le fond
+     sur `viewWidth × viewHeight` et attend `bgReady` / `onDisplayed` (300 ms au plus) sur la 1re ouverture ou un changement d'écran.
+     Vérifié sur les 8 cycles + films plein écran (0/8 flash uni) ; `test-wallpapers.py` PASS, Sway **39/39 PASS**, Hyprland **36/36 PASS**.
+  6. Curseur « main fermée » (`Qt.ClosedHandCursor`, présent dans `catppuccin-mocha-green-cursors`) ajouté sur les zones souris de
+     `WindowThumb.qml` pendant le glisser-déposer (ta demande).
+- À tester à la main : Super (plusieurs ouvertures/fermetures sur le même écran et en changeant d'écran : plus de flash de fond uni),
+  glisser-déposer d'une fenêtre (curseur main fermée pendant le geste, apparition propre), clic simple, Échap.
 
 ## Indicateur d'agrandissement, Hyprland (2026-12-11)
 
