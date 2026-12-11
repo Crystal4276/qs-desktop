@@ -113,7 +113,7 @@ Singleton {
     // de déplacement du pointeur du compositeur).
     function show(w: var): void {
         if (Compositor.isSway) {
-            I3.dispatch(`[con_id=${w.id}] focus; seat - cursor set ${w.centerX} ${w.centerY}`);
+            I3.dispatch(`[con_id=${w.id}] focus; seat - cursor set ${w.centerX} ${w.centerY}`);   // depuis l'origine de la disposition
             return;
         }
         const ipc = Hyprland.toplevels.values.find(t => t.address === w.id)?.lastIpcObject ?? {};
@@ -124,7 +124,8 @@ Singleton {
     }
 
     // Fenêtres ouvertes, fermées, déplacées relues : Sway, vue ouverte (arbre, titres compris : Compositor.watchTitles) ;
-    // Hyprland, toujours (lastIpcObject à jour dès l'ouverture ; un événement par fenêtre, pas par titre).
+    // Hyprland, toujours (lastIpcObject à jour dès l'ouverture ; un événement par fenêtre, pas par titre). Sans événement
+    // d'Hyprland (redimensionnement, membre actif d'un groupe) : relu à l'ouverture, juste après l'affichage.
     Binding {
         target: Compositor
         property: "watchTitles"
@@ -140,7 +141,7 @@ Singleton {
         target: Compositor.isHyprland ? Hyprland : null
         function onRawEvent(event) {
             if (["openwindow", "closewindow", "movewindowv2", "changefloatingmode", "fullscreen", "moveworkspacev2", "monitoradded",
-                 "monitorremoved"].includes(event.name))
+                 "monitorremoved", "togglegroup", "moveintogroup", "moveoutofgroup"].includes(event.name))
                 Qt.callLater(Hyprland.refreshToplevels);
         }
     }
@@ -166,9 +167,13 @@ Singleton {
         stdout: StdioCollector {
             onStreamFinished: {
                 const list = [];
-                // `hidden` : sous un conteneur à onglets ou empilé, tout sauf l'enfant affiché (premier de `focus`).
+                // `hidden` : sous un conteneur à onglets ou empilé, tout sauf l'enfant affiché (premier de `focus` parmi les tuiles :
+                // un espace liste aussi ses fenêtres flottantes). `cursor set` compte depuis l'origine de la disposition (racine).
+                let origin = { x: 0, y: 0 };
                 const collect = (node, output, workspace, area, floating, hidden) => {
-                    if (node.type === "output")
+                    if (node.type === "root")
+                        origin = node.rect;
+                    else if (node.type === "output")
                         output = node;
                     else if (node.type === "workspace") {
                         workspace = node.num;
@@ -184,8 +189,8 @@ Singleton {
                             y: node.rect.y - output.rect.y,
                             width: node.rect.width,
                             height: node.rect.height,
-                            centerX: Math.round(node.rect.x + node.rect.width / 2),
-                            centerY: Math.round(node.rect.y + node.rect.height / 2),
+                            centerX: Math.round(node.rect.x - origin.x + node.rect.width / 2),
+                            centerY: Math.round(node.rect.y - origin.y + node.rect.height / 2),
                             area: area,
                             fullscreen: (node.fullscreen_mode ?? 0) > 0,
                             floating: floating,
@@ -193,9 +198,10 @@ Singleton {
                             focused: node.focused === true,
                             toplevel: null
                         });
-                    const tabs = ["tabbed", "stacked"].includes(node.layout);
-                    for (const child of node.nodes ?? [])
-                        collect(child, output, workspace, area, floating, hidden || tabs && node.focus?.[0] !== child.id);
+                    const tiles = node.nodes ?? [];
+                    const shown = ["tabbed", "stacked"].includes(node.layout) ? (node.focus ?? []).find(id => tiles.some(t => t.id === id)) : undefined;
+                    for (const child of tiles)
+                        collect(child, output, workspace, area, floating, hidden || shown !== undefined && child.id !== shown);
                     for (const child of node.floating_nodes ?? [])
                         collect(child, output, workspace, area, true, hidden);
                 };

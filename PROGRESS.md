@@ -57,7 +57,11 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   ne la donnent ; test « place de tuile » ; aperçu à l'échelle des autres, coupé à la place, plus écrasé). Passe 6 : onglets Sway et groupes Hyprland, l'onglet affiché au-dessus (test
   « onglets ») ; titre gardé dans la largeur de l'espace ; fond flouté gardé chargé (plus de fond uni à l'ouverture) ;
   géométrie Hyprland relue même vue fermée ; titres Sway suivis vue ouverte ; pointeur Sway placé par `seat - cursor set`
-  (`mouse_warping` de la config plus touché) ; en-têtes seulement pour des écrans en rangée. Après ces rechargements, IPC bloquée par une
+  (`mouse_warping` de la config plus touché) ; en-têtes seulement pour des écrans en rangée. Passe 7 : `cursor set` compté
+  depuis l'origine de la disposition (écran de gauche éteint ; banc Sway décalé de 500 px, contre-épreuve négative) ; onglet
+  affiché trouvé malgré une fenêtre flottante focalisée ; relecture Hyprland aux changements de groupe ; pas de bande
+  d'en-têtes sans en-têtes ; coût mémoire du fond gardé noté (`PERFORMANCE.md`). Gardé : redimensionnement et membre actif
+  d'un groupe sous Hyprland sans événement, relus à l'ouverture (un instant à l'ancienne place). Après ces rechargements, IPC bloquée par une
   notification à image retenue (piège connu, `DEVELOPMENT.md`) : bureau redémarré avec ton accord. Mesuré et
   accepté tel quel (ta décision) : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue,
   les compositeurs n'annulant « Super seul » que sur une autre touche.

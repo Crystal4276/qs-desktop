@@ -61,7 +61,7 @@ OverlayPopup {
         if (outs.length === 0 || width <= 0 || height <= 0)
             return { scale: 0, top: 0, columns: [] };
         const top = T.margin + T.searchHeight + T.workspaceGap;
-        const headH = outs.length > 1 ? header.implicitHeight + T.workspaceGap : 0;
+        const headH = root.labels.some(l => l !== "") ? header.implicitHeight + T.workspaceGap : 0;
         // Sous le dernier espace : la marge, ou la place de l'icône et du titre d'une fenêtre qui touche son bas.
         const bottom = Math.max(T.margin, T.iconSize / 2 + T.iconPadding + T.captionGap + caption.implicitHeight + 2 * T.pillPaddingV);
         const totalWidth = outs.reduce((sum, o) => sum + o.width, 0);

@@ -60,7 +60,7 @@ try:
         c("exec", f"echo $WAYLAND_DISPLAY > {work}/wayland")
         env["WAYLAND_DISPLAY"] = until(lambda: (work / "wayland").read_text().strip())
         outs = sorted(o["name"] for o in json.loads(c("-r", "-t", "get_outputs")))
-        for name, mode, scale, pos in zip(outs, ["3840x2160", "3440x1440", "3840x2160"], [1.5, 1, 1.5], ["0 0", "2560 0", "6000 0"]):
+        for name, mode, scale, pos in zip(outs, ["3840x2160", "3440x1440", "3840x2160"], [1.5, 1, 1.5], ["500 0", "3060 0", "6500 0"]):
             c(f"output {name} mode {mode} scale {scale} pos {pos}")
         workspaces = (1, 4, 7, 3)   # premier, deuxième, troisième (2 fenêtres), vide
     else:
@@ -150,10 +150,12 @@ try:
     else:
         c("eval", f'hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("{toggle}"), {{ release = true }}); hl.bind("SUPER + W", hl.dsp.exec_cmd("true"))')
         layout = {m["name"]: {"x": m["x"], "y": m["y"], "width": m["width"], "height": m["height"]} for m in json.loads(c("monitors", "-j"))}
-    extent = (max(r["x"] + r["width"] for r in layout.values()), max(r["y"] + r["height"] for r in layout.values()))
+    # Disposition qui ne commence pas forcément en 0 (Sway : écran de gauche décalé, comme un écran éteint à gauche).
+    box = (min(r["x"] for r in layout.values()), min(r["y"] for r in layout.values()))
+    extent = (max(r["x"] + r["width"] for r in layout.values()) - box[0], max(r["y"] + r["height"] for r in layout.values()) - box[1])
 
     def click(x, y):
-        pointer.motion_absolute(ms(), int(x), int(y), extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.2)
+        pointer.motion_absolute(ms(), int(x) - box[0], int(y) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.2)
         pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
         pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.6)
 
@@ -247,7 +249,7 @@ try:
     ipc("overview", "open"); time.sleep(.8)
     target = next(item for item in view()["windows"] if item["title"] == "Outlook Inbox")
     for dx in (0, 6):   # survol : sélection après un vrai mouvement
-        pointer.motion_absolute(ms(), int(target["cx"]) + dx, int(target["cy"]), extent[0], extent[1]); pointer.frame()
+        pointer.motion_absolute(ms(), int(target["cx"]) + dx - box[0], int(target["cy"]) - box[1], extent[0], extent[1]); pointer.frame()
         display.roundtrip(); time.sleep(.3)
     shoot("hover-single")
     click(target["cx"], target["cy"])
@@ -255,7 +257,7 @@ try:
     check(f"clic sur une fenêtre : espace {second}", active_workspace() == second, active_workspace())
     ipc("overview", "open"); time.sleep(.8)
     slot = next(item for item in view()["workspaces"] if item["number"] == empty)
-    pointer.motion_absolute(ms(), int(slot["cx"]), int(slot["cy"]), extent[0], extent[1]); pointer.frame(); display.roundtrip()
+    pointer.motion_absolute(ms(), int(slot["cx"]) - box[0], int(slot["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip()
     time.sleep(.4)
     shoot("hover-empty")
     click(slot["cx"], slot["cy"])
@@ -306,7 +308,7 @@ try:
     ipc("overview", "open"); time.sleep(.8)
     pane = next(w for w in view()["windows"] if w["title"] == "Left pane")
     for dx in (0, 6):   # survol (capture : aperçu coupé, pas écrasé)
-        pointer.motion_absolute(ms(), int(pane["cx"]) + dx, int(pane["cy"]), extent[0], extent[1]); pointer.frame()
+        pointer.motion_absolute(ms(), int(pane["cx"]) + dx - box[0], int(pane["cy"]) - box[1], extent[0], extent[1]); pointer.frame()
         display.roundtrip(); time.sleep(.3)
     shoot("maximized")
     check("fenêtre maximisée : place de tuile", all(abs(pane[k] - tiled[k]) <= 3 for k in ("x", "y", "width", "height")),
