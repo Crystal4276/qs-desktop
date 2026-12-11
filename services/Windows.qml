@@ -8,7 +8,8 @@ import Quickshell.Io
 
 // Fenêtres ouvertes, pour la vue d'ensemble (modules/overview, Super) :
 // { id, appId, title, name, icon, workspace, output, x, y, width, height, focused, hidden, toplevel }. Géométrie en px logiques,
-// relative à l'écran de la fenêtre (place de tuile pour une fenêtre maximisée, voir tilePlace) ; `hidden` : onglet ou membre de
+// relative à l'écran de la fenêtre (place de tuile pour une fenêtre maximisée, voir tilePlace, et taille réelle dans
+// fullWidth, fullHeight) ; `hidden` : onglet ou membre de
 // groupe non affiché ; `toplevel` : source de l'aperçu en direct (Hyprland ; null sous Sway, dont Quickshell 0.3.2 ne capture
 // pas les fenêtres). Sway : arbre relu à l'ouverture et sur les événements de fenêtres (Quickshell.I3 ne suit pas les fenêtres).
 // Hyprland : Quickshell.Hyprland, géométrie relue par refreshToplevels(). Espaces numérotés seulement (ni scratchpad de Sway,
@@ -49,6 +50,8 @@ Singleton {
             // Nom et icône de l'application d'après son entrée de bureau (idée reprise du dock d'Omarchy).
             const entry = w.appId !== "" ? DesktopEntries.heuristicLookup(w.appId) : null;   // vide : l'heuristique devinerait
             const place = w.fullscreen ? tilePlace(w, list) : null;
+            if (place)
+                Object.assign(place, { fullWidth: w.width, fullHeight: w.height });   // aperçu : taille réelle, coupé à la place
             return Object.assign({}, w, place ?? {}, { name: entry?.name ?? w.appId, icon: entry?.icon || w.appId });
         });
     }

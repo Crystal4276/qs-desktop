@@ -305,6 +305,10 @@ try:
     time.sleep(.5)
     ipc("overview", "open"); time.sleep(.8)
     pane = next(w for w in view()["windows"] if w["title"] == "Left pane")
+    for dx in (0, 6):   # survol (capture : aperçu coupé, pas écrasé)
+        pointer.motion_absolute(ms(), int(pane["cx"]) + dx, int(pane["cy"]), extent[0], extent[1]); pointer.frame()
+        display.roundtrip(); time.sleep(.3)
+    shoot("maximized")
     check("fenêtre maximisée : place de tuile", all(abs(pane[k] - tiled[k]) <= 3 for k in ("x", "y", "width", "height")),
           f"{[round(pane[k]) for k in ('x', 'y', 'width', 'height')]} au lieu de {[round(tiled[k]) for k in ('x', 'y', 'width', 'height')]}")
     key("esc"); time.sleep(.3)

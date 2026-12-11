@@ -46,8 +46,10 @@ Item {
             blurMax: Theme.overview.shadowBlur
         }
 
+        // Fenêtre maximisée montrée à sa place de tuile : aperçu à l'échelle des autres, coupé (pas écrasé).
         ScreencopyView {
-            anchors.fill: parent
+            width: parent.width * (root.entry.window.fullWidth ?? root.entry.window.width) / root.entry.window.width
+            height: parent.height * (root.entry.window.fullHeight ?? root.entry.window.height) / root.entry.window.height
             visible: root.preview
             captureSource: root.preview && root.active ? root.entry.window.toplevel : null
             live: true

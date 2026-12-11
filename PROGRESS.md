@@ -54,7 +54,7 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   montrée sur le bord de l'espace (ni cadre ni grossissement) ; plusieurs fenêtres : sélection sur les fenêtres seulement, pas
   de bord d'espace au survol du vide ; plus de bord vert pour l'espace focalisé, pastille verte pour l'espace
   affiché sur chaque écran ; fenêtre maximisée parmi des tuiles montrée à sa place de tuile (déduite, ni Sway ni Hyprland
-  ne la donnent ; test « place de tuile »). Passe 6 : onglets Sway et groupes Hyprland, l'onglet affiché au-dessus (test
+  ne la donnent ; test « place de tuile » ; aperçu à l'échelle des autres, coupé à la place, plus écrasé). Passe 6 : onglets Sway et groupes Hyprland, l'onglet affiché au-dessus (test
   « onglets ») ; titre gardé dans la largeur de l'espace ; fond flouté gardé chargé (plus de fond uni à l'ouverture) ;
   géométrie Hyprland relue même vue fermée ; titres Sway suivis vue ouverte ; pointeur Sway placé par `seat - cursor set`
   (`mouse_warping` de la config plus touché) ; en-têtes seulement pour des écrans en rangée. Après ces rechargements, IPC bloquée par une

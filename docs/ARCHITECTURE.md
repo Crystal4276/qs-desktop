@@ -358,7 +358,8 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
 - Miniature d'espace (`WorkspaceThumb.qml`) : fond d'écran de son écran (part d'un panorama comprise), pastille du numéro (verte
   pour l'espace affiché sur chaque écran) ; clic sur le vide : l'espace est affiché (`Outputs.focus`).
 - Fenêtre (`WindowThumb.qml`) à sa géométrie réelle, réduite à son espace ; maximisée ou plein écran parmi des tuiles : à sa
-  place de tuile, déduite de ce que les autres ne couvrent pas (aucun des deux compositeurs ne la donne) ; onglet ou membre de
+  place de tuile, déduite de ce que les autres ne couvrent pas (aucun des deux compositeurs ne la donne), aperçu à l'échelle
+  des autres et coupé à cette place ; onglet ou membre de
   groupe caché sous celui affiché ; icône à cheval sur le bas ; survol ou sélection : cadre vert, grossissement, titre dessous
   (gardé dans la largeur de l'espace). Aperçus : Hyprland, `ScreencopyView` du `Toplevel` (espaces cachés compris), en direct
   pendant l'ouverture seulement ; Sway (Quickshell 0.3.2 ne capture pas une fenêtre, `ext-image-capture-source` non géré) :
