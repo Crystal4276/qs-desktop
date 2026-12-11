@@ -26,6 +26,8 @@ OverlayPopup {
     property var dragEntry: null         // fenêtre en cours de glisser-déposer (null au repos)
     property point dragOffset: Qt.point(0, 0)
     property point dragPos: Qt.point(0, 0)
+    property string pendingDropId: ""    // fenêtre tout juste déposée, maintenue sur place jusqu'à ce que le compositeur confirme
+    property int pendingDropWorkspace: -1
     readonly property bool dragging: dragEntry !== null
     readonly property int dropWorkspace: {
         if (!dragging)
@@ -149,6 +151,12 @@ OverlayPopup {
     onEntriesChanged: {
         if (dragging && !entries.some(e => e.window.id === dragEntry.window.id))
             cancelDrag();
+        if (pendingDropId !== "" && (!entries.some(e => e.window.id === pendingDropId)
+                || entries.some(e => e.window.id === pendingDropId && e.workspace === pendingDropWorkspace))) {
+            pendingDropId = "";
+            pendingDropWorkspace = -1;
+            dropHoldTimer.stop();
+        }
         if (!selectFocused || entries.length === 0)
             return;
         const id = focusedEntryId();
@@ -173,6 +181,9 @@ OverlayPopup {
         prepareOpen(null);   // les autres popups se ferment (OverlayPopup)
         input.text = "";
         dragEntry = null;
+        pendingDropId = "";
+        pendingDropWorkspace = -1;
+        dropHoldTimer.stop();
         hoverFrom = null;
         frozenNumber = Compositor.workspaces.find(w => w.visible && w.output === screen?.name)?.number ?? -1;
         // Fenêtre focalisée lue avant l'affichage : la vue prend ensuite le clavier (Hyprland : plus de fenêtre active).
@@ -227,6 +238,9 @@ OverlayPopup {
     }
 
     function beginDrag(entry: var, pressAt: point, at: point): void {
+        pendingDropId = "";
+        pendingDropWorkspace = -1;
+        dropHoldTimer.stop();
         dragOffset = Qt.point(pressAt.x - entry.wx, pressAt.y - entry.wy);
         dragPos = at;
         dragEntry = entry;
@@ -252,10 +266,24 @@ OverlayPopup {
         hoverFrom = at;
         if (!target || target.number === entry.workspace)
             return;
+        // Maintenir la miniature à l'endroit du dépôt jusqu'à l'événement du compositeur (évite un retour éclair à l'ancien espace).
+        dragPos = at;
+        pendingDropId = entry.window.id;
+        pendingDropWorkspace = target.number;
+        dropHoldTimer.restart();
         // Sway : l'espace affiché sur l'écran de la vue a une capture figée ; s'il change, passer en tuiles plutôt que garder une image périmée.
         if (Compositor.isSway && (entry.workspace === frozenNumber || target.number === frozenNumber))
             frozenNumber = -1;
         Windows.moveToWorkspace(entry.window, target.number, target.output.name);
+    }
+
+    Timer {
+        id: dropHoldTimer
+        interval: 250
+        onTriggered: {
+            root.pendingDropId = "";
+            root.pendingDropWorkspace = -1;
+        }
     }
 
     function show(): void {
@@ -369,6 +397,9 @@ OverlayPopup {
     frameItem: search
     onClosing: {
         cancelDrag();
+        pendingDropId = "";
+        pendingDropWorkspace = -1;
+        dropHoldTimer.stop();
         showDelay.stop();
         input.text = "";
     }
@@ -553,6 +584,7 @@ OverlayPopup {
             framed: root.visibleCountOn(modelData.workspace) > 1
             dragging: root.dragging
             dragged: modelData.window.id === (root.dragEntry?.window.id ?? "")
+            held: modelData.window.id === root.pendingDropId
             dragPos: root.dragPos
             dragOffset: root.dragOffset
             onClicked: root.accept(modelData)
@@ -603,7 +635,7 @@ OverlayPopup {
             && !root.isScreenCaptured(entry.workspace, entry.wsOutput)
         readonly property real iconFoot: Theme.overview.iconSize + 2 * Theme.overview.iconPadding
 
-        visible: entry !== null && !root.dragging
+        visible: entry !== null && !root.dragging && root.pendingDropId === ""
         z: 30
         x: entry ? Math.max(entry.wsX, Math.min(entry.wx + (entry.width - width) / 2, entry.wsX + entry.wsWidth - width)) : 0
         y: entry ? entry.wy + (isTile ? entry.height : entry.height + iconFoot / 2) + Theme.overview.captionGap : 0

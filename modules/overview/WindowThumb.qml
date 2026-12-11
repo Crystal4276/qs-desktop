@@ -20,12 +20,35 @@ Item {
     required property bool framed        // sélection montrée sur la fenêtre (cadre, grossissement) ; seule dans son espace : sur l'espace
     required property bool dragging      // glisser-déposer en cours dans la vue
     required property bool dragged       // cette fenêtre est celle en cours de déplacement (soulevée au-dessus de tout)
-    required property point dragPos      // position courante du pointeur dans la vue (si dragged)
+    required property bool held          // tout juste déposée : maintenue en place jusqu'à confirmation du compositeur
+    required property point dragPos      // position courante du pointeur dans la vue (si dragged ou held)
     required property point dragOffset   // décalage du point de saisie par rapport au coin haut-gauche
 
+    readonly property bool lifted: dragged || held
     readonly property bool preview: entry.window.toplevel !== null && entry.window.toplevel !== undefined
-    readonly property bool tile: !preview && (!underCapture || dragged)
+    readonly property bool tile: !preview && (!underCapture || lifted)
     readonly property bool previewReady: !preview || previewView.hasContent
+    readonly property real expectedW: entry.window.fullWidth ?? entry.window.width
+    readonly property real expectedH: entry.window.fullHeight ?? entry.window.height
+    property real capturedW: 0
+    property real capturedH: 0
+
+    onExpectedWChanged: checkResize()
+    onExpectedHChanged: checkResize()
+
+    // Hyprland : quand la taille réelle d'une fenêtre change (ex. après un dépôt), le tampon screencopy précédent garde
+    // l'ancienne taille pendant 1–2 trames (aperçu tassé dans un coin ou centré). Recréer aussitôt le contexte à la nouvelle taille.
+    function checkResize(): void {
+        if (!preview || !active || !previewView.hasContent || capturedW <= 0)
+            return;
+        if (Math.abs(expectedW - capturedW) <= 16 && Math.abs(expectedH - capturedH) <= 16)
+            return;
+        capturedW = expectedW;
+        capturedH = expectedH;
+        previewView.retries = 0;
+        previewView.resetting = true;
+        previewView.resetting = false;
+    }
 
     signal clicked
     signal hovered(point at)   // `at` : dans la vue
@@ -77,21 +100,21 @@ Item {
             root.dragCanceled();
     }
 
-    x: dragged ? dragPos.x - dragOffset.x : entry.wx
-    y: dragged ? dragPos.y - dragOffset.y : entry.wy
+    x: lifted ? dragPos.x - dragOffset.x : entry.wx
+    y: lifted ? dragPos.y - dragOffset.y : entry.wy
     width: entry.width
     height: entry.height
     // En cours de glisser : au-dessus de tout (pastilles et titres compris) ; au repos : sous les pastilles d'espaces (z 20),
     // sélectionnée au-dessus des autres, onglet ou membre de groupe caché dessous (l'affiché prend le clic).
-    z: dragged ? 100 : selected && framed && !dragging ? 13 : entry.window.hidden ? 11 : 12
-    scale: dragged || (selected && framed && !dragging) ? Theme.overview.selectedScale : 1
-    opacity: dragged || entry.matches ? 1 : Theme.overview.unmatchedOpacity
+    z: lifted ? 100 : selected && framed && !dragging ? 13 : entry.window.hidden ? 11 : 12
+    scale: lifted || (selected && framed && !dragging) ? Theme.overview.selectedScale : 1
+    opacity: lifted || entry.matches ? 1 : Theme.overview.unmatchedOpacity
 
     ClippingRectangle {
         anchors.fill: parent
         radius: Theme.overview.windowRadius
-        color: root.tile ? Theme.overview.tile : "transparent"
-        layer.enabled: root.dragged || !root.underCapture
+        color: root.tile || (root.preview && !previewView.hasContent) ? Theme.overview.tile : "transparent"
+        layer.enabled: root.lifted || !root.underCapture
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Theme.overview.shadow
@@ -111,8 +134,20 @@ Item {
             visible: root.preview
             captureSource: root.preview && root.active && !resetting ? root.entry.window.toplevel : null
             live: true
-            onHasContentChanged: if (hasContent) retries = 0
-            onCaptureSourceChanged: if (captureSource === null && !resetting) retries = 0
+            onHasContentChanged: {
+                if (hasContent) {
+                    retries = 0;
+                    root.capturedW = root.expectedW;
+                    root.capturedH = root.expectedH;
+                }
+            }
+            onCaptureSourceChanged: {
+                if (captureSource === null && !resetting) {
+                    retries = 0;
+                    root.capturedW = 0;
+                    root.capturedH = 0;
+                }
+            }
         }
 
         Timer {
@@ -163,7 +198,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -Theme.overview.selectedBorder
-        visible: root.dragged || (root.selected && root.framed && !root.dragging)
+        visible: root.lifted || (root.selected && root.framed && !root.dragging)
         radius: Theme.overview.windowRadius + Theme.overview.selectedBorder
         color: "transparent"
         border.width: Theme.overview.selectedBorder

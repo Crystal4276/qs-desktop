@@ -47,8 +47,16 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
      l'origine de `ipc.monitor` pour éviter une sortie transitoire de la vue sur changement d'écran. Mesuré sur banc Hyprland (4
      déplacements, animations activées) : 5 recréations + 19–35 ms de vide → **0 recréation, 0 coupure `hasContent=false`** ;
      Sway **39/39 PASS**, Hyprland **36/36 PASS**.
+  4. Artefacts de transition filmés image par image (fenêtres bicolores haut/bas sur banc Hyprland, 5 scénarios : `2 → 1`, `1 → 2`,
+     split vertical dans les deux sens, fenêtre agrandie `Super+Tab`) : deux défauts capturés sur les trames `+0` à `+50 ms` :
+     (a) aller-retour éclair d'une trame vers l'ancien espace au relâchement avant `movewindowv2`, corrigé par un maintien sur place
+     (`pendingDropId` / `dropHoldTimer`, 250 ms max) dans `OverviewWindow.qml` ; (b) tampon `screencopy` gardant 1–2 trames l'ancienne
+     taille pendant qu'Hyprland rend déjà la fenêtre redimensionnée dans le coin haut-gauche (vignette tassée au quart dans le coin
+     ou centrée en bande étroite), corrigé par une réinitialisation immédiate du contexte `ScreencopyView` dans `WindowThumb.qml` dès
+     que `expectedW` ou `expectedH` varie de plus de 16 px (avec fond `Theme.overview.tile` pendant la ~20 ms de réallocation). Les
+     5 films après correction confirment l'absence totale de déformation et d'aller-retour ; Sway **39/39 PASS**, Hyprland **36/36 PASS**.
 - À tester à la main : Super, clic-glisser d'une fenêtre vers un espace occupé et vers un espace vide d'un autre écran (Hyprland et
-  Sway), vérifier l'apparition instantanée de l'image sans clignotement, clic simple inchangé, Échap en cours de glisser.
+  Sway), vérifier l'apparition propre sans vignette tassée ni clignotement, clic simple inchangé, Échap en cours de glisser.
 
 ## Indicateur d'agrandissement, Hyprland (2026-12-11)
 
