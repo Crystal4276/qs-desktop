@@ -3156,3 +3156,10 @@ titre ou fermeture : retour aux prochains. Pour les jours passés, `mcp_thunderb
 - Banc Sway headless sans avertissement, vrai agenda, jour choisi par la sonde IPC de la copie : défaut, jour à venir, jour passé,
   jour vide. Capture `.shots/agenda/sel-all.png`. Bureau réel rechargé sans avertissement.
 - **À vérifier à la main** : vrai clic sur un jour (aperçu au survol puis clic, et carte déjà épinglée).
+
+## Calendrier : couleurs de la palette (2026-12-11)
+
+À ta demande (points et pastilles trop peu contrastés) : les couleurs choisies dans Thunderbird ne sont plus reprises (le bleu
+pâle d'Exchange se confondait avec le texte). `mcp_thunderbird.agenda` donne le rang de chaque calendrier (ids triés, stable tant
+que les calendriers ne changent pas), et la carte prend `Theme.calendar.calendars` = `mauve`, `peach`, `sky`, `pink` (**à valider**).
+Plus d'exception de charte. Banc Sway headless sans avertissement, faux et vrai agendas : `.shots/agenda/pal-both.png`.

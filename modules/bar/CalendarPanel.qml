@@ -28,6 +28,10 @@ Panel {
         selected = null;
     }
     onMonthOffsetChanged: selected = null
+
+    function calendarColor(calendar: int): color {
+        return Theme.calendar.calendars[calendar % Theme.calendar.calendars.length];
+    }
     onVisibleChanged: if (visible) Agenda.refresh()
 
     SystemClock {
@@ -138,7 +142,7 @@ Panel {
                     readonly property bool inMonth: modelData.getMonth() === root.month.getMonth()
                     readonly property bool isToday: modelData.toDateString() === root.today.toDateString()
                     readonly property bool isSelected: modelData.toDateString() === root.selected?.toDateString()
-                    readonly property var calendars: (Agenda.days[modelData.toDateString()] ?? []).map(e => e.color).filter((c, i, all) => all.indexOf(c) === i)
+                    readonly property var calendars: (Agenda.days[modelData.toDateString()] ?? []).map(e => e.calendar).filter((c, i, all) => all.indexOf(c) === i).sort()
 
                     Layout.preferredWidth: Theme.calendar.cell
                     Layout.preferredHeight: Theme.calendar.cell
@@ -174,7 +178,7 @@ Panel {
                         color: day.isToday ? Theme.calendar.todayText : day.inMonth ? Theme.calendar.text : Theme.calendar.otherMonth
                     }
 
-                    // Rendez-vous ce jour-là : un point par calendrier, à sa couleur dans Thunderbird (gris hors du mois, sombre sur aujourd'hui).
+                    // Rendez-vous ce jour-là : un point par calendrier, à sa couleur (gris hors du mois, sombre sur aujourd'hui).
                     Row {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.top: number.baseline
@@ -183,11 +187,11 @@ Panel {
                         Repeater {
                             model: day.calendars
                             Rectangle {
-                                required property string modelData
+                                required property int modelData
                                 width: Theme.calendar.dayDot
                                 height: Theme.calendar.dayDot
                                 radius: Theme.calendar.dayDot / 2
-                                color: day.isToday ? Theme.calendar.todayText : !day.inMonth ? Theme.calendar.otherMonth : modelData || Theme.calendar.text
+                                color: day.isToday ? Theme.calendar.todayText : !day.inMonth ? Theme.calendar.otherMonth : root.calendarColor(modelData)
                             }
                         }
                     }
@@ -195,7 +199,7 @@ Panel {
             }
         }
 
-        // Rendez-vous : pastille de la couleur du calendrier dans Thunderbird, jour et heure (heure seule pour le jour choisi),
+        // Rendez-vous : pastille de la couleur du calendrier, jour et heure (heure seule pour le jour choisi),
         // titre coupé à la largeur du mois.
         Repeater {
             model: root.shown
@@ -213,7 +217,7 @@ Panel {
                     implicitWidth: Theme.calendar.eventDot
                     implicitHeight: Theme.calendar.eventDot
                     radius: Theme.calendar.eventDot / 2
-                    color: event.modelData.color || Theme.calendar.text
+                    color: root.calendarColor(event.modelData.calendar)
                 }
 
                 Text {

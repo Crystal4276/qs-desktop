@@ -134,6 +134,9 @@ Singleton {
         readonly property color selected: root.color.green   // contour du jour choisi (vert de la sélection)
         readonly property int dayDot: 5   // point sous un jour avec rendez-vous, un par calendrier, espacé de sa taille (nouveau, à valider)
         readonly property int eventDot: root.network.dotSize   // pastille du calendrier Thunderbird d'un rendez-vous, comme les appareils du panneau réseau
+        // Couleur de chaque calendrier Thunderbird, dans l'ordre de l'agenda (puis on recommence) : teintes vives, ni le vert
+        // d'aujourd'hui ni le jaune du titre (nouveau, à valider).
+        readonly property var calendars: [root.color.mauve, root.color.peach, root.color.sky, root.color.pink]
     }
 
     // § 3 — Panneaux des modules natifs (réseau, Bluetooth, disques, NordVPN) : nouveau composant, style du calendrier,

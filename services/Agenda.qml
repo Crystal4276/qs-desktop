@@ -11,7 +11,8 @@ import qs.config
 Singleton {
     id: root
 
-    // [{ title, start, end, all_day, color }] : dates ISO, date seule pour un événement d'une journée entière.
+    // [{ title, start, end, all_day, calendar }] : dates ISO, date seule pour un événement d'une journée entière ; `calendar` :
+    // rang du calendrier (sa couleur : `Theme.calendar.calendars`).
     property var events: []
     // Pas encore finis à la lecture (en cours compris).
     property var upcoming: []

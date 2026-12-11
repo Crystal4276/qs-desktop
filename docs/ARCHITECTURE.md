@@ -702,8 +702,8 @@ marge au bord de l'écran. Limite : après un clic dans le calendrier, Échap et
 Sous le mois, les trois prochains rendez-vous de Thunderbird (ta demande du 2026-12-11) : `services/Agenda.qml` lance
 `Settings.agendaCommand` à chaque ouverture de la carte (aucun processus permanent) et lit son JSON. La commande vient du projet
 `mcp-thunderbird` (`python3 -m mcp_thunderbird.agenda`), qui lit déjà le cache du calendrier de Thunderbird (copie privée, récurrences,
-fuseaux) : rien n'est réécrit ici. Tous les calendriers activés, 30 jours avant et après ; annulés et refusés écartés. Sous chaque
-jour occupé, un point par calendrier (`Agenda.days` : du jour de début à celui de fin, fin à minuit exclue). Clic sur un jour : ses
+fuseaux) : rien n'est réécrit ici. Tous les calendriers activés, 30 jours avant et après ; annulés et refusés écartés. Chaque
+calendrier a sa couleur de la palette, par son rang dans l'agenda. Sous chaque jour occupé, un point par calendrier (`Agenda.days` : du jour de début à celui de fin, fin à minuit exclue). Clic sur un jour : ses
 rendez-vous à la place des prochains (« Nothing planned » s'il n'y en a pas) ; nouveau clic, changement de mois, clic sur le titre
 ou fermeture : retour aux prochains (`Agenda.upcoming`, en cours compris). Un calendrier CalDAV n'est en cache qu'avec « Support
 hors ligne » coché dans Thunderbird. Titre en `Text.PlainText` (donnée d'une invitation). Sans commande, ou si elle échoue : rien.
