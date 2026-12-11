@@ -119,7 +119,13 @@ OverlayPopup {
     }
 
     function toggle(): void {
-        visible || showDelay.running ? close() : open();
+        visible || showDelay.running ? dismiss() : open();
+    }
+
+    // Fermeture, ouverture en attente (Sway) comprise.
+    function dismiss(): void {
+        showDelay.stop();
+        close();
     }
 
     function accept(entry: var): void {
@@ -203,6 +209,15 @@ OverlayPopup {
         input.text = "";
     }
 
+    // Autre popup ouvert pendant l'attente (Sway) : ouverture abandonnée.
+    Connections {
+        target: BarState
+        function onClosePopups(keep) {
+            if (!keep.includes(root))
+                showDelay.stop();
+        }
+    }
+
     Timer {
         id: showDelay
         interval: 100
@@ -245,7 +260,7 @@ OverlayPopup {
         height: Theme.overview.searchHeight
         radius: Theme.squareSurfaceCorners ? 0 : height / 2
         color: Theme.overview.searchBackground
-        border.width: 1
+        border.width: Theme.overview.searchBorderWidth
         border.color: Theme.overview.searchBorder
 
         Text {
@@ -327,7 +342,10 @@ OverlayPopup {
             active: root.visible
             frozen: modelData.output.name === root.screen?.name
             onWindowClicked: entry => root.accept(entry)
-            onWindowHovered: entry => root.selectedId = entry.window.id
+            onWindowHovered: entry => {
+                if (entry.matches)   // fenêtre écartée par la recherche : pas sélectionnée au survol
+                    root.selectedId = entry.window.id;
+            }
             onEmptyClicked: {
                 root.close();
                 Outputs.focus(modelData.number);

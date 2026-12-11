@@ -80,7 +80,7 @@ Item {
         visible: root.tile
         radius: Theme.overview.windowRadius
         color: "transparent"
-        border.width: 1
+        border.width: Theme.overview.tileBorderWidth
         border.color: Theme.overview.tileBorder
     }
 

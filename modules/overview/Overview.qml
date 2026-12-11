@@ -25,7 +25,7 @@ Scope {
         }
 
         function close(): void {
-            loader.item?.close();
+            loader.item?.dismiss();
         }
 
         function isOpen(): bool {

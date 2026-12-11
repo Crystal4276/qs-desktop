@@ -488,6 +488,7 @@ Singleton {
         readonly property int searchHeight: 48
         readonly property color searchBackground: Qt.alpha(root.color.base, 0.9)
         readonly property color searchBorder: root.color.surface1
+        readonly property int searchBorderWidth: 1
         readonly property color searchText: root.launcher.text
         readonly property color placeholderColor: root.color.subtext0
         readonly property string placeholder: "Search windows..."
@@ -525,6 +526,7 @@ Singleton {
         readonly property color captionText: root.color.text
         readonly property color tile: root.color.mantle                  // fenêtre sans aperçu (Sway, espace caché)
         readonly property color tileBorder: root.color.surface1
+        readonly property int tileBorderWidth: 1
         readonly property int tileIconSize: 64
         readonly property int tilePt: 14
         readonly property color tileText: root.color.subtext1
