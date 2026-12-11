@@ -63,7 +63,8 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   d'en-têtes sans en-têtes ; coût mémoire du fond gardé noté (`PERFORMANCE.md`). Gardé : redimensionnement et membre actif
   d'un groupe sous Hyprland sans événement, relus à l'ouverture (un instant à l'ancienne place). Passe 8 : Sway, plein écran
   sur l'espace affiché (capture de l'écran) gardé entier, voisines dessous (tests « plein écran, espace affiché »,
-  contre-épreuve négative) ; le reste vérifié sans défaut. Après ces rechargements, IPC bloquée par une
+  contre-épreuve négative) ; le reste vérifié sans défaut Ta remarque : bord de l'espace survolé dessiné autour de
+  l'espace et sous les fenêtres (l'icône d'une fenêtre seule passe devant). Après ces rechargements, IPC bloquée par une
   notification à image retenue (piège connu, `DEVELOPMENT.md`) : bureau redémarré avec ton accord. Mesuré et
   accepté tel quel (ta décision) : Super relâché après Super+clic (Sway) ou Super+molette (Sway, Hyprland) ouvre la vue,
   les compositeurs n'annulant « Super seul » que sur une autre touche.

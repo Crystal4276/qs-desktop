@@ -29,9 +29,9 @@ Item {
     y: entry.y
     width: entry.width
     height: entry.height
-    // Sélectionnée (cadre) : au-dessus du bord de sélection de l'espace (z 3) ; onglet ou membre de groupe caché : sous la
-    // fenêtre affichée à la même place (qui prend le clic).
-    z: selected && framed ? 4 : entry.window.hidden ? 1 : 2
+    // Sélectionnée (cadre) : au-dessus des autres ; onglet ou membre de groupe caché : sous la fenêtre affichée à la même place
+    // (qui prend le clic).
+    z: selected && framed ? 3 : entry.window.hidden ? 1 : 2
     scale: selected && framed ? Theme.overview.selectedScale : 1
     opacity: entry.matches ? 1 : Theme.overview.unmatchedOpacity
 

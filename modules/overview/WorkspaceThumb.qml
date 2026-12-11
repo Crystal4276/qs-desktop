@@ -105,12 +105,13 @@ Item {
         border.color: Theme.overview.borderColor
     }
 
-    // Bord de sélection au-dessus des fenêtres (une fenêtre qui remplit l'espace ne le cache pas).
+    // Bord de sélection autour de l'espace (comme le cadre d'une fenêtre) : aucune fenêtre ne le cache, les icônes à cheval sur
+    // le bas passent devant.
     Rectangle {
         anchors.fill: parent
+        anchors.margins: -Theme.overview.selectedBorder
         visible: root.highlighted
-        z: 3
-        radius: Theme.overview.radius
+        radius: Theme.overview.radius + Theme.overview.selectedBorder
         color: "transparent"
         border.width: Theme.overview.selectedBorder
         border.color: Theme.overview.current

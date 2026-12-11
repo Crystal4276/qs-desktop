@@ -134,7 +134,7 @@ Hyprland. Icônes d’applications de 32 px. Les lignes gardent 10 px entre le c
 `crust` à 55 % ; marges 48 px (bord), 40 px (colonnes), 24 px (espaces). Recherche : pilule 640 × 48, `base` à 90 %, bord `surface1`,
 Inter `launcherPt`. En-têtes de colonnes : Inter 14 px gras, majuscules espacées, `overlay1`. Miniature d'espace : rayon 16, bord
 2 px `surface0`, ombre noire 50 % flou 24 ; pastille du numéro Inter 16 px gras sur `crust`
-75 % (espace affiché sur son écran, un par écran : fond vert `green` (`panel.accent`), texte `crust`). Fenêtre : rayon 8, ombre ; survol ou sélection : cadre vert 2 px, échelle 1,03 ; espace vide survolé, ou fenêtre seule de son espace sélectionnée : bord vert 2 px sur l'espace (pas de cadre sur la fenêtre ;
+75 % (espace affiché sur son écran, un par écran : fond vert `green` (`panel.accent`), texte `crust`). Fenêtre : rayon 8, ombre ; survol ou sélection : cadre vert 2 px, échelle 1,03 ; espace vide survolé, ou fenêtre seule de son espace sélectionnée : bord vert 2 px autour de l'espace, sous les icônes (pas de cadre sur la fenêtre ;
 plusieurs fenêtres : sélection sur les fenêtres seulement) ; non
 trouvée : opacité 0,25. Icône 40 px sur carré `surface0` de rayon 10 ; titre Inter 16 pt sur `crust` à 90 %. Tuile (Sway, espace
 caché) : `mantle`, bord 1 px `surface1`, icône 64 px, titre Inter 14 pt `subtext1`. Coins carrés sous Sway.
