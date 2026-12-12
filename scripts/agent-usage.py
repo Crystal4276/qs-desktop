@@ -46,6 +46,11 @@ CODEX_PLANS = {'free': 'Free', 'go': 'Go', 'plus': 'Plus', 'pro': 'Pro', 'prolit
 NETWORK = ('no such host', 'timeout', 'timed out', 'network', 'connection refused', 'dial tcp', 'unreachable')
 
 
+# A clear refusal of the sign-in; any other error keeps the last limits (unavailable).
+SIGNIN = ('unauthenticated', 'unauthorized', 'not authenticated', 'not logged in', 'authentication required',
+          'login required', 'invalid_grant', '401', '403')
+
+
 class Failure(Exception):
     def __init__(self, status, help_text):
         super().__init__(help_text)
@@ -151,8 +156,9 @@ def claude(record):
     tier = str(login.get('rateLimitTier') or '')
     multiplier = next((part for part in tier.split('_') if part.endswith('x') and part[:-1].isdigit()), '')
     record['plan'] = ' '.join(filter(None, [plan[:1].upper() + plan[1:], multiplier]))
-    record['subscribed'] = plan.lower() in PAID_CLAUDE
-    if not record['subscribed']:
+    # No plan or free: hidden, nothing asked. A plan newer than PAID_CLAUDE: the usage answer decides (as for Codex).
+    record['subscribed'] = False if plan.lower() in ('', 'free') else True if plan.lower() in PAID_CLAUDE else None
+    if record['subscribed'] is False:
         return
     token = str(login.get('accessToken') or '')
     if not token:
@@ -169,6 +175,8 @@ def claude(record):
         used = number(bucket.get('utilization')) if isinstance(bucket, dict) else None
         if used is not None and used >= 0:
             record['limits'].append(limit(title, used / 100, bucket.get('resets_at')))
+    if record['subscribed'] is None and record['limits']:
+        record['subscribed'] = True
 
 
 def send(proc, message):
@@ -190,7 +198,7 @@ def receive(proc, request_id, method, deadline):
                 return message
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
-            raise Failure('offline', f'Codex did not answer {method}.')
+            raise Failure('unavailable', f'Codex did not answer {method}.')   # slow CLI, not the network
         chunk = os.read(proc.stdout.fileno(), 65536)
         if not chunk:
             raise Failure('unavailable', f'Codex exited before {method}.')
@@ -242,7 +250,8 @@ def codex(record):
     if isinstance(error, dict):
         message = str(error.get('message') or 'no limits')[:200]
         lower = message.lower()
-        status = 'offline' if any(word in lower for word in NETWORK) else 'signin' if 'auth' in lower else 'unavailable'
+        status = ('offline' if any(word in lower for word in NETWORK) else 'signin' if any(word in lower for word in SIGNIN)
+                  else 'unavailable')
         raise Failure(status, f'Codex: {message}')
     result = answer.get('result') if isinstance(answer.get('result'), dict) else {}
     buckets = result.get('rateLimitsByLimitId')
@@ -304,12 +313,11 @@ def agy(record):
             proc = subprocess.run([binary, '-p', '/usage', '--output-format', 'json', '--log-file', '/dev/null'],
                                   env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
         except subprocess.TimeoutExpired as error:
-            raise Failure('offline', 'Antigravity did not answer.') from error
+            raise Failure('unavailable', 'Antigravity did not answer.') from error   # slow CLI, not the network
     output = (proc.stdout + proc.stderr).lower()
     if proc.returncode != 0 and any(word in output for word in NETWORK):
         raise Failure('offline', 'Antigravity could not reach its service.')
-    if 'authentication required' in output or proc.returncode != 0 and any(
-            word in output for word in ('unauthenticated', 'unauthorized', 'sign in', 'login')):
+    if 'authentication required' in output or proc.returncode != 0 and any(word in output for word in SIGNIN):
         raise Failure('signin', 'Run `agy` to sign in.')
     try:
         payload = json.loads(proc.stdout)

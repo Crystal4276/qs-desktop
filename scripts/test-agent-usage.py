@@ -99,6 +99,19 @@ class AgentUsageTests(unittest.TestCase):
             self.assertEqual((record['ready'], record['subscribed'], record['status']), (True, False, ''))
         self.assertEqual(Server.seen, [])   # nothing asked without a plan
 
+    def test_claude_unknown_plan(self):
+        self.claude_login(subscriptionType='claude_max_5x')   # newer than PAID_CLAUDE: the answer decides
+        Server.routes['/api/oauth/usage'] = (200, {'five_hour': {'utilization': 10, 'resets_at': FUTURE}}, {})
+        self.assertTrue(self.run_agent('claude')['subscribed'])
+
+    def test_temporary_errors_keep_limits(self):
+        self.codex_cli("'error': {'message': 'OAuth token refresh failed: 503 Service Unavailable'}")
+        self.assertEqual(self.run_agent('codex')['status'], 'unavailable')
+        self.fake('agy', "import sys\nsys.stderr.write('login service error 500')\nsys.exit(1)")
+        self.keyring()
+        (self.home / '.gemini' / 'antigravity-cli').mkdir(parents=True, exist_ok=True)
+        self.assertEqual(self.run_agent('agy')['status'], 'unavailable')
+
     def test_claude_absent(self):
         record = self.run_agent('claude')
         self.assertFalse(record['ready'])
@@ -207,7 +220,7 @@ for line in sys.stdin:
     def test_codex_silent(self):
         self.fake('codex', 'import sys\nsys.stdin.read()')
         self.write('.codex/auth.json', {'tokens': {'access_token': TOKEN}})
-        self.assertEqual(self.run_agent('codex')['status'], 'offline')
+        self.assertEqual(self.run_agent('codex')['status'], 'unavailable')   # slow CLI, not the network
 
     # Antigravity
 

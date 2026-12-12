@@ -43,7 +43,7 @@ Singleton {
             record = JSON.parse(text);
         } catch (e) {}
         const previous = records[id];
-        if (record?.id !== id)
+        if (record?.id !== id || !Array.isArray(record.limits))
             record = { id, name: previous?.name ?? id, ready: previous?.ready ?? false, subscribed: null, plan: previous?.plan ?? "",
                 status: "unavailable", help: "Usage check failed", limits: [] };
         record.subscribed = record.subscribed ?? previous?.subscribed ?? false;

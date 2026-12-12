@@ -93,6 +93,11 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   « hors ligne » (test) ; trousseau absent ou verrouillé en « indisponible », plus « hors ligne » (il consommait le rattrapage
   de démarrage des autres). Rejetés : Antigravity sans groupe Gemini (seul signal d'abonnement) ; trousseau sans alias
   `default` (spéculatif, l'alias est dans la spécification Secret Service). Tests **28/28**.
+- **Passe 6** : 5 constats. Corrigés : reconnexion demandée sur toute erreur contenant « auth » (Codex : « OAuth token refresh
+  failed: 503 ») ou « login » (Antigravity), limites jetées → seulement sur un refus net (`unauthorized`, `401`, `not logged
+  in`…), sinon « indisponible », limites gardées (test) ; Claude à une offre inconnue de la liste masqué pour de bon → la
+  réponse d'usage décide, comme Codex (test) ; CLI lent (Codex, Antigravity) en « indisponible », plus « hors ligne » (il
+  consommait le rattrapage du réseau) ; enregistrement sans `limits` → repli (banc : aucune erreur). Tests **30/30**.
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton
