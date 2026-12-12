@@ -247,6 +247,8 @@ def codex(record):
             used, minutes = number(window.get('usedPercent')), number(window.get('windowDurationMins'))
             if used is not None and minutes:
                 record['limits'].append(limit(span(int(minutes)), used / 100, window.get('resetsAt')))
+    if record['subscribed'] is None and record['limits']:   # no plan named anywhere: real limits, as for Antigravity
+        record['subscribed'] = True
 
 
 def remaining_used(bucket):
@@ -260,15 +262,18 @@ def remaining_used(bucket):
 
 
 def keyring_ready():
-    """Whether the Secret Service is running on the session bus (asked without starting it: activated from a background probe,
-    it would start locked and ask for its password out of the blue)."""
-    try:
-        out = subprocess.run(['gdbus', 'call', '--session', '--dest', 'org.freedesktop.DBus', '--object-path',
-                              '/org/freedesktop/DBus', '--method', 'org.freedesktop.DBus.NameHasOwner',
-                              'org.freedesktop.secrets'], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return out.stdout.strip() == '(true,)'
+    """Whether the Secret Service is running and its default collection unlocked. Asked without starting or unlocking it:
+    activated or locked, it would ask for its password out of the blue from a background probe."""
+    def call(*args):
+        try:
+            return subprocess.run(['gdbus', 'call', '--session', *args], capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return ''
+    return (call('--dest', 'org.freedesktop.DBus', '--object-path', '/org/freedesktop/DBus', '--method',
+                 'org.freedesktop.DBus.NameHasOwner', 'org.freedesktop.secrets') == '(true,)'
+            and call('--dest', 'org.freedesktop.secrets', '--object-path', '/org/freedesktop/secrets/aliases/default',
+                     '--method', 'org.freedesktop.DBus.Properties.Get', 'org.freedesktop.Secret.Collection',
+                     'Locked') == '(<false>,)')
 
 
 def agy(record):
@@ -279,7 +284,7 @@ def agy(record):
     if not keyring_ready():
         # agy keeps its sign-in in the keyring: run without it, it marks the keyring unavailable and asks to sign
         # in again (seen 2026-12-12 on a bench with a private session bus).
-        raise Failure('offline', 'Keyring not available: Antigravity was not asked.')
+        raise Failure('offline', 'Keyring not running or locked: Antigravity was not asked.')
     # Its own CLI's headless /usage: agy handles the sign-in (keyring) and Google's API. Without a
     # sign-in it would open a browser: xdg-open is neutralised for this run only.
     with tempfile.TemporaryDirectory(prefix='qs-agy-') as no_browser:

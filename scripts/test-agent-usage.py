@@ -164,7 +164,9 @@ for line in sys.stdin:
 
     def test_codex_legacy_and_auth_error(self):
         self.codex_cli("""'result': {'rateLimits': {'primary': {'usedPercent': 5, 'windowDurationMins': 300}}}""")
-        self.assertEqual(self.run_agent('codex')['limits'], [{'title': '5h', 'percent': 0.05, 'resetsAt': ''}])
+        record = self.run_agent('codex')
+        self.assertEqual(record['limits'], [{'title': '5h', 'percent': 0.05, 'resetsAt': ''}])
+        self.assertTrue(record['subscribed'])   # no plan named anywhere: real limits are enough
         self.codex_cli("""'error': {'message': 'not authenticated'}""")
         self.assertEqual(self.run_agent('codex')['status'], 'signin')
 
@@ -209,9 +211,13 @@ for line in sys.stdin:
 
     # Antigravity
 
-    def agy_cli(self, stdout, code=0, keyring=True):
+    def keyring(self, running=True, locked=False):
+        self.fake('gdbus', f"import sys\nprint({'(true,)' if running else '(false,)'!r} if 'NameHasOwner' in ' '.join(sys.argv)\n"
+                           f"      else {'(<true>,)' if locked else '(<false>,)'!r})")
+
+    def agy_cli(self, stdout, code=0, keyring=True, locked=False):
         self.fake('agy', f"open({str(self.home / 'agy-ran')!r}, 'w').close()\nimport sys\nsys.stdout.write({stdout!r})\nsys.exit({code})")
-        self.fake('gdbus', f"print({'(true,)' if keyring else '(false,)'!r})")
+        self.keyring(keyring, locked)
         (self.home / '.gemini' / 'antigravity-cli').mkdir(parents=True, exist_ok=True)
 
     def test_agy_limits(self):
@@ -225,10 +231,11 @@ for line in sys.stdin:
         self.assertTrue(record['subscribed'])
 
     def test_agy_without_keyring(self):
-        self.agy_cli('{}', keyring=False)
-        record = self.run_agent('agy')
-        self.assertEqual((record['status'], record['subscribed']), ('offline', None))
-        self.assertFalse((self.home / 'agy-ran').exists())   # never run without the keyring
+        for running, locked in ((False, False), (True, True)):   # not running, or locked: never run (no password prompt)
+            self.agy_cli('{}', keyring=running, locked=locked)
+            record = self.run_agent('agy')
+            self.assertEqual((record['status'], record['subscribed']), ('offline', None))
+            self.assertFalse((self.home / 'agy-ran').exists())
 
     def test_agy_without_quotas(self):
         self.agy_cli(json.dumps({'command': {'data': {'groups': []}}}))
@@ -243,7 +250,7 @@ for line in sys.stdin:
 
     def test_agy_plain_text_refusal(self):
         self.fake('agy', "import sys\nsys.stderr.write('Error: unauthenticated')\nsys.exit(1)")
-        self.fake('gdbus', "print('(true,)')")
+        self.keyring()
         (self.home / '.gemini' / 'antigravity-cli').mkdir(parents=True, exist_ok=True)
         self.assertEqual(self.run_agent('agy')['status'], 'signin')
 

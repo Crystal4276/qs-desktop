@@ -21,6 +21,7 @@ Singleton {
     readonly property int reuse: 60000
     readonly property int refresh: 120000
     property real lastRequest: 0
+    property bool retried: false   // relève hors ligne déjà relancée une fois (store)
     // Instance de test (QS_TEST : bancs, scripts/test-*.py) : jamais les vrais agents ni tes connexions ; un banc donne un faux
     // script par QS_AGENT_USAGE_SCRIPT, sinon rien n'est relevé.
     readonly property string script: Quickshell.env("QS_TEST") ? Quickshell.env("QS_AGENT_USAGE_SCRIPT") ?? ""
@@ -43,15 +44,19 @@ Singleton {
         } catch (e) {}
         const previous = records[id];
         if (record?.id !== id)
-            record = { id, ready: previous?.ready ?? false, subscribed: null, plan: previous?.plan ?? "",
+            record = { id, name: previous?.name ?? id, ready: previous?.ready ?? false, subscribed: null, plan: previous?.plan ?? "",
                 status: "unavailable", help: "Usage check failed", limits: [] };
         record.subscribed = record.subscribed ?? previous?.subscribed ?? false;
         if (record.limits.length > 0)
             Object.assign(record, { stale: false, fetchedAt: Date.now() });
         else if (record.status !== "signin" && previous?.limits.length > 0)
             Object.assign(record, { limits: previous.limits, stale: true, fetchedAt: previous.fetchedAt });
-        if (record.status === "offline")   // réseau pas encore là (démarrage) : la prochaine ouverture relève sans attendre
+        // Réseau pas encore là (démarrage) : la prochaine ouverture relève sans attendre ; une seule fois (hors ligne durable,
+        // trousseau absent : une relève par minute au plus).
+        if (record.status === "offline" && !retried) {
+            retried = true;
             lastRequest = persist.lastRequest = 0;
+        }
         records = Object.assign({}, records, { [id]: record });
         persist.records = JSON.stringify(records);
     }
@@ -67,12 +72,11 @@ Singleton {
 
         onLoaded: {
             const restored = ready ? JSON.parse(records) : {};
-            if (Object.keys(restored).length > 0) {   // rechargement de la config : rien à relever
-                root.records = Object.assign(restored, root.records);
+            root.records = Object.assign(restored, root.records);
+            if (root.ids.every(id => id in restored))   // rechargement de la config : rien à relever
                 root.lastRequest = lastRequest;
-            } else {   // démarrage, ou rechargement avant toute réponse (relève en attente ou interrompue)
+            else   // démarrage, ou rechargement avant toutes les réponses (relève en attente ou interrompue)
                 startup.start();
-            }
             ready = true;
         }
     }

@@ -22,8 +22,9 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 - `services/AgentUsage.qml` : un processus par agent, en parallèle, à l'ouverture du centre puis toutes les 2 min tant qu'il est
   affiché, au plus une relève par minute ; dernière réponse gardée après une relève ratée (estompée, « checked HH:mm »), jamais
   après un refus de connexion. `modules/bar/AgentUsageCard.qml` : une carte, par agent logo + nom + offre, deux jauges (fenêtre,
-  %, remise à zéro) au trait de la carte média ; agent absent ou non connecté masqué. Logos d'Omarchy (MIT, `assets/agents/`),
-  teints en `text` ; `Theme.agentUsage` ne reprend que des valeurs existantes.
+  %, remise à zéro) au trait de la carte média ; agent absent ou non connecté masqué. Logos dans leurs couleurs d'origine
+  (LobeHub Icons, MIT, `assets/agents/` ; d'abord ceux d'Omarchy teints en `text`) ; `Theme.agentUsage` reprend des valeurs
+  existantes, sauf les seuils d'alerte des jauges (peach 80 %, red 95 %), proposés, à valider.
 - Vérifié : `python3 scripts/test-agent-usage.py` (16 cas au départ, 21 avec l'abonnement) (faux CLI, serveur local : normal, jeton expiré / en pause, 401, 403,
   429, 500, redirection non suivie, hors ligne, absent, fenêtre passée, Grok semaine + mois, jeton jamais dans les sorties) ;
   relève réelle des quatre agents (trois avec limites, Grok : connexion réellement expirée) ; banc Sway headless : démarrage
@@ -79,6 +80,12 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   de la passe 2 : écart négatif) ; relève hors ligne au démarrage → la prochaine ouverture relève aussitôt (banc : 4 → 8 appels,
   puis plus rien de trop) ; horloge qui recule n'arrête plus les relèves ; THEME.md (formats d'heure). Rejeté : offre Codex
   inconnue comptée comme abonnement (une liste fermée masquerait une nouvelle offre payante). Seuils de couleur : à toi.
+- **Passe 4** : 7 constats. Corrigés : rattrapage hors ligne de la passe 3 sans limite (Antigravity sans trousseau, Codex
+  muet : chaque ouverture relançait les quatre relèves) → une seule fois (banc : une relève + un rattrapage, puis bloqué) ;
+  trousseau lancé mais **verrouillé** : `agy` aurait fait surgir la demande de mot de passe → `Locked` lu avant (test ; ta
+  session : déverrouillé, relevé) ; enregistrement de repli sans nom ; Codex avec limites mais sans offre nommée masqué →
+  affiché (test) ; rechargement pendant la relève de démarrage → agents manquants relevés (banc : 4 → 8 appels) ; puce
+  périmée de ce fichier (logos, seuils). Seuils : à toi. Tests **26/26** (les nouveaux cas échouent sur l'ancien script).
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton

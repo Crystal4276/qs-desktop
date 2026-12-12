@@ -345,8 +345,8 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `ag
   confirmé) ; Antigravity, rien ne distingue son offre localement : une réponse portant des quotas Gemini. Inconnu (pas de
   réponse) : l'état déjà établi ; jamais établi : masqué. `agy` n'est lancé que si le trousseau (`org.freedesktop.secrets`) est
   sur le bus de session (`gdbus`, sans l'activer) : sans lui, il écrit `cache/antigravity-keyring-unavailable` et redemande une
-  connexion. Trousseau activable seulement (pas encore lancé) : Antigravity masqué jusqu'à son lancement ; activé depuis une
-  relève, il démarrerait verrouillé et demanderait son mot de passe sans raison visible.
+  connexion. Trousseau activable seulement (pas encore lancé) ou verrouillé (propriété `Locked` de la collection par défaut) :
+  Antigravity pas relevé ; activé ou déverrouillé depuis une relève, il demanderait son mot de passe sans raison visible.
   Tests : `python3 scripts/test-agent-usage.py` (faux CLI, serveur local).
 - Historique et « ne pas déranger » conservés au rechargement (`PersistentProperties`), pas au redémarrage.
 - IPC `notifications` : `close`, `closeAll`, `historyPop`, `count` ; `notificationCentre toggle` ouvre ou ferme le centre (cloche de
