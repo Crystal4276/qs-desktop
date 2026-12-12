@@ -262,7 +262,8 @@ Construite sur le laptop (2026-11-11) pour `plymouth-setup.sh` en mode UKI, dans
 ## Pièges connus
 
 **Agents de code sur un banc** : jamais les vrais CLI (`agy`, `codex`, `claude`, `grok`) depuis une instance de banc ni sous un
-`dbus-run-session` : faux `scripts/agent-usage.py` dans la copie. Le 2026-12-12, `agy` lancé sans trousseau (bus privé) a écrit
+`dbus-run-session`. Sous `QS_TEST`, `services/AgentUsage.qml` ne relève rien, sauf avec un faux script donné par
+`QS_AGENT_USAGE_SCRIPT` (même sortie JSON que `scripts/agent-usage.py`). Le 2026-12-12, `agy` lancé sans trousseau (bus privé) a écrit
 `~/.gemini/antigravity-cli/cache/antigravity-keyring-unavailable` et redemandé une connexion dans le navigateur ; retiré, il relit
 le trousseau. Hors banc, un `agy` lancé sans `xdg-open` neutralisé ouvre lui aussi la page de connexion.
 

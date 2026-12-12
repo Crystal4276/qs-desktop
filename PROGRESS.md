@@ -50,6 +50,20 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     aux latences mesurées) : carte complète 0,3 s après l'ouverture ; après rechargement, limites restaurées sans relève.
   - **IPC** `notificationCentre toggle` (cloche de l'écran focalisé) : centre ouvert sur le vrai bureau, carte complète dès
     l'ouverture, sous la carte musique, Grok masqué (`.shots/agent-usage-real-centre.png`).
+- **Revue en boucle, passe 1** (`/code-review high`, `cd30fa0..`) : 10 constats, chacun reproduit avant correction.
+  - Corrigés : Grok sans chiffre d'usage affiché « abonné » avec une jauge 0 % inventée (test) ; refus d'Antigravity en texte
+    brut lu comme « indisponible » au lieu de « reconnexion » (test) ; `payload` objet du cache de Grok (test) ; CLI orphelins si
+    Quickshell arrête la relève (SIGTERM → sortie par les nettoyages ; test : Codex tué avec la relève) ; remise à zéro lointaine
+    (mois de Grok, ou même jour de la semaine suivante) affichée comme un jour de la semaine → « 19 Dec 08:09 » (banc et vrai
+    bureau) ; rechargement dans les 10 premières secondes : plus de relève de démarrage (banc : 0 appel) → relancée si rien n'est
+    restauré ; instances de test (`QS_TEST`) qui relevaient les vrais agents → rien, sauf faux script `QS_AGENT_USAGE_SCRIPT` ;
+    raccourci `notificationCentre toggle` qui déplaçait vers l'écran focalisé un centre ouvert sur un autre écran (config du
+    laptop : tray sur deux barres ; banc à deux écrans) → fermé.
+  - Trouvé en vérifiant : jauge seule (Grok) en boucle de mise en page (`Detected recursive rearrange`) et sur toute la largeur →
+    moitié de la ligne de l'agent, `Layout.fillWidth: false`.
+  - Rejeté : noms d'offres Codex (`team` → Business, `business` → Enterprise : l'affichage de Codex lui-même). En attente de toi :
+    seuils de couleur (règle 2).
+  - Tests **25/25** ; banc sans avertissement nouveau ; vrai bureau rechargé, carte gardée.
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton

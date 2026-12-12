@@ -26,13 +26,15 @@ PanelCard {
         onTriggered: AgentUsage.request()
     }
 
-    // Aujourd'hui : « 14:30 » ; sinon « sam. 03:00 » (jour court de la locale, comme le calendrier).
+    // Aujourd'hui : « 14:30 » ; dans la semaine : « sam. 03:00 » (jour court de la locale, comme le calendrier) ; au-delà (mois
+    // de Grok) : « 2 janv. 03:00 », un jour seul se lirait comme celui de la semaine.
     function resetText(iso: string): string {
         if (!iso)
             return "";
         const d = new Date(iso);
-        return new Date(root.now).toDateString() === d.toDateString() ? Qt.formatTime(d, "HH:mm")
-            : `${d.toLocaleDateString(Qt.locale(), "ddd")} ${Qt.formatTime(d, "HH:mm")}`;
+        const day = new Date(root.now).toDateString() === d.toDateString() ? ""
+            : d.toLocaleDateString(Qt.locale(), d - root.now < 6 * 86400000 ? "ddd" : "d MMM");
+        return [day, Qt.formatTime(d, "HH:mm")].filter(s => s).join(" ");
     }
 
     Repeater {
@@ -102,8 +104,10 @@ PanelCard {
                         readonly property bool elapsed: modelData.resetsAt !== "" && Date.parse(modelData.resetsAt) <= root.now
                         readonly property real used: elapsed ? 0 : modelData.percent
 
-                        // Deux colonnes de même largeur : les jauges s'alignent d'un agent à l'autre.
-                        Layout.preferredWidth: (gauges.width - gauges.spacing) / 2
+                        // Deux colonnes de même largeur, prises sur la ligne de l'agent (la rangée dépend de ses jauges : boucle de
+                        // mise en page avec une seule jauge) : les jauges s'alignent d'un agent à l'autre.
+                        Layout.preferredWidth: (agent.width - gauges.spacing) / 2
+                        Layout.fillWidth: false   // vrai par défaut pour une Layout : une jauge seule prendrait toute la ligne
                         spacing: 0
 
                         RowLayout {

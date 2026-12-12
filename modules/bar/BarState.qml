@@ -84,7 +84,8 @@ Singleton {
     // sinon celui de l'écran principal (sa barre en a un, hosts/*.json), sinon le premier. Un panneau épinglé se ferme, quel que soit
     // son écran.
     function toggleFromShortcut(kind: string): void {
-        const panel = loaders[kind]?.item;
+        // Panneaux du tray : un par barre, sans chargeur ; celui qui est ouvert, quel que soit son écran.
+        const panel = loaders[kind]?.item ?? (buttons[kind] ?? []).map(b => b.panel).find(p => p?.visible && !p.previewing);
         if (panel?.visible && !panel.previewing)
             panel.close();
         else   // aperçu : épinglé (même bouton) ou rouvert sous le bouton de l'écran focalisé (Panel.toggle)

@@ -21,9 +21,13 @@ Singleton {
     readonly property int reuse: 60000
     readonly property int refresh: 120000
     property real lastRequest: 0
+    // Instance de test (QS_TEST : bancs, scripts/test-*.py) : jamais les vrais agents ni tes connexions ; un banc donne un faux
+    // script par QS_AGENT_USAGE_SCRIPT, sinon rien n'est relevé.
+    readonly property string script: Quickshell.env("QS_TEST") ? Quickshell.env("QS_AGENT_USAGE_SCRIPT") ?? ""
+        : Quickshell.shellPath("scripts/agent-usage.py")
 
     function request(): void {
-        if (Date.now() - lastRequest < reuse)
+        if (!script || Date.now() - lastRequest < reuse)
             return;
         lastRequest = Date.now();
         persist.lastRequest = lastRequest;
@@ -59,10 +63,11 @@ Singleton {
         property bool ready: false
 
         onLoaded: {
-            if (ready) {   // rechargement de la config : rien à relever
-                root.records = Object.assign(JSON.parse(records), root.records);
+            const restored = ready ? JSON.parse(records) : {};
+            if (Object.keys(restored).length > 0) {   // rechargement de la config : rien à relever
+                root.records = Object.assign(restored, root.records);
                 root.lastRequest = lastRequest;
-            } else {
+            } else {   // démarrage, ou rechargement avant toute réponse (relève en attente ou interrompue)
                 startup.start();
             }
             ready = true;
@@ -82,7 +87,7 @@ Singleton {
 
         Process {
             required property string modelData
-            command: ["python", Quickshell.shellPath("scripts/agent-usage.py"), modelData]
+            command: ["python", root.script, modelData]
             stdout: StdioCollector {
                 onStreamFinished: root.store(modelData, text)
             }

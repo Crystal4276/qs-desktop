@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -282,7 +283,8 @@ def agy(record):
         except subprocess.TimeoutExpired as error:
             raise Failure('offline', 'Antigravity did not answer.') from error
     output = (proc.stdout + proc.stderr).lower()
-    if 'authentication required' in output:
+    if 'authentication required' in output or proc.returncode != 0 and any(
+            word in output for word in ('unauthenticated', 'unauthorized', 'sign in', 'login')):
         raise Failure('signin', 'Run `agy` to sign in.')
     try:
         payload = json.loads(proc.stdout)
@@ -291,8 +293,6 @@ def agy(record):
     command = payload.get('command') if isinstance(payload, dict) else None
     data = command.get('data') if isinstance(command, dict) else None
     if proc.returncode != 0 or not isinstance(data, dict):
-        if any(word in output for word in ('unauthenticated', 'unauthorized', 'sign in', 'login')):
-            raise Failure('signin', 'Run `agy` to sign in.')
         raise Failure('unavailable', 'Antigravity usage check failed.')
     groups = [g for g in data.get('groups') or [] if isinstance(g, dict)]
     if not groups and isinstance(data.get('buckets'), list):
@@ -326,9 +326,10 @@ def grok(record):
     if login is None:
         return
     record['ready'] = True
+    payload = read_json(home / 'settings_cache.json').get('payload') or {}
     try:
-        settings = json.loads(read_json(home / 'settings_cache.json').get('payload') or '{}').get('settings') or {}
-        record['plan'] = str(settings.get('subscription_tier_display') or '')
+        payload = json.loads(payload) if isinstance(payload, str) else payload
+        record['plan'] = str(payload.get('settings', {}).get('subscription_tier_display') or '')
     except (ValueError, AttributeError):
         pass
     if record['plan']:
@@ -346,11 +347,11 @@ def grok(record):
     period = credits.get('currentPeriod') or {}
     used = money(credits.get('creditUsagePercent'))
     unified = credits.get('isUnifiedBillingUser') is True
-    if used is not None or not unified:
+    if used is not None:
         title = 'Week' if 'WEEK' in str(period.get('type')) else 'Month'
-        record['limits'].append(limit(title, (used or 0) / 100, period.get('end')))
-    if unified and not any(entry['title'] == 'Month' for entry in record['limits']):
-        # Unified billing: the monthly included quota beside the weekly credits, as Grok's /usage shows.
+        record['limits'].append(limit(title, used / 100, period.get('end')))
+    if (unified or not record['limits']) and not any(entry['title'] == 'Month' for entry in record['limits']):
+        # The monthly included quota: beside the weekly credits (unified billing, as Grok's /usage shows), or alone.
         try:
             monthly = get_json('grok', '/v1/billing', token).get('config') or {}
             quota = money(monthly.get('monthlyLimit'))
@@ -366,6 +367,8 @@ def grok(record):
 
 
 def main():
+    # Quickshell stops a probe with SIGTERM (reload, exit): exit through the cleanups, so no CLI outlives it.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     agent = sys.argv[1] if len(sys.argv) == 2 else ''
     if agent not in NAMES:
         sys.exit(f'usage: {Path(sys.argv[0]).name} {"|".join(NAMES)}')

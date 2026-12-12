@@ -5,6 +5,7 @@ import base64
 import importlib.util
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -177,6 +178,26 @@ for line in sys.stdin:
         self.write('.codex/auth.json', {'OPENAI_API_KEY': TOKEN, 'tokens': None})
         self.assertFalse(self.run_agent('codex')['ready'])
 
+    def test_codex_child_killed_with_probe(self):
+        # Quickshell stops a probe with SIGTERM (reload, exit): Codex must not outlive it.
+        pidfile = self.home / 'codex.pid'
+        self.fake('codex', f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)")
+        self.write('.codex/auth.json', {'tokens': {'access_token': TOKEN}})
+        env = {'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/bin:/bin'}
+        probe = subprocess.Popen([sys.executable, '-I', str(SCRIPT), 'codex'], env=env, stdout=subprocess.DEVNULL)
+        for _ in range(50):
+            if pidfile.exists() and pidfile.read_text():
+                break
+            time.sleep(0.1)
+        probe.send_signal(signal.SIGTERM)
+        probe.wait(timeout=10)
+        time.sleep(0.3)
+        child = int(pidfile.read_text())
+        alive = Path(f'/proc/{child}').exists() and 'Z' not in Path(f'/proc/{child}/stat').read_text().split()[2]
+        if alive:
+            os.kill(child, signal.SIGKILL)
+        self.assertFalse(alive)
+
     def test_codex_silent(self):
         self.fake('codex', 'import sys\nsys.stdin.read()')
         self.write('.codex/auth.json', {'tokens': {'access_token': TOKEN}})
@@ -216,6 +237,12 @@ for line in sys.stdin:
         self.agy_cli('not json', 1)
         self.assertEqual(self.run_agent('agy')['status'], 'unavailable')
 
+    def test_agy_plain_text_refusal(self):
+        self.fake('agy', "import sys\nsys.stderr.write('Error: unauthenticated')\nsys.exit(1)")
+        self.fake('gdbus', "print('(true,)')")
+        (self.home / '.gemini' / 'antigravity-cli').mkdir(parents=True, exist_ok=True)
+        self.assertEqual(self.run_agent('agy')['status'], 'signin')
+
     def test_agy_absent(self):
         self.assertFalse(self.run_agent('agy')['ready'])
 
@@ -252,6 +279,21 @@ for line in sys.stdin:
         record = self.run_agent('grok')
         self.assertEqual((record['plan'], record['subscribed']), ('SuperGrok', True))   # the plan its CLI cached
         self.assertEqual(Server.seen, [])
+
+    def test_grok_no_usage_figure(self):
+        # Not unified billing and no usage percent: no made-up 0 % gauge, and no plan without a real figure.
+        self.grok_login()
+        Server.routes['/v1/billing?format=credits'] = (200, {'config': {
+            'isUnifiedBillingUser': False, 'currentPeriod': {'type': 'PERIOD_TYPE_MONTH', 'end': FUTURE}}}, {})
+        Server.routes['/v1/billing'] = (200, {'config': {'monthlyLimit': {}}}, {})
+        record = self.run_agent('grok')
+        self.assertEqual((record['subscribed'], record['limits']), (False, []))
+
+    def test_grok_settings_payload_object(self):
+        self.grok_login(expires_at='2000-01-01T00:00:00Z')
+        self.write('.grok/settings_cache.json', {'payload': {'settings': {'subscription_tier_display': 'SuperGrok'}}})
+        record = self.run_agent('grok')
+        self.assertEqual((record['plan'], record['subscribed'], record['status']), ('SuperGrok', True, 'signin'))
 
     def test_grok_without_plan(self):
         self.grok_login()
