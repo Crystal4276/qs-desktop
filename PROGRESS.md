@@ -86,6 +86,13 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   session : déverrouillé, relevé) ; enregistrement de repli sans nom ; Codex avec limites mais sans offre nommée masqué →
   affiché (test) ; rechargement pendant la relève de démarrage → agents manquants relevés (banc : 4 → 8 appels) ; puce
   périmée de ce fichier (logos, seuils). Seuils : à toi. Tests **26/26** (les nouveaux cas échouent sur l'ancien script).
+- **Passe 5** : 7 constats. Corrigés : Grok à l'offre « Free » en cache avec un jeton valide → masqué sans même envoyer le
+  jeton (test) ; Grok à l'offre payante en cache et réponse de facturation sans limite → reste affiché, limites gardées
+  estompées (test) ; `codex app-server` arrêté par SIGTERM puis tué s'il traîne (relève réelle : 0,83 s, aucun orphelin) ;
+  panne réseau d'Antigravity ou de Codex (« no such host », « timeout ») prise pour une reconnexion, limites jetées →
+  « hors ligne » (test) ; trousseau absent ou verrouillé en « indisponible », plus « hors ligne » (il consommait le rattrapage
+  de démarrage des autres). Rejetés : Antigravity sans groupe Gemini (seul signal d'abonnement) ; trousseau sans alias
+  `default` (spéculatif, l'alias est dans la spécification Secret Service). Tests **28/28**.
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton

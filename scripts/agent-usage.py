@@ -42,6 +42,10 @@ CODEX_PLANS = {'free': 'Free', 'go': 'Go', 'plus': 'Plus', 'pro': 'Pro', 'prolit
                'team': 'Business', 'business': 'Enterprise', 'enterprise': 'Enterprise', 'edu': 'Edu'}
 
 
+# A CLI's error that names the network, not the sign-in ("failed to refresh login token: no such host"): offline.
+NETWORK = ('no such host', 'timeout', 'timed out', 'network', 'connection refused', 'dial tcp', 'unreachable')
+
+
 class Failure(Exception):
     def __init__(self, status, help_text):
         super().__init__(help_text)
@@ -227,13 +231,19 @@ def codex(record):
         answer = receive(proc, 2, 'account/rateLimits/read', deadline)
     except OSError as error:
         raise Failure('unavailable', 'Codex exited before answering.') from error
-    finally:
-        proc.kill()
-        proc.wait()
+    finally:   # asked to stop first (it may be writing its sign-in), killed only if it lingers
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
     error = answer.get('error')
     if isinstance(error, dict):
         message = str(error.get('message') or 'no limits')[:200]
-        raise Failure('signin' if 'auth' in message.lower() else 'unavailable', f'Codex: {message}')
+        lower = message.lower()
+        status = 'offline' if any(word in lower for word in NETWORK) else 'signin' if 'auth' in lower else 'unavailable'
+        raise Failure(status, f'Codex: {message}')
     result = answer.get('result') if isinstance(answer.get('result'), dict) else {}
     buckets = result.get('rateLimitsByLimitId')
     bucket = (buckets.get('codex') if isinstance(buckets, dict) else None) or result.get('rateLimits')
@@ -284,7 +294,7 @@ def agy(record):
     if not keyring_ready():
         # agy keeps its sign-in in the keyring: run without it, it marks the keyring unavailable and asks to sign
         # in again (seen 2026-12-12 on a bench with a private session bus).
-        raise Failure('offline', 'Keyring not running or locked: Antigravity was not asked.')
+        raise Failure('unavailable', 'Keyring not running or locked: Antigravity was not asked.')
     # Its own CLI's headless /usage: agy handles the sign-in (keyring) and Google's API. Without a
     # sign-in it would open a browser: xdg-open is neutralised for this run only.
     with tempfile.TemporaryDirectory(prefix='qs-agy-') as no_browser:
@@ -296,6 +306,8 @@ def agy(record):
         except subprocess.TimeoutExpired as error:
             raise Failure('offline', 'Antigravity did not answer.') from error
     output = (proc.stdout + proc.stderr).lower()
+    if proc.returncode != 0 and any(word in output for word in NETWORK):
+        raise Failure('offline', 'Antigravity could not reach its service.')
     if 'authentication required' in output or proc.returncode != 0 and any(
             word in output for word in ('unauthenticated', 'unauthorized', 'sign in', 'login')):
         raise Failure('signin', 'Run `agy` to sign in.')
@@ -345,7 +357,10 @@ def grok(record):
         record['plan'] = str(payload.get('settings', {}).get('subscription_tier_display') or '')
     except (ValueError, AttributeError):
         pass
-    if record['plan'] and 'free' not in record['plan'].lower():
+    if 'free' in record['plan'].lower():   # no plan: hidden, the token is not even sent
+        record['subscribed'] = False
+        return
+    if record['plan']:
         record['subscribed'] = True
     token = str(login.get('key') or '')
     if not token:
@@ -374,7 +389,8 @@ def grok(record):
         except Failure:
             if not record['limits']:
                 raise
-    record['subscribed'] = bool(record['limits'])   # a billing answer without any limit: no plan
+    if record['subscribed'] is None:   # no cached plan: a billing answer without any limit means none
+        record['subscribed'] = bool(record['limits'])
     if not record['limits']:
         raise Failure('unavailable', 'Grok answered without a usable limit.')
 

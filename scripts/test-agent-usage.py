@@ -234,7 +234,7 @@ for line in sys.stdin:
         for running, locked in ((False, False), (True, True)):   # not running, or locked: never run (no password prompt)
             self.agy_cli('{}', keyring=running, locked=locked)
             record = self.run_agent('agy')
-            self.assertEqual((record['status'], record['subscribed']), ('offline', None))
+            self.assertEqual((record['status'], record['subscribed']), ('unavailable', None))
             self.assertFalse((self.home / 'agy-ran').exists())
 
     def test_agy_without_quotas(self):
@@ -310,6 +310,25 @@ for line in sys.stdin:
         self.grok_login(expires_at='2000-01-01T00:00:00Z')
         self.write('.grok/settings_cache.json', {'payload': json.dumps({'settings': {'subscription_tier_display': 'Free'}})})
         self.assertIsNot(self.run_agent('grok')['subscribed'], True)
+        self.grok_login()   # valid token: still hidden, and the token never sent
+        record = self.run_agent('grok')
+        self.assertEqual((record['subscribed'], record['status'], Server.seen), (False, '', []))
+
+    def test_grok_paid_plan_odd_answer(self):
+        self.grok_login()
+        self.write('.grok/settings_cache.json', {'payload': json.dumps({'settings': {'subscription_tier_display': 'SuperGrok'}})})
+        Server.routes['/v1/billing?format=credits'] = (200, {'config': {}}, {})
+        Server.routes['/v1/billing'] = (200, {'config': {}}, {})
+        record = self.run_agent('grok')
+        self.assertEqual((record['subscribed'], record['status']), (True, 'unavailable'))   # kept limits stay, dimmed
+
+    def test_network_errors_not_signin(self):
+        self.fake('agy', "import sys\nsys.stderr.write('failed to refresh login token: dial tcp: lookup x: no such host')\nsys.exit(1)")
+        self.keyring()
+        (self.home / '.gemini' / 'antigravity-cli').mkdir(parents=True, exist_ok=True)
+        self.assertEqual(self.run_agent('agy')['status'], 'offline')
+        self.codex_cli("'error': {'message': 'OAuth token refresh failed: timeout'}")
+        self.assertEqual(self.run_agent('codex')['status'], 'offline')
 
     def test_grok_without_plan(self):
         self.grok_login()
