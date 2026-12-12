@@ -86,7 +86,7 @@ PanelCard {
                             Layout.fillWidth: true
                             spacing: Theme.panel.spacing
                             PanelSection { Layout.fillWidth: false; text: gauge.lim.title }
-                            PanelSection { Layout.fillWidth: false; text: `${Math.floor(gauge.used * 100 + 1e-6)}%`; font.features: { "tnum": 1 }; color: Theme.panel.text }
+                            PanelSection { Layout.fillWidth: false; text: `${gauge.used > 0 ? Math.max(1, Math.round(gauge.used * 100)) : 0}%`; font.features: { "tnum": 1 }; color: Theme.panel.text }
                             PanelSection { horizontalAlignment: Text.AlignRight; text: gauge.elapsed ? "" : root.formatTime(gauge.lim.resetsAt); font.features: { "tnum": 1 } }
                         }
 

@@ -116,6 +116,10 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     `AgentUsageCard.qml` 157 → 111, `test-agent-usage.py` 358 → 259). Vérifié : `test-agent-usage.py` PASS (plus les 30 tests
     d'origine intacts), `test-notifications.py` PASS, banc A/B Sway headless 0 avertissement, bureau réel rechargé au même PID sans
     avertissement nouveau.
+- **Arrondi des pourcentages** (`AgentUsageCard.qml`) : `Math.floor(used * 100 + 1e-6)` tronquait 0,87 % → `0 %` et 14,90 % → `14 %`
+  sur Antigravity (faisant même redescendre `1 % / 15 %` à `0 % / 14 %` selon la réplique Google). Remplacé par
+  `used > 0 ? Math.max(1, Math.round(used * 100)) : 0` (0 % uniquement si vraiment à 0 ; vérifié sur banc Sway : `0.002 → 1%`,
+  `0.0 → 0%`, `0.0087 → 1%`, `0.149 → 15%`, `0.29 → 29%`, `0.57 → 57%` ; bureau réel rechargé au même PID sans avertissement).
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton
