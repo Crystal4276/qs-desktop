@@ -101,6 +101,21 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 - **Boucle arrêtée après la passe 6** : les passes 5 et 6 ne trouvent plus que des cas limites du classement des erreurs
   (statut affiché après un échec), aucun défaut sur le chemin normal ni sur la performance ; environ 150 000 jetons de ton quota
   Claude par passe. Une passe 7 si tu veux.
+- **Revue croisée performance & simplification (Antigravity, `code-reviewer` indépendant, `cd30fa0..e03a14f`)** :
+  - **Performance** : un seul processus `python3 -I scripts/agent-usage.py` (4 agents en threads parallèles, sortie NDJSON via
+    `SplitParser`, import paresseux d'`urllib`, arrêt propre des CLI enfants sur `SIGTERM`) remplace les 4 processus parallèles
+    (pic RSS 92,1 → 16,8–23,1 Mio, −75 % de spawns, 55,0 → 36,5 ms) ; `ScriptModel` sur `AgentUsage.agentIds` (clés texte) et
+    jauges indexées par `limits.length` : **0 destruction/recréation** de délégués, logos SVG ni jauges sur 3 relèves (contre
+    6 lignes et 10 jauges détruites avant, mesuré sur banc Sway headless) ; `auth.json` lu une seule fois, `parse_time` sans
+    aller-retour ISO, `today` calculé une fois sur la carte, minuteur `startup` non armé sous `QS_TEST` sans faux script.
+  - **Corrections & durcissement** : Grok non abonné sans cache renvoie désormais `status: ""` (plus `"unavailable"`) ; offres Codex
+    insensibles à la casse ; `formatTime` accepte ISO ou epoch ms avec garde `isNaN` (plus de `RangeError` si `fetchedAt` manque) ;
+    `host()` canonique sans chemin/requête, lecture HTTP bornée à 1 Mio, `refreshTokenExpiresAt == 0` traité comme expiré, `BROWSER`
+    neutralisé avec `xdg-open`, table `deps/README.md` mise à jour.
+  - **Simplification** : 1 044 → 771 lignes sur les 4 fichiers (−26,1 % : `agent-usage.py` 426 → 318, `AgentUsage.qml` 103 → 83,
+    `AgentUsageCard.qml` 157 → 111, `test-agent-usage.py` 358 → 259). Vérifié : `test-agent-usage.py` PASS (plus les 30 tests
+    d'origine intacts), `test-notifications.py` PASS, banc A/B Sway headless 0 avertissement, bureau réel rechargé au même PID sans
+    avertissement nouveau.
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton

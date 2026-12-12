@@ -4,100 +4,80 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Limites d'abonnement des agents de code (ta demande du 2026-12-12) : Claude Code, Codex, Antigravity, Grok, relevées par
-// scripts/agent-usage.py (sources d'Omarchy), un processus par agent, en parallèle (0,4 à 3 s chacun, mesuré le 2026-12-12). Une
-// relève au démarrage du bureau, pour que la première ouverture du centre affiche aussitôt les dernières limites ; ensuite le
-// centre en demande une (`request`) à l'ouverture puis toutes les 2 min (AgentUsageCard.qml), au plus une par minute, et
-// rien centre fermé. Les limites et l'heure de la dernière relève passent les rechargements de la config (PersistentProperties).
-// Une relève ratée (réseau, 429, jeton en pause) garde les dernières limites, marquées `stale` ; jamais après un refus de
-// connexion (`signin`). Affiché seulement avec un abonnement actif (`subscribed`, établi par le script ; inconnu, faute de
-// réponse : celui déjà établi) : agent absent, sans abonnement ou jamais confirmé : masqué (ta demande, Grok).
+// Limites des agents (Claude, Codex, Antigravity, Grok) relevées en un processus Python (threads parallèles, NDJSON) :
+// 10 s après démarrage, puis centre ouvert toutes les 2 min (au plus 1/min). État gardé au rechargement.
 Singleton {
     id: root
 
     readonly property list<string> ids: ["claude", "codex", "agy", "grok"]
-    property var records: ({})   // id → enregistrement du script + `stale`, `fetchedAt` (ms)
-    readonly property var agents: ids.map(id => records[id]).filter(r => r?.ready && r.subscribed)
-    readonly property int reuse: 60000
-    readonly property int refresh: 120000
-    property real lastRequest: 0
-    property bool retried: false   // relève hors ligne déjà relancée une fois (store)
-    // Instance de test (QS_TEST : bancs, scripts/test-*.py) : jamais les vrais agents ni tes connexions ; un banc donne un faux
-    // script par QS_AGENT_USAGE_SCRIPT, sinon rien n'est relevé.
-    readonly property string script: Quickshell.env("QS_TEST") ? Quickshell.env("QS_AGENT_USAGE_SCRIPT") ?? ""
+    property var records: ({})
+    // Clés texte : ScriptModel garde délégués et logos SVG en vie d'une relève à l'autre.
+    readonly property var agentIds: ids.filter(id => records[id]?.ready && records[id]?.subscribed)
+    property alias lastRequest: persist.lastRequest
+    property bool retried: false
+    property var seen: ({})
+    readonly property string script: Quickshell.env("QS_TEST") ? (Quickshell.env("QS_AGENT_USAGE_SCRIPT") ?? "")
         : Quickshell.shellPath("scripts/agent-usage.py")
 
     function request(): void {
-        const since = Date.now() - lastRequest;   // négatif : l'horloge a reculé, la relève passe
-        if (!script || since >= 0 && since < reuse)
-            return;
+        const since = Date.now() - lastRequest;   // négatif : horloge reculée, la relève passe
+        if (!script || probe.running || (since >= 0 && since < 60000)) return;
+        seen = ({});
         lastRequest = Date.now();
-        persist.lastRequest = lastRequest;
-        for (const probe of probes.instances)
-            probe.running = true;   // déjà en cours : sans effet
+        probe.running = true;
     }
 
-    function store(id: string, text: string): void {
-        let record = null;
-        try {
-            record = JSON.parse(text);
-        } catch (e) {}
-        const previous = records[id];
-        if (record?.id !== id || !Array.isArray(record.limits))
-            record = { id, name: previous?.name ?? id, ready: previous?.ready ?? false, subscribed: null, plan: previous?.plan ?? "",
+    function store(text: string): void {
+        let rec = null;
+        try { rec = JSON.parse(text); } catch (e) {}
+        const id = rec?.id;
+        if (!ids.includes(id)) return;
+        seen[id] = true;
+        const prev = records[id];
+        if (!Array.isArray(rec.limits))
+            rec = { id, name: prev?.name ?? id, ready: prev?.ready ?? false, subscribed: null, plan: prev?.plan ?? "",
                 status: "unavailable", help: "Usage check failed", limits: [] };
-        record.subscribed = record.subscribed ?? previous?.subscribed ?? false;
-        if (record.limits.length > 0)
-            Object.assign(record, { stale: false, fetchedAt: Date.now() });
-        else if (record.status !== "signin" && previous?.limits.length > 0)
-            Object.assign(record, { limits: previous.limits, stale: true, fetchedAt: previous.fetchedAt });
-        // Réseau pas encore là (démarrage) : la prochaine ouverture relève sans attendre ; une seule fois (hors ligne durable,
-        // trousseau absent : une relève par minute au plus).
-        if (record.status === "offline" && !retried) {
+        rec.plan = rec.plan || prev?.plan || "";
+        rec.subscribed = rec.subscribed ?? prev?.subscribed ?? false;
+        if (rec.limits.length > 0) Object.assign(rec, { stale: false, fetchedAt: Date.now() });
+        else if (rec.status !== "signin" && prev?.limits.length > 0)
+            Object.assign(rec, { limits: prev.limits, stale: true, fetchedAt: prev.fetchedAt });
+        if (rec.status === "offline" && !retried) {   // rattrapage démarrage hors ligne, une seule fois
             retried = true;
-            lastRequest = persist.lastRequest = 0;
+            lastRequest = 0;
         }
-        records = Object.assign({}, records, { [id]: record });
+        records = Object.assign({}, records, { [id]: rec });
         persist.records = JSON.stringify(records);
     }
 
-    // En texte JSON : un objet JavaScript ne passe pas d'un moteur QML au suivant (comme Notifs.qml).
     PersistentProperties {
         id: persist
         reloadableId: "agentUsage"
-
         property string records: "{}"
         property real lastRequest: 0
         property bool ready: false
-
         onLoaded: {
-            const restored = ready ? JSON.parse(records) : {};
+            let restored = {};
+            if (ready) try { restored = JSON.parse(records) || {}; } catch (e) {}
             root.records = Object.assign(restored, root.records);
-            if (root.ids.every(id => id in restored))   // rechargement de la config : rien à relever
-                root.lastRequest = lastRequest;
-            else   // démarrage, ou rechargement avant toutes les réponses (relève en attente ou interrompue)
-                startup.start();
+            if (!root.ids.every(id => id in restored)) {
+                lastRequest = 0;
+                if (root.script) startup.start();
+            }
             ready = true;
         }
     }
 
-    // Démarrage du bureau : relève différée de quelques secondes, après le démarrage des barres et des services.
-    Timer {
-        id: startup
-        interval: 10000
-        onTriggered: root.request()
-    }
+    Timer { id: startup; interval: 10000; onTriggered: root.request() }
 
-    Variants {
-        id: probes
-        model: root.ids
-
-        Process {
-            required property string modelData
-            command: ["python3", "-I", root.script, modelData]
-            stdout: StdioCollector {
-                onStreamFinished: root.store(modelData, text)
-            }
+    Process {
+        id: probe
+        command: ["python3", "-I", root.script]
+        stdout: SplitParser { onRead: line => root.store(line) }
+        onExited: code => {
+            if (code !== 0)
+                for (const id of root.ids)
+                    if (!root.seen[id]) root.store(JSON.stringify({ id }));
         }
     }
 }

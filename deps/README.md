@@ -68,6 +68,7 @@ Thème d'icônes des applications (tray, lanceur, menu d'applications, notificat
 | Composant | Paquets requis | Optionnel | Polices | Fichiers du dépôt |
 |---|---|---|---|---|
 | Notifications | — (natif) | `libnotify` (tests `notify-send`) | Inter | — |
+| Limites des agents de code (centre de notifications) | `python`, `glib2` (`gdbus` : état du trousseau avant `agy`) | `openai-codex` (`codex`, `deps/apps.txt`), Claude Code, Antigravity (`agy`), Grok (installeurs officiels ; agent masqué si absent ou sans abonnement) | Inter | `scripts/agent-usage.py`, `assets/agents/*.svg` |
 | Lanceur | — (natif, `DesktopEntries`) | terminal pour les applis `Terminal=true` | Inter, Symbols Nerd Font Mono | — |
 | Comptes en ligne (application) | `gnome-online-accounts-gtk` (interface autonome, `deps/apps.txt` ; installe `gnome-online-accounts`) | — | — | — |
 | Menu d'applications (modèle Cinnamon, remplace nwg-menu) | — (natif, `DesktopEntries`) ; `xdg-user-dirs` (dossiers), `xdg-utils` (ouvrir dossiers et fichiers) | — | Inter, Symbols Nerd Font Mono | icônes de session `assets/*.svg` |
