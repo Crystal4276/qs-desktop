@@ -406,6 +406,7 @@ def main():
         mime = (cfg / "mimeapps.list").read_text() if (cfg / "mimeapps.list").exists() else ""
         check("video/mp4=io.github.celluloid_player.Celluloid.desktop" in mime or "Celluloid" not in mime and not shutil.which("celluloid"),
               "applications par défaut")
+        check("application/octet-stream=" not in mime, "pas d'association par défaut pour application/octet-stream")
         check(any((home / ".local/share/applications").glob("WebApp-*.desktop")), "web apps générées")
         copilot = (home / ".local/share/applications/WebApp-Copilot.desktop").read_text()
         copilot_icon = next(line[5:] for line in copilot.splitlines() if line.startswith("Icon="))

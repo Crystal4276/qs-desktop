@@ -1542,9 +1542,9 @@ SSHCONFIG
 
 step_check() {
     section "Vérifications"
-    local c missing=()
-    for c in qs sway hyprctl checkupdates fakeroot bluetoothctl udisksctl gdbus busctl grim slurp wl-copy pavucontrol fastfetch starship chromium; do
-        command -v "$c" >/dev/null || missing+=("$c")
+    local c missing=() check_path="$PATH${PATH:+:}/usr/bin/vendor_perl"
+    for c in qs sway hyprctl checkupdates fakeroot bluetoothctl udisksctl gdbus busctl grim slurp wl-copy pavucontrol fastfetch starship chromium mimetype; do
+        PATH="$check_path" command -v "$c" >/dev/null || missing+=("$c")
     done
     for f in "Inter" "Symbols Nerd Font Mono" "Hack Nerd Font" "Font Awesome 7 Free" "FontAwesome" "Source Code Pro"; do
         fc-list ":family=$f" family 2>/dev/null | grep -q . || missing+=("« $f »")

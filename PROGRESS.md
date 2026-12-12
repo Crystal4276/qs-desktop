@@ -10,6 +10,21 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Détection MIME pour `xdg-open` sous Sway et Hyprland (2026-12-12)
+
+- Bug signalé : certaines vidéos `.mp4` (en-tête ISO BMFF à *major brand* non standard, par ex. `ftypvr1d`) ouvertes depuis
+  Deluge lançaient Geany au lieu de Celluloid, alors que Nemo les ouvrait normalement.
+- Cause : sous Sway et Hyprland, `xdg-open` passe par `open_generic()` → `xdg-mime query filetype` qui, sans `mimetype`
+  (`perl-file-mimeinfo`), se rabat sur `file --mime-type` ; `file` ignore l'extension et renvoie `application/octet-stream` sur
+  un *major brand* inconnu, que `~/.config/mimeapps.list` (et `dotfiles/mime/defaults.list`) associait à `geany.desktop`.
+- Correctif :
+  - `perl-file-mimeinfo` installé sur la machine et ajouté à `deps/arch-pacman.txt`, `deps/README.md` et `step_check()` dans
+    `install.sh` (avec `/usr/bin/vendor_perl` dans le `PATH` de contrôle pour une première installation avant reconnexion) ;
+  - `application/octet-stream` retiré de `~/.config/mimeapps.list` et de `dotfiles/mime/defaults.list` (vérifié dans
+    `scripts/test-install.py`).
+- Vérifié : `xdg-mime query filetype` passe désormais par `mimetype --brief --dereference` et renvoie `video/mp4`,
+  `xdg-mime query default application/octet-stream` est vide, `python3 scripts/test-install.py` PASS.
+
 ## Centre de notifications : limites des agents de code (2026-12-12)
 
 - Ta demande : entre la carte musique et les notifications, les limites 5 h et semaine de Claude Code, Codex, Antigravity et
