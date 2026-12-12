@@ -5,7 +5,8 @@ import Quickshell
 import Quickshell.Io
 
 // Limites des agents (Claude, Codex, Antigravity, Grok) relevées en un processus Python (threads parallèles, NDJSON) :
-// 10 s après démarrage, puis centre ouvert toutes les 2 min (au plus 1/min). État gardé au rechargement.
+// 10 s après démarrage, puis centre ouvert toutes les 2 min (au plus 1/min), et au renouvellement d'un jeton expiré.
+// État gardé au rechargement.
 Singleton {
     id: root
 
@@ -69,6 +70,18 @@ Singleton {
     }
 
     Timer { id: startup; interval: 10000; onTriggered: root.request() }
+
+    // Jeton expiré que l'agent renouvelle à son prochain usage : relève dès que son fichier change.
+    Variants {
+        model: root.ids.filter(id => root.records[id]?.status === "paused" && root.records[id]?.watch).map(id => root.records[id].watch)
+        FileView {
+            required property string modelData
+            path: modelData
+            watchChanges: true
+            printErrors: false
+            onFileChanged: { root.lastRequest = 0; root.request(); }
+        }
+    }
 
     Process {
         id: probe

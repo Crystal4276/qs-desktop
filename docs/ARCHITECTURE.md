@@ -270,7 +270,7 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Notifs` | serveur de notifications | `Quickshell.Services.Notifications` |
 | `FileOps` | fin et questions des copies de Nemo, notifiées | `ToplevelManager` (titres des fenêtres de Nemo), `notify-send`, `gettext` (traduction de Nemo), fichiers ouverts en écriture par Nemo (`/proc`, dossier d'arrivée) |
 | `Updates` | mises à jour en attente | `checkupdates` |
-| `AgentUsage` | limites 5 h / semaine des agents de code (relève 10 s après le démarrage, puis centre de notifications ouvert ou en aperçu seulement) | `scripts/agent-usage.py` : `codex app-server`, `agy -p /usage`, API d'usage de Claude Code et de Grok (jeton lu, jamais réécrit) |
+| `AgentUsage` | limites 5 h / semaine des agents de code (relève 10 s après le démarrage, puis centre de notifications ouvert ou en aperçu seulement ; jeton expiré : dès que son fichier change, `FileView`) | `scripts/agent-usage.py` : `codex app-server`, `agy -p /usage`, API d'usage de Claude Code et de Grok (jeton lu, jamais réécrit) |
 | `Battery`, `Brightness` | laptop | `UPower` ; `/sys/class/backlight` (suivi du connecteur DRM dans `Quickshell.screens`, masqué dalle désactivée / capot fermé) + `brightnessctl` |
 | `Charging` | préservation / départ, détails de batterie | API UPower par client Gio ponctuel (`batteryctl.py`), confirmation sysfs ; aucun démon ajouté |
 | `SleepMode` | veille puis hibernation (`suspend-then-hibernate`) et délai depuis `BatteryPanel` | `gdbus` (`CanSuspendThenHibernate`), drop-ins `logind`/`sleep`, helper root + polkit (`scripts/hibernate-setup.sh`) ; aucun démon ajouté |

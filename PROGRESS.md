@@ -252,10 +252,19 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   sur Antigravity (faisant même redescendre `1 % / 15 %` à `0 % / 14 %` selon la réplique Google). Remplacé par
   `used > 0 ? Math.max(1, Math.round(used * 100)) : 0` (0 % uniquement si vraiment à 0 ; vérifié sur banc Sway : `0.002 → 1%`,
   `0.0 → 0%`, `0.0087 → 1%`, `0.149 → 15%`, `0.29 → 29%`, `0.57 → 57%` ; bureau réel rechargé au même PID sans avertissement).
+- **Jeton expiré alors que Claude Code est ouvert** (ta capture du soir) : Claude Code ne renouvelle son jeton (8 h) qu'au
+  moment où on s'en sert ; ouvert mais inactif, il le laisse expirer. La carte disait « start Claude Code to renew it », faux
+  s'il tourne déjà, et ne voyait le renouvellement qu'à la relève suivante (ouverture du centre ou 2 min, au plus 1/min).
+  Corrigé : message « Token expired: Claude Code renews it on its next use. » (Grok aussi) ; dans cet état, le script donne le
+  chemin du fichier de connexion (`watch`) et `AgentUsage.qml` le surveille (`FileView.watchChanges`, sans processus) : relève
+  immédiate dès qu'il change, sans attendre la minute ; surveillance retirée une fois le jeton valide. Le jeton reste lu, jamais
+  rafraîchi. Vérifié : `FileView` voit un remplacement par renommage, répété, sans `reload()` (instance jetable) ;
+  `test-agent-usage.py` 7/7 (`watch` vérifié pour Claude et Grok) ; banc Sway headless avec faux script : expiré → fichier
+  remplacé → relève immédiate puis plus aucune, jauge à jour ; bureau réel rechargé au même PID sans avertissement nouveau.
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton
-  (jauges estompées puis à jour après un lancement de `claude`).
+  (jauges estompées, puis à jour dans la seconde quand on se resert de `claude`, centre ouvert).
 
 ## Vue d'ensemble : survol unique, miniatures sans bande vide, bascule d'agrandissement (2026-12-11)
 

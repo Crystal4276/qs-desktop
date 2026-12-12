@@ -69,10 +69,12 @@ def classify(text):
     low = text.lower()
     return 'offline' if any(w in low for w in NETWORK) else 'signin' if any(w in low for w in SIGNIN) else 'unavailable'
 
-def check_token(token, expires, refresh_ok, cli, label, login_cmd=None):
+def check_token(rec, path, token, expires, refresh_ok, cli, label, login_cmd=None):
     if not token: raise Failure('signin', f'Run `{cli}` to sign in.')
     if expires and expires.timestamp() <= time.time():
-        if refresh_ok: raise Failure('paused', f'Sign-in token lapsed: start {label} to renew it.')
+        if refresh_ok:   # the agent renews it only when used; AgentUsage.qml re-checks as soon as the file changes
+            rec['watch'] = str(path)
+            raise Failure('paused', f'Token expired: {label} renews it on its next use.')
         raise Failure('signin', f'Sign-in expired: run `{login_cmd or cli}`.')
 
 def start_proc(cmd, **kw):
@@ -122,7 +124,8 @@ def get_json(agent, path, token, headers=None):
 
 def claude(rec):
     home = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
-    login = read_json(home / '.credentials.json').get('claudeAiOauth')
+    path = home / '.credentials.json'
+    login = read_json(path).get('claudeAiOauth')
     if not isinstance(login, dict): return
     rec['ready'] = True
     plan, tier = str(login.get('subscriptionType') or ''), str(login.get('rateLimitTier') or '')
@@ -132,7 +135,7 @@ def claude(rec):
     rec['subscribed'] = False if low in ('', 'free') else True if low in PAID_CLAUDE else None
     if rec['subscribed'] is False: return
     refresh = parse_time(login.get('refreshTokenExpiresAt'))
-    check_token(str(login.get('accessToken') or ''), parse_time(login.get('expiresAt')),
+    check_token(rec, path, str(login.get('accessToken') or ''), parse_time(login.get('expiresAt')),
                 refresh is None or refresh.timestamp() > time.time(), 'claude', 'Claude Code', 'claude auth login')
     data = get_json('claude', '/api/oauth/usage', str(login['accessToken']), {'anthropic-beta': 'oauth-2025-04-20'})
     for key, title in (('five_hour', '5h'), ('seven_day', 'Week')):
@@ -255,7 +258,8 @@ def agy(rec):
 
 def grok(rec):
     home = Path(os.environ.get('GROK_HOME') or Path.home() / '.grok')
-    login = next((v for v in read_json(home / 'auth.json').values() if isinstance(v, dict)), None)
+    path = home / 'auth.json'
+    login = next((v for v in read_json(path).values() if isinstance(v, dict)), None)
     if login is None: return
     rec['ready'] = True
     payload = read_json(home / 'settings_cache.json').get('payload') or {}
@@ -266,7 +270,7 @@ def grok(rec):
     if rec['plan']: rec['subscribed'] = 'free' not in rec['plan'].lower()
     if rec['subscribed'] is False: return
     exp = parse_time(login.get('expires_at'))
-    check_token(str(login.get('key') or ''), exp,
+    check_token(rec, path, str(login.get('key') or ''), exp,
                 bool(login.get('refresh_token')) and exp is not None and time.time() - exp.timestamp() < 30 * 86400,
                 'grok login', 'Grok')
     token, money = str(login['key']), lambda v: number(v.get('val') or 0) if isinstance(v, dict) else number(v)
