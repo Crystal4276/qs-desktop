@@ -27,7 +27,8 @@ Singleton {
         : Quickshell.shellPath("scripts/agent-usage.py")
 
     function request(): void {
-        if (!script || Date.now() - lastRequest < reuse)
+        const since = Date.now() - lastRequest;   // négatif : l'horloge a reculé, la relève passe
+        if (!script || since >= 0 && since < reuse)
             return;
         lastRequest = Date.now();
         persist.lastRequest = lastRequest;
@@ -49,6 +50,8 @@ Singleton {
             Object.assign(record, { stale: false, fetchedAt: Date.now() });
         else if (record.status !== "signin" && previous?.limits.length > 0)
             Object.assign(record, { limits: previous.limits, stale: true, fetchedAt: previous.fetchedAt });
+        if (record.status === "offline")   // réseau pas encore là (démarrage) : la prochaine ouverture relève sans attendre
+            lastRequest = persist.lastRequest = 0;
         records = Object.assign({}, records, { [id]: record });
         persist.records = JSON.stringify(records);
     }

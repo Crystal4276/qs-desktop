@@ -27,14 +27,14 @@ PanelCard {
         onTriggered: AgentUsage.request()
     }
 
-    // Aujourd'hui : « 14:30 » ; dans la semaine : « sam. 03:00 » (jour court de la locale, comme le calendrier) ; au-delà (mois
-    // de Grok) : « 2 janv. 03:00 », un jour seul se lirait comme celui de la semaine.
+    // Aujourd'hui : « 14:30 » ; à moins de 6 jours, avant ou après : « sam. 03:00 » (jour court de la locale, comme le
+    // calendrier) ; au-delà (mois de Grok, relève ancienne) : « 2 janv. 03:00 », un jour seul se lirait comme celui de la semaine.
     function resetText(iso: string): string {
         if (!iso)
             return "";
         const d = new Date(iso);
         const day = new Date(root.now).toDateString() === d.toDateString() ? ""
-            : d.toLocaleDateString(Qt.locale(), d - root.now < 6 * 86400000 ? "ddd" : "d MMM");
+            : d.toLocaleDateString(Qt.locale(), Math.abs(d - root.now) < 6 * 86400000 ? "ddd" : "d MMM");
         return [day, Qt.formatTime(d, "HH:mm")].filter(s => s).join(" ");
     }
 

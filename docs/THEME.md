@@ -127,9 +127,9 @@ au contenu jusqu’à 10 px du bas ; le curseur et sa gouttière reprennent les 
 
 Limites des agents de code (`Theme.agentUsage`, sous la carte média, 2026-12-12) : une `PanelCard` ; par agent, logo d'origine 16 px, nom en
 gras et offre en `subtext0`, puis deux jauges de même largeur (fenêtre en `subtext0`, pourcentage en `text`, remise à zéro à droite :
-« HH:mm » aujourd'hui, sinon jour court de la locale) au trait de la position du média (4 px, creux et remplissage du curseur). Jauge
+« HH:mm » aujourd'hui, jour court de la locale à moins de 6 jours, sinon « d MMM ») au trait de la position du média (4 px, creux et remplissage du curseur). Jauge
 `peach` dès 80 %, `red` dès 95 % (proposés, à valider). Problème : phrase d'aide en `Theme.panel.warning` ; limites gardées après
-une relève ratée : opacité `disabledOpacity`, « checked HH:mm » à côté de l'offre.
+une relève ratée : opacité `disabledOpacity`, « checked » et l'heure de la dernière relève réussie (même format) à côté de l'offre.
 
 ## 5. Lanceur
 

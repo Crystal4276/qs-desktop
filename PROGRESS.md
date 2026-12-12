@@ -75,6 +75,10 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     mot de passe sans raison).
   - Rejetés : noms d'offres de Codex (vérifié : noms de `/status` de Codex, commentaire ajouté) ; seuils de couleur (à toi).
   - Tests **26/26**, et les nouveaux échouent sur l'ancien script.
+- **Passe 3** : 6 constats. Corrigés : relève ancienne de plus de 6 jours affichée avec un simple jour de la semaine (régression
+  de la passe 2 : écart négatif) ; relève hors ligne au démarrage → la prochaine ouverture relève aussitôt (banc : 4 → 8 appels,
+  puis plus rien de trop) ; horloge qui recule n'arrête plus les relèves ; THEME.md (formats d'heure). Rejeté : offre Codex
+  inconnue comptée comme abonnement (une liste fermée masquerait une nouvelle offre payante). Seuils de couleur : à toi.
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton
