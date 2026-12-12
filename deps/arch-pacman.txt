@@ -12,7 +12,7 @@ sudo                    # scripts de mise en place système, après accord expli
 # `systemd-inhibit` de la veille et du capot, `busctl` des disques).
 python                  # install.sh (réglages, dconf) ; inhibition vidéo ; relevés et arrêt sécurisé des applications (scripts/monitor-processes.py), mesures GPU (scripts/gpu-stats.py)
 python-gobject          # Gio / GLib (dont API UPower de recharge) : inhibition vidéo et suivi des ouvertures depuis Deluge / Thunderbird / Steam
-glib2                   # gdbus : disques amovibles, mise en veille du système (services/Idle.qml), capture montrée dans le gestionnaire de fichiers ; gsettings : reconnexion Bluetooth reprise de blueman
+glib2                   # gdbus : disques amovibles, trousseau présent avant Antigravity (scripts/agent-usage.py), mise en veille du système (services/Idle.qml), capture montrée dans le gestionnaire de fichiers ; gsettings : reconnexion Bluetooth reprise de blueman
 
 # --- Compositeurs et sorties ---
 sway                    # compositeur principal

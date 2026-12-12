@@ -16,6 +16,9 @@ xorg-xinit      # startx : sessions X11 proposées par l'écran de connexion (sc
 xorg-server     # serveur X des sessions X11 de l'écran de connexion (avec xorg-xinit)
 python-dateutil # rendez-vous de la carte du calendrier : `agendaCommand` (python3 -m mcp_thunderbird.agenda, dépôt mcp-thunderbird cloné à part) ; absent : section masquée
 socat           # transmission au Chromium déjà lancé ; absent : lancement normal (scripts/chromium-launch.sh)
+# Limites des agents de code (centre de notifications, scripts/agent-usage.py) : chaque CLI est facultatif, son agent est masqué
+# s'il manque ou n'est pas connecté. openai-codex (codex, deps/apps.txt) ; Claude Code, Antigravity (agy), Grok : installeurs
+# officiels hors dépôts (README.md pour Claude Code). Aucun paquet en plus : Python 3, bibliothèque standard.
 
 # GRUB Horizon (construction/VM uniquement ; ne pas remplacer un autre chargeur)
 # grub : outils de construction et fontes PF2, GRUB 2.16 x86_64-efi ciblé

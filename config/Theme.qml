@@ -362,6 +362,11 @@ Singleton {
         readonly property url suspend: Quickshell.shellPath("assets/suspend.svg")
         // Logo officiel (dépôt tailscale/tailscale, client/systray/tailscale.svg) : carte de l'onglet Tailscale.
         readonly property url tailscale: Quickshell.shellPath("assets/tailscale.svg")
+        // Logos des agents de code (Omarchy, shell/plugins/agents/assets, MIT ; assets/agents/SOURCE.md), teints en `text`.
+        readonly property url claude: Quickshell.shellPath("assets/agents/claude.svg")
+        readonly property url codex: Quickshell.shellPath("assets/agents/codex.svg")
+        readonly property url agy: Quickshell.shellPath("assets/agents/agy.svg")
+        readonly property url grok: Quickshell.shellPath("assets/agents/grok.svg")
     }
 
     // § 3 — Panneau de réglages façon GNOME (style des panneaux)
@@ -424,6 +429,19 @@ Singleton {
         readonly property int knobSize: 3 * progressHeight                       // 12 px
         readonly property color trough: root.slider.trough
         readonly property color fill: root.slider.fill
+    }
+
+    // § 4 — Centre de notifications : limites des agents de code (AgentUsageCard.qml, ta demande du 2026-12-12). Tailles et
+    // jauge de la carte média ; seuils et couleurs d'alerte proposés, à valider.
+    readonly property QtObject agentUsage: QtObject {
+        readonly property int logoSize: root.mediaCard.glyphSize          // 16 px, comme les glyphes de la carte média
+        readonly property int barHeight: root.mediaCard.progressHeight    // 4 px, trait de la position du média
+        readonly property color trough: root.mediaCard.trough
+        readonly property color fill: root.mediaCard.fill
+        readonly property real high: 0.8                                  // à partir de 80 % : `peach`
+        readonly property color highFill: root.color.peach
+        readonly property real critical: 0.95                             // à partir de 95 % : `red`
+        readonly property color criticalFill: root.color.red
     }
 
     // § 4 — Centre de notifications : lignes de l'historique (refaites le 2026-10-20, ta demande ; disposition de KDE / GNOME)

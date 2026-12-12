@@ -261,6 +261,11 @@ Construite sur le laptop (2026-11-11) pour `plymouth-setup.sh` en mode UKI, dans
 
 ## Pièges connus
 
+**Agents de code sur un banc** : jamais les vrais CLI (`agy`, `codex`, `claude`, `grok`) depuis une instance de banc ni sous un
+`dbus-run-session` : faux `scripts/agent-usage.py` dans la copie. Le 2026-12-12, `agy` lancé sans trousseau (bus privé) a écrit
+`~/.gemini/antigravity-cli/cache/antigravity-keyring-unavailable` et redemandé une connexion dans le navigateur ; retiré, il relit
+le trousseau. Hors banc, un `agy` lancé sans `xdg-open` neutralisé ouvre lui aussi la page de connexion.
+
 **Moteur JavaScript de Qt 6 / QML**
 - `WeakMap` : plante le moteur (`QV4::Value::sameValueZero`). Cache à clé texte à la place.
 - `flat`, `flatMap`, `Object.fromEntries` : absents (`[].concat(...listes)` à la place de `flat`).

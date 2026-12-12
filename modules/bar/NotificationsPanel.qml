@@ -9,7 +9,7 @@ import qs.services
 // effacement une par une ou tout ; interrupteur : notifications affichées, ou « ne pas déranger » (seules les critiques
 // s'affichent, les autres arrivent ici). Lignes : NotificationRow.qml. Non vues (expirées sans toi, ou reçues pendant « ne pas
 // déranger ») : en-tête en `green`, et point bleu sur la cloche jusqu'à la fermeture du centre. En tête : carte du média en
-// cours (MediaCard.qml).
+// cours (MediaCard.qml), puis limites des agents de code (AgentUsageCard.qml).
 Panel {
     id: root
 
@@ -48,6 +48,10 @@ Panel {
 
             // Commandes fixes pendant le défilement de l'historique.
             MediaCard {}
+
+            AgentUsageCard {
+                now: root.now
+            }
 
             PanelSection {
                 visible: Notifs.doNotDisturb

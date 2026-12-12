@@ -270,6 +270,7 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Notifs` | serveur de notifications | `Quickshell.Services.Notifications` |
 | `FileOps` | fin et questions des copies de Nemo, notifiées | `ToplevelManager` (titres des fenêtres de Nemo), `notify-send`, `gettext` (traduction de Nemo), fichiers ouverts en écriture par Nemo (`/proc`, dossier d'arrivée) |
 | `Updates` | mises à jour en attente | `checkupdates` |
+| `AgentUsage` | limites 5 h / semaine des agents de code (centre de notifications ouvert seulement) | `scripts/agent-usage.py` : `codex app-server`, `agy -p /usage`, API d'usage de Claude Code et de Grok (jeton lu, jamais réécrit) |
 | `Battery`, `Brightness` | laptop | `UPower` ; `/sys/class/backlight` + `brightnessctl` |
 | `Charging` | préservation / départ, détails de batterie | API UPower par client Gio ponctuel (`batteryctl.py`), confirmation sysfs ; aucun démon ajouté |
 | `Profiles` | profils d'énergie | `PowerProfiles` (power-profiles-daemon) |
@@ -287,7 +288,7 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Launch` | lancement d'applications sans l'environnement propre au processus (`qs-env.sh`) | `Quickshell.execDetached` |
 | `WidthTexts` | largeurs fixes des modules, mesurées une fois pour toutes les barres | — |
 
-Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `nordvpn`, `tailscale`, `zerotier-cli`, `openconnect`, `busctl` / `gdbus` /
+Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `agent-usage.py` (ni client HTTP ni JSON-RPC sur stdin en QML), `nordvpn`, `tailscale`, `zerotier-cli`, `openconnect`, `busctl` / `gdbus` /
 `udisksctl` (pas d'accès D-Bus générique en QML), `bluetoothctl` (pas d'agent d'appairage dans Quickshell), `nmcli` (détails, VPN),
 `notify-send`, `wl-copy` (le presse-papiers de Quickshell ne gère que du texte, et seulement avec un appui récent), `xdg-open`,
 `brightnessctl`, `gammastep`, `hyprsunset` (pas de réglage gamma ni de matrice de couleur dans Quickshell), `rfkill`, `pavucontrol` et `nm-connection-editor` (boutons « avancé »).
@@ -328,6 +329,22 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `no
   seules les critiques et les réponses à ton geste (capture enregistrée, copie terminée) s'affichent, sons des `muteApps` coupés ; horaire réglable.
 - Le centre grandit selon son contenu jusqu’à la marge basse de l’écran (10 px) ; seule la liste défile, avec une barre
   native Qt Quick Controls dans la charte du menu d’applications. Titre, carte média et commandes restent au-dessus.
+- Limites des agents de code (`AgentUsageCard.qml`, sous la carte média) : Claude Code, Codex, Antigravity, Grok ; par agent, offre et
+  jauges 5 h / semaine (Grok : semaine et/ou mois) avec l'heure de remise à zéro. `services/AgentUsage.qml` lance
+  `scripts/agent-usage.py <agent>` (un processus par agent, en parallèle) à l'ouverture du centre puis toutes les 2 min tant qu'il
+  est affiché, au plus une relève par minute ; rien centre fermé. Sources reprises d'Omarchy (`bin/omarchy-agent-usage-*`) :
+  Codex et Antigravity par leur CLI (`codex app-server` → `account/rateLimits/read`, `agy -p /usage --output-format json`), Claude
+  Code et Grok par leur API d'usage avec le jeton de leur CLI (`~/.claude/.credentials.json`, `~/.grok/auth.json`), lu seulement,
+  jamais rafraîchi, envoyé en en-tête à son seul hôte, sans suivre de redirection. Jeton expiré : rien n'est envoyé, le CLI le
+  renouvelle à son prochain lancement. Relève ratée : dernières limites gardées, estompées.
+- Affiché seulement avec un **abonnement actif** (`subscribed`, ta demande du 2026-12-12) : Claude, `subscriptionType` de ses
+  identifiants ; Codex, `chatgpt_plan_type` de son jeton d'identité puis `planType` de sa réponse (offre gratuite : Codex n'est pas
+  lancé) ; Grok, l'offre mise en cache par son CLI, sinon une réponse de facturation portant une limite (connexion expirée : non
+  confirmé) ; Antigravity, rien ne distingue son offre localement : une réponse portant des quotas Gemini. Inconnu (pas de
+  réponse) : l'état déjà établi ; jamais établi : masqué. `agy` n'est lancé que si le trousseau (`org.freedesktop.secrets`) est
+  sur le bus de session (`gdbus`, sans l'activer) : sans lui, il écrit `cache/antigravity-keyring-unavailable` et redemande une
+  connexion.
+  Tests : `python3 scripts/test-agent-usage.py` (faux CLI, serveur local).
 - Historique et « ne pas déranger » conservés au rechargement (`PersistentProperties`), pas au redémarrage.
 - IPC `notifications` : `close`, `closeAll`, `historyPop`, `count`.
 

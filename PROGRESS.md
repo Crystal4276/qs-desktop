@@ -10,6 +10,39 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Centre de notifications : limites des agents de code (2026-12-12)
+
+- Ta demande : entre la carte musique et les notifications, les limites 5 h et semaine de Claude Code, Codex, Antigravity et
+  (ajouté en cours) Grok. Repris d'Omarchy (`basecamp/omarchy`, `bin/omarchy-agent-usage-{claude,codex,agy,grok}`) : seulement
+  les sources des limites et la lecture des réponses (pas les statistiques locales, ni les comptes multiples, ni les caches).
+- `scripts/agent-usage.py <agent>` (bibliothèque standard) : un enregistrement JSON par agent. Codex et Antigravity par leur CLI
+  (`codex app-server`, RPC `account/rateLimits/read` ; `agy -p /usage --output-format json`, `xdg-open` neutralisé) ; Claude Code
+  et Grok par leur API d'usage avec le jeton de leur CLI, lu seulement (ton accord), jamais rafraîchi, envoyé en en-tête à son
+  seul hôte, redirections refusées. Jeton expiré : rien n'est envoyé (« start Claude Code to renew it »).
+- `services/AgentUsage.qml` : un processus par agent, en parallèle, à l'ouverture du centre puis toutes les 2 min tant qu'il est
+  affiché, au plus une relève par minute ; dernière réponse gardée après une relève ratée (estompée, « checked HH:mm »), jamais
+  après un refus de connexion. `modules/bar/AgentUsageCard.qml` : une carte, par agent logo + nom + offre, deux jauges (fenêtre,
+  %, remise à zéro) au trait de la carte média ; agent absent ou non connecté masqué. Logos d'Omarchy (MIT, `assets/agents/`),
+  teints en `text` ; `Theme.agentUsage` ne reprend que des valeurs existantes.
+- Vérifié : `python3 scripts/test-agent-usage.py` (16 cas au départ, 21 avec l'abonnement) (faux CLI, serveur local : normal, jeton expiré / en pause, 401, 403,
+  429, 500, redirection non suivie, hors ligne, absent, fenêtre passée, Grok semaine + mois, jeton jamais dans les sorties) ;
+  relève réelle des quatre agents (trois avec limites, Grok : connexion réellement expirée) ; banc Sway headless : démarrage
+  complet sans avertissement nouveau, captures normales, seuils `peach` / `red`, limites gardées estompées, messages d'erreur
+  (Antigravity n'y répond pas : le bus privé du banc n'a pas de trousseau de clés). Bureau réel relancé (`scripts/dev.sh` : le
+  rechargement à chaud était parti avant la fin de la copie), sans avertissement nouveau.
+- **Abonnement actif seulement** (ta demande en cours de route) : champ `subscribed` établi par le script (Claude :
+  `subscriptionType` ; Codex : `chatgpt_plan_type` du jeton d'identité, puis la réponse ; Grok : offre en cache ou réponse de
+  facturation avec une limite ; Antigravity : quotas présents). Sans abonnement ou non confirmé : masqué. Après ta reconnexion à
+  Grok, son API répond sans limite : masqué. Tests **21/21**.
+- **Incident Antigravity** (mon erreur, réparé) : `agy` lancé sur le banc (bus privé, sans trousseau) a écrit
+  `cache/antigravity-keyring-unavailable`, puis un `agy -p /usage` lancé à la main sans neutraliser `xdg-open` a ouvert la page de
+  connexion dans Chromium. Marqueur mis de côté (copie dans le scratchpad de session) : `agy` relit le trousseau, connexion intacte.
+  Prévention : le script vérifie le trousseau avant `agy` ; bancs avec un faux script seulement (`docs/DEVELOPMENT.md`, pièges).
+- **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
+- **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
+  rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton
+  (jauges estompées puis à jour après un lancement de `claude`).
+
 ## Vue d'ensemble : survol unique, miniatures sans bande vide, bascule d'agrandissement (2026-12-11)
 
 - Tes trois demandes sur la vue d'ensemble (`modules/overview/`, `services/Windows.qml`) :

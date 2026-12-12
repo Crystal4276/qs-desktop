@@ -125,6 +125,12 @@ partagées par les panneaux et le retour de bascule ; durée de ce retour : 3 se
 carte média et lignes du centre de notifications (`Theme.mediaCard`, `Theme.notificationCentre`). Le centre adapte sa hauteur
 au contenu jusqu’à 10 px du bas ; le curseur et sa gouttière reprennent les valeurs de `Theme.appMenu`, sans animation. OSD (`Theme.osd`, cadre des panneaux).
 
+Limites des agents de code (`Theme.agentUsage`, sous la carte média, 2026-12-12) : une `PanelCard` ; par agent, logo 16 px, nom en
+gras et offre en `subtext0`, puis deux jauges de même largeur (fenêtre en `subtext0`, pourcentage en `text`, remise à zéro à droite :
+« HH:mm » aujourd'hui, sinon jour court de la locale) au trait de la position du média (4 px, creux et remplissage du curseur). Jauge
+`peach` dès 80 %, `red` dès 95 % (proposés, à valider). Problème : phrase d'aide en `Theme.panel.warning` ; limites gardées après
+une relève ratée : opacité `disabledOpacity`, « checked HH:mm » à côté de l'offre.
+
 ## 5. Lanceur
 
 `Theme.launcher` : couleurs Rofi (`rofiBg`, `rofiFg`, `rofiSel`, prompt `rofiImg`), Inter 20 pt, sélection `green`, cadre de rayon 20 px sous
@@ -196,7 +202,7 @@ l’initiale reste affichée si l’image ne peut pas être chargée. Cette imag
 
 - Fichiers (`assets/`, `Theme.image`) : avatar montagne fourni par l’utilisateur (`avatar.png`), logo Arch vert et `mantle` (bouton du menu), 5 icônes de session (verrouiller, se
   déconnecter, redémarrer, éteindre ; SVG avec dégradés et flou ; veille : croissant au trait `teal` → `sapphire`, dessiné le
-  2026-11-04 à la suite des quatre), `tailscale.svg` (BSD-3).
+  2026-11-04 à la suite des quatre), `tailscale.svg` (BSD-3), logos des agents de code `agents/*.svg` (Omarchy, MIT ; teints en `text`).
 - Glyphes : `Theme.icon` (code et police de chaque glyphe ; planche : `docs/reference/glyphs.png`).
 - Icônes de thème : noms **Papirus-Dark** (ceux de nm-applet, blueman, udiskie pour les modules qui les remplacent ; variante
   `16x16@2x/panel` pour le tray, choisie comme GTK : `services/Icons.qml`), icônes `hicolor` des applications (NordVPN, Steam, web apps).
