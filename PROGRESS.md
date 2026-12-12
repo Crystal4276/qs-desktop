@@ -64,6 +64,17 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   - Rejeté : noms d'offres Codex (`team` → Business, `business` → Enterprise : l'affichage de Codex lui-même). En attente de toi :
     seuils de couleur (règle 2).
   - Tests **25/25** ; banc sans avertissement nouveau ; vrai bureau rechargé, carte gardée.
+- **Passe 2** : 10 constats.
+  - Corrigés : pourcentage d'un point trop bas (`0.29 * 100 = 28.999…`, `floor` → « 28% » ; banc : 29 % et 57 % justes) ;
+    adresse de test `http://127.0.0.1:1@autre.hôte/` qui aurait envoyé le jeton à `autre.hôte` (analysée, plus un préfixe ;
+    test) ; offre « Free » du cache de Grok comptée comme abonnement (test) ; « checked HH:mm » sans le jour pour une relève
+    d'un autre jour (même format que les remises à zéro) ; relève en `python3 -I` comme les autres services (vrai bureau :
+    relève OK) ; tableau des services d'ARCHITECTURE (relève au démarrage).
+  - Documentés : l'aperçu au survol relève aussi (il montre la carte, au plus une fois par minute) ; trousseau seulement
+    activable → Antigravity masqué jusqu'à son lancement (activé par une relève, il démarrerait verrouillé et demanderait son
+    mot de passe sans raison).
+  - Rejetés : noms d'offres de Codex (vérifié : noms de `/status` de Codex, commentaire ajouté) ; seuils de couleur (à toi).
+  - Tests **26/26**, et les nouveaux échouent sur l'ancien script.
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton

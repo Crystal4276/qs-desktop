@@ -127,8 +127,12 @@ class AgentUsageTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('agent_usage', SCRIPT)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        with unittest.mock.patch.dict(os.environ, {'QS_AGENT_USAGE_CLAUDE_URL': 'http://example.invalid'}):
-            self.assertEqual(module.host('claude'), 'https://api.anthropic.com')
+        for url in ('http://example.invalid', 'http://127.0.0.1:1@evil.example/', 'http://127.0.0.1.evil.example:80/',
+                    'https://127.0.0.1:1/'):
+            with unittest.mock.patch.dict(os.environ, {'QS_AGENT_USAGE_CLAUDE_URL': url}):
+                self.assertEqual(module.host('claude'), 'https://api.anthropic.com', url)
+        with unittest.mock.patch.dict(os.environ, {'QS_AGENT_USAGE_CLAUDE_URL': 'http://127.0.0.1:8123'}):
+            self.assertEqual(module.host('claude'), 'http://127.0.0.1:8123')
 
     # Codex
 
@@ -294,6 +298,11 @@ for line in sys.stdin:
         self.write('.grok/settings_cache.json', {'payload': {'settings': {'subscription_tier_display': 'SuperGrok'}}})
         record = self.run_agent('grok')
         self.assertEqual((record['plan'], record['subscribed'], record['status']), ('SuperGrok', True, 'signin'))
+
+    def test_grok_free_tier_cached(self):
+        self.grok_login(expires_at='2000-01-01T00:00:00Z')
+        self.write('.grok/settings_cache.json', {'payload': json.dumps({'settings': {'subscription_tier_display': 'Free'}})})
+        self.assertIsNot(self.run_agent('grok')['subscribed'], True)
 
     def test_grok_without_plan(self):
         self.grok_login()

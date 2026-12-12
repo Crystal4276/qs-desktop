@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 import select
 import shutil
+import urllib.parse
 import signal
 import subprocess
 import sys
@@ -36,6 +37,7 @@ from datetime import datetime, timezone
 NAMES = {'claude': 'Claude', 'codex': 'Codex', 'agy': 'Antigravity', 'grok': 'Grok'}
 HOSTS = {'claude': 'https://api.anthropic.com', 'grok': 'https://cli-chat-proxy.grok.com'}
 PAID_CLAUDE = {'pro', 'max', 'team', 'enterprise'}
+# The plans as Codex's own /status names them (a "team" workspace is sold as Business, "business" is Enterprise ; Omarchy).
 CODEX_PLANS = {'free': 'Free', 'go': 'Go', 'plus': 'Plus', 'pro': 'Pro', 'prolite': 'Pro 100', 'promax': 'Pro 500',
                'team': 'Business', 'business': 'Enterprise', 'enterprise': 'Enterprise', 'edu': 'Edu'}
 
@@ -50,7 +52,12 @@ class Failure(Exception):
 def host(agent):
     # Tests point an agent at a local server; a token never goes anywhere else.
     override = os.environ.get(f'QS_AGENT_USAGE_{agent.upper()}_URL', '')
-    return override if override.startswith('http://127.0.0.1:') else HOSTS[agent]
+    try:   # parsed, not a prefix: « http://127.0.0.1:1@other.host/ » would reach other.host
+        url = urllib.parse.urlsplit(override)
+        local = url.scheme == 'http' and url.hostname == '127.0.0.1' and url.port and url.username is None
+    except ValueError:
+        local = False
+    return override if local else HOSTS[agent]
 
 
 def read_json(path):
@@ -253,7 +260,8 @@ def remaining_used(bucket):
 
 
 def keyring_ready():
-    """Whether the Secret Service is running on the session bus (asked without starting it)."""
+    """Whether the Secret Service is running on the session bus (asked without starting it: activated from a background probe,
+    it would start locked and ask for its password out of the blue)."""
     try:
         out = subprocess.run(['gdbus', 'call', '--session', '--dest', 'org.freedesktop.DBus', '--object-path',
                               '/org/freedesktop/DBus', '--method', 'org.freedesktop.DBus.NameHasOwner',
@@ -332,7 +340,7 @@ def grok(record):
         record['plan'] = str(payload.get('settings', {}).get('subscription_tier_display') or '')
     except (ValueError, AttributeError):
         pass
-    if record['plan']:
+    if record['plan'] and 'free' not in record['plan'].lower():
         record['subscribed'] = True
     token = str(login.get('key') or '')
     if not token:

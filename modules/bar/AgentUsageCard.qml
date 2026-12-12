@@ -17,6 +17,7 @@ PanelCard {
 
     visible: AgentUsage.agents.length > 0
 
+    // Aperçu au survol compris : il montre la carte (au plus une relève par minute, AgentUsage.reuse).
     onShownChanged: if (shown) AgentUsage.request()
 
     Timer {
@@ -74,7 +75,7 @@ PanelCard {
 
                 PanelSection {
                     text: [agent.modelData.plan,
-                        agent.modelData.stale ? `checked ${Qt.formatTime(new Date(agent.modelData.fetchedAt), "HH:mm")}` : ""]
+                        agent.modelData.stale ? `checked ${root.resetText(new Date(agent.modelData.fetchedAt).toISOString())}` : ""]
                         .filter(s => s).join(" · ")
                 }
             }
@@ -120,7 +121,7 @@ PanelCard {
                             }
 
                             Text {
-                                text: `${Math.floor(gauge.used * 100)}%`
+                                text: `${Math.floor(gauge.used * 100 + 1e-6)}%`   // 0.29 * 100 = 28.999… : sans la marge, « 28% »
                                 font.family: Theme.font.text
                                 font.pixelSize: Theme.panel.smallFontSize
                                 font.features: { "tnum": 1 }

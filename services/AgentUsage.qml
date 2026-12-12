@@ -87,7 +87,7 @@ Singleton {
 
         Process {
             required property string modelData
-            command: ["python", root.script, modelData]
+            command: ["python3", "-I", root.script, modelData]
             stdout: StdioCollector {
                 onStreamFinished: root.store(modelData, text)
             }
