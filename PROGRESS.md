@@ -38,6 +38,18 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   `cache/antigravity-keyring-unavailable`, puis un `agy -p /usage` lancé à la main sans neutraliser `xdg-open` a ouvert la page de
   connexion dans Chromium. Marqueur mis de côté (copie dans le scratchpad de session) : `agy` relit le trousseau, connexion intacte.
   Prévention : le script vérifie le trousseau avant `agy` ; bancs avec un faux script seulement (`docs/DEVELOPMENT.md`, pièges).
+- **Suite (même jour, tes retours)** :
+  - **Logos d'origine** : LobeHub Icons (MIT, source des SVG d'Omarchy) : Claude orange, Codex (carré blanc, dégradé bleu),
+    Antigravity (dégradé Google, filtres SVG bien rendus par Qt), Grok monochrome blanc ; `LICENSE-omarchy` remplacé par
+    `LICENSE-lobe-icons`.
+  - **Première ouverture lente** : mesuré par relève (ta session) Claude 0,4 s, Grok 1,2 s, Antigravity 2,5 s, Codex 0,8 à
+    2,8 s (démarrage de `codex app-server`) ; Python 10 à 60 ms. Cause : rien n'était relevé avant la première ouverture, et un
+    agent n'apparaît qu'une fois son abonnement confirmé. Corrigé : relève 10 s après le démarrage du bureau (`AgentUsage` créé
+    au démarrage dans `shell.qml`), limites gardées au rechargement (`PersistentProperties` ; créé à la demande, le singleton
+    manquait la passation de l'état : constaté sur banc), `ScriptModel` (seule la ligne relevée est recréée). Banc (faux script
+    aux latences mesurées) : carte complète 0,3 s après l'ouverture ; après rechargement, limites restaurées sans relève.
+  - **IPC** `notificationCentre toggle` (cloche de l'écran focalisé) : centre ouvert sur le vrai bureau, carte complète dès
+    l'ouverture, sous la carte musique, Grok masqué (`.shots/agent-usage-real-centre.png`).
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton

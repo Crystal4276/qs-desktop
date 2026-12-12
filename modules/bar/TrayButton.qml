@@ -16,6 +16,11 @@ Item {
     property alias panelButtons: area.panelButtons
     signal otherPressed(int button)
 
+    // Ouvert sans clic (BarState.toggleFromShortcut) : comme un clic gauche.
+    function toggle(): void {
+        panel.toggle(root, buttons);
+    }
+
     implicitWidth: Theme.bar.trayIconSize
     implicitHeight: Theme.bar.trayIconSize
 

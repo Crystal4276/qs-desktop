@@ -125,6 +125,15 @@ Singleton {
         }
     }
 
+    // Centre de notifications (tests de la carte des agents ; raccourci possible).
+    IpcHandler {
+        target: "notificationCentre"
+
+        function toggle(): void {
+            root.toggleFromShortcut("notifications");
+        }
+    }
+
     IpcHandler {
         target: "settings"
 

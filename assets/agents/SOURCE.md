@@ -1,6 +1,7 @@
 # Logos des agents de code
 
-`claude.svg`, `codex.svg`, `agy.svg` (Antigravity), `grok.svg` : repris d'Omarchy
-(https://github.com/basecamp/omarchy, branche `quattro`, `shell/plugins/agents/assets/`, variantes claires), licence MIT (`LICENSE-omarchy`)
-(Copyright (c) David Heinemeier Hansson). Modifications : remplissage fixé à `text` de la charte (`#cdd6f4`), attributs `width`, `height` et
-`style` retirés. Les marques restent celles de leurs propriétaires (Anthropic, OpenAI, Google, xAI).
+Logos d'origine, dans leurs couleurs, repris de LobeHub Icons (https://github.com/lobehub/lobe-icons,
+`packages/static-svg/icons/`), licence MIT (`LICENSE-lobe-icons`) : `claude.svg` (`claude-color`), `codex.svg`
+(`codex-color`), `agy.svg` (Antigravity, `antigravity-color`), `grok.svg` (`grok`, monochrome : `currentColor` remplacé par le
+blanc de sa variante pour fond sombre). Attributs `width`, `height` et `style` retirés. Les marques restent celles de leurs
+propriétaires (Anthropic, OpenAI, Google, xAI).

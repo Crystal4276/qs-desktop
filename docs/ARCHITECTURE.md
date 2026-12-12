@@ -330,9 +330,10 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `ag
 - Le centre grandit selon son contenu jusqu’à la marge basse de l’écran (10 px) ; seule la liste défile, avec une barre
   native Qt Quick Controls dans la charte du menu d’applications. Titre, carte média et commandes restent au-dessus.
 - Limites des agents de code (`AgentUsageCard.qml`, sous la carte média) : Claude Code, Codex, Antigravity, Grok ; par agent, offre et
-  jauges 5 h / semaine (Grok : semaine et/ou mois) avec l'heure de remise à zéro. `services/AgentUsage.qml` lance
-  `scripts/agent-usage.py <agent>` (un processus par agent, en parallèle) à l'ouverture du centre puis toutes les 2 min tant qu'il
-  est affiché, au plus une relève par minute ; rien centre fermé. Sources reprises d'Omarchy (`bin/omarchy-agent-usage-*`) :
+  jauges 5 h / semaine (Grok : semaine et/ou mois) avec l'heure de remise à zéro. `services/AgentUsage.qml` (créé au démarrage,
+  `shell.qml`) lance `scripts/agent-usage.py <agent>` (un processus par agent, en parallèle, 0,4 à 3 s chacun) 10 s après le
+  démarrage du bureau, pour que la première ouverture soit immédiate, puis à l'ouverture du centre et toutes les 2 min tant qu'il
+  est affiché, au plus une relève par minute ; rien centre fermé. Limites gardées au rechargement (`PersistentProperties`). Sources reprises d'Omarchy (`bin/omarchy-agent-usage-*`) :
   Codex et Antigravity par leur CLI (`codex app-server` → `account/rateLimits/read`, `agy -p /usage --output-format json`), Claude
   Code et Grok par leur API d'usage avec le jeton de leur CLI (`~/.claude/.credentials.json`, `~/.grok/auth.json`), lu seulement,
   jamais rafraîchi, envoyé en en-tête à son seul hôte, sans suivre de redirection. Jeton expiré : rien n'est envoyé, le CLI le
@@ -346,7 +347,8 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `ag
   connexion.
   Tests : `python3 scripts/test-agent-usage.py` (faux CLI, serveur local).
 - Historique et « ne pas déranger » conservés au rechargement (`PersistentProperties`), pas au redémarrage.
-- IPC `notifications` : `close`, `closeAll`, `historyPop`, `count`.
+- IPC `notifications` : `close`, `closeAll`, `historyPop`, `count` ; `notificationCentre toggle` ouvre ou ferme le centre (cloche de
+  l'écran focalisé, `BarState.toggleFromShortcut`).
 
 ### 7.3 Lanceur (`modules/launcher/`)
 

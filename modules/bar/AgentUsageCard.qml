@@ -36,7 +36,10 @@ PanelCard {
     }
 
     Repeater {
-        model: AgentUsage.agents
+        // Sans `objectProp` : seule la ligne de l'agent relevé est recréée (un enregistrement neuf par relève), les autres restent.
+        model: ScriptModel {
+            values: AgentUsage.agents
+        }
 
         ColumnLayout {
             id: agent

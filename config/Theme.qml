@@ -362,7 +362,8 @@ Singleton {
         readonly property url suspend: Quickshell.shellPath("assets/suspend.svg")
         // Logo officiel (dépôt tailscale/tailscale, client/systray/tailscale.svg) : carte de l'onglet Tailscale.
         readonly property url tailscale: Quickshell.shellPath("assets/tailscale.svg")
-        // Logos des agents de code (Omarchy, shell/plugins/agents/assets, MIT ; assets/agents/SOURCE.md), teints en `text`.
+        // Logos des agents de code, dans leurs couleurs d'origine (LobeHub Icons, MIT ; assets/agents/SOURCE.md ; ta demande du
+        // 2026-12-12). Pas d'icône Papirus pour Claude, Codex ni Grok.
         readonly property url claude: Quickshell.shellPath("assets/agents/claude.svg")
         readonly property url codex: Quickshell.shellPath("assets/agents/codex.svg")
         readonly property url agy: Quickshell.shellPath("assets/agents/agy.svg")

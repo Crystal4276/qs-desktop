@@ -5,8 +5,10 @@ import Quickshell
 import Quickshell.Io
 
 // Limites d'abonnement des agents de code (ta demande du 2026-12-12) : Claude Code, Codex, Antigravity, Grok, relevées par
-// scripts/agent-usage.py (sources d'Omarchy), un processus par agent, en parallèle. Rien en arrière-plan : le centre de
-// notifications demande une relève (`request`) à l'ouverture puis toutes les 2 min (AgentUsageCard.qml), au plus une par minute.
+// scripts/agent-usage.py (sources d'Omarchy), un processus par agent, en parallèle (0,4 à 3 s chacun, mesuré le 2026-12-12). Une
+// relève au démarrage du bureau, pour que la première ouverture du centre affiche aussitôt les dernières limites ; ensuite le
+// centre en demande une (`request`) à l'ouverture puis toutes les 2 min (AgentUsageCard.qml), au plus une par minute, et
+// rien centre fermé. Les limites et l'heure de la dernière relève passent les rechargements de la config (PersistentProperties).
 // Une relève ratée (réseau, 429, jeton en pause) garde les dernières limites, marquées `stale` ; jamais après un refus de
 // connexion (`signin`). Affiché seulement avec un abonnement actif (`subscribed`, établi par le script ; inconnu, faute de
 // réponse : celui déjà établi) : agent absent, sans abonnement ou jamais confirmé : masqué (ta demande, Grok).
@@ -24,6 +26,7 @@ Singleton {
         if (Date.now() - lastRequest < reuse)
             return;
         lastRequest = Date.now();
+        persist.lastRequest = lastRequest;
         for (const probe of probes.instances)
             probe.running = true;   // déjà en cours : sans effet
     }
@@ -43,6 +46,34 @@ Singleton {
         else if (record.status !== "signin" && previous?.limits.length > 0)
             Object.assign(record, { limits: previous.limits, stale: true, fetchedAt: previous.fetchedAt });
         records = Object.assign({}, records, { [id]: record });
+        persist.records = JSON.stringify(records);
+    }
+
+    // En texte JSON : un objet JavaScript ne passe pas d'un moteur QML au suivant (comme Notifs.qml).
+    PersistentProperties {
+        id: persist
+        reloadableId: "agentUsage"
+
+        property string records: "{}"
+        property real lastRequest: 0
+        property bool ready: false
+
+        onLoaded: {
+            if (ready) {   // rechargement de la config : rien à relever
+                root.records = Object.assign(JSON.parse(records), root.records);
+                root.lastRequest = lastRequest;
+            } else {
+                startup.start();
+            }
+            ready = true;
+        }
+    }
+
+    // Démarrage du bureau : relève différée de quelques secondes, après le démarrage des barres et des services.
+    Timer {
+        id: startup
+        interval: 10000
+        onTriggered: root.request()
     }
 
     Variants {
