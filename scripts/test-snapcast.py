@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated Sway headless bench for services/Snapcast.qml and AudioPanel Multiroom UI."""
+"""Isolated Sway + private PipeWire headless bench for Snapcast.qml and AudioPanel Multiroom UI."""
 import argparse
 import http.server
 import json
@@ -21,11 +21,14 @@ class FakeSnapserver:
         self.lock = threading.Lock()
         self.mode = "ok"
         self.delay = 0.0
+        self.empty_responses = 0
+        self.empty_method = None
+        self.empty_hits = 0
         self.requests = []
         self.playing = True
         self.clients = [
-            {"id": "room-b", "name": "Living room", "host": "host-b", "connected": True, "percent": 55, "muted": False},
-            {"id": "room-a", "name": "Office", "host": "host-a", "connected": True, "percent": 70, "muted": False},
+            {"id": "room-b", "name": "Living room", "host": "host-b", "ip": "10.0.0.2", "connected": True, "percent": 55, "muted": False},
+            {"id": "room-a", "name": "Office", "host": "host-a", "ip": "127.0.0.1", "connected": True, "percent": 70, "muted": False},
         ]
         self._set_done = threading.Event()
         self._status_started = threading.Event()
@@ -39,21 +42,24 @@ class FakeSnapserver:
                 length = int(self.headers.get("Content-Length", 0))
                 req = json.loads(self.rfile.read(length).decode("utf-8"))
                 method, rid = req.get("method"), req.get("id")
+                send_empty = False
                 with parent.lock:
                     parent.requests.append(req)
                     mode, delay = parent.mode, parent.delay
+                    if parent.empty_responses > 0 and (parent.empty_method is None or parent.empty_method == method):
+                        parent.empty_responses -= 1
+                        parent.empty_hits += 1
+                        send_empty = True
                 if delay > 0:
                     time.sleep(delay)
-                if mode == "fail_all":
-                    self.send_response(503)
-                    self.end_headers()
-                    return
-                if mode == "empty_body_once":
-                    with parent.lock:
-                        parent.mode = "ok"
+                if send_empty:
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if mode == "fail_all":
+                    self.send_response(503)
                     self.end_headers()
                     return
                 if mode == "hang_status" and method == "Server.GetStatus":
@@ -88,7 +94,7 @@ class FakeSnapserver:
                                         {
                                             "id": c["id"],
                                             "connected": c["connected"],
-                                            "host": {"name": c["host"]},
+                                            "host": {"name": c["host"], "ip": c.get("ip", "")},
                                             "config": {
                                                 "name": c["name"],
                                                 "volume": {"percent": c["percent"], "muted": c["muted"]},
@@ -163,9 +169,11 @@ import qs.modules.bar
 
 ShellRoot {
     property int byIdChanges: 0
+    property int availableChanges: 0
     Connections {
         target: Snapcast
         function onByIdChanged() { byIdChanges++; }
+        function onAvailableChanged() { availableChanges++; }
     }
 
     PanelWindow {
@@ -179,6 +187,30 @@ ShellRoot {
     AudioPanel { id: panel; holdOpen: true }
     TestCase { id: events; parent: panel.frameItem; when: false }
 
+    function findRoom(id) {
+        let found = null;
+        function walk(it) {
+            if (!it || found) return;
+            if (it.modelData === id && it.client !== undefined) { found = it; return; }
+            const kids = it.children || [];
+            for (let i = 0; i < kids.length; i++) walk(kids[i]);
+        }
+        walk(panel.frameItem);
+        return found;
+    }
+
+    function findDescendant(rootIt, prefix) {
+        let found = null;
+        function walk(it) {
+            if (!it || found) return;
+            if (it.toString().indexOf(prefix) === 0) { found = it; return; }
+            const kids = it.children || [];
+            for (let i = 0; i < kids.length; i++) walk(kids[i]);
+        }
+        walk(rootIt);
+        return found;
+    }
+
     IpcHandler {
         target: "snap-test"
         function open(): void { panel.toggle(button, Qt.RightButton); }
@@ -186,22 +218,57 @@ ShellRoot {
         function refresh(): void { Snapcast.refresh(); }
         function setVol(id: string, p: int): void { Snapcast.setVolume(id, p); }
         function setMute(id: string, m: bool): void { Snapcast.setMuted(id, m); }
+        function selectSink(name: string): void {
+            const s = Audio.sinks.find(n => n.name === name);
+            if (s) Audio.setDefaultSink(s);
+        }
+        function moveRoom(id: string, v: real): bool {
+            const r = findRoom(id);
+            const sl = r ? findDescendant(r, "VolumeSlider") : null;
+            if (!sl) return false;
+            sl.moved(v);
+            return true;
+        }
+        function stepRoom(id: string, points: int): bool {
+            const r = findRoom(id);
+            const sl = r ? findDescendant(r, "VolumeSlider") : null;
+            if (!sl) return false;
+            sl.step(points);
+            return true;
+        }
+        function toggleRoom(id: string, checked: bool): bool {
+            const r = findRoom(id);
+            const sw = r ? findDescendant(r, "PanelSwitch") : null;
+            if (!sw) return false;
+            sw.toggled(checked);
+            return true;
+        }
+        function roomUi(id: string): string {
+            const r = findRoom(id);
+            if (!r) return "null";
+            const sl = findDescendant(r, "VolumeSlider");
+            const sw = findDescendant(r, "PanelSwitch");
+            const lbl = findDescendant(r, "PercentLabel");
+            return JSON.stringify({
+                local: r.local,
+                online: r.online,
+                muted: r.muted,
+                volume: r.volume,
+                sliderValue: sl ? sl.value : -1,
+                switchChecked: sw ? sw.checked : false,
+                percentText: lbl ? lbl.text : ""
+            });
+        }
         function burst(id: string): void {
             for (let p = 10; p <= 85; p += 5)
                 Snapcast.setVolume(id, p);
         }
-        function focusLastSlider(): bool {
-            const sliders = [];
-            function walk(it) {
-                if (!it || !it.visible) return;
-                if (it.toString().indexOf("VolumeSlider") === 0) sliders.push(it);
-                const kids = it.children || [];
-                for (let i = 0; i < kids.length; i++) walk(kids[i]);
-            }
-            walk(panel.frameItem);
-            if (sliders.length === 0) return false;
-            sliders[sliders.length - 1].forceActiveFocus();
-            return sliders[sliders.length - 1].activeFocus;
+        function focusRoomSlider(id: string): bool {
+            const r = findRoom(id);
+            const sl = r ? findDescendant(r, "VolumeSlider") : null;
+            if (!sl || !sl.visible) return false;
+            sl.forceActiveFocus();
+            return sl.activeFocus;
         }
         function pressEscape(): void { events.keyClick(Qt.Key_Escape); }
         function shot(path: string): void { panel.frameItem.grabToImage(r => r.saveToFile(path)); }
@@ -211,9 +278,19 @@ ShellRoot {
                 height: panel.frameItem.height,
                 available: Snapcast.available,
                 playing: Snapcast.playing,
+                multiroomActive: panel.multiroomActive,
+                multiroomVisible: panel.multiroomVisible,
+                localClientId: Snapcast.localClientId,
+                localSnapSink: panel.localSnapSink ? panel.localSnapSink.name : "",
+                defaultSink: Audio.sink ? Audio.sink.name : "",
+                sinkVol: panel.localSnapSink?.audio ? panel.localSnapSink.audio.volume : -1,
+                sinkMuted: panel.localSnapSink?.audio ? panel.localSnapSink.audio.muted : false,
                 ids: Array.from(Snapcast.clientIds),
                 byId: Snapcast.byId,
-                byIdChanges: byIdChanges
+                byIdChanges: byIdChanges,
+                availableChanges: availableChanges,
+                focusedIsFrame: panel.frameItem.focusedItem === panel.frameItem,
+                focusedInfo: panel.frameItem.focusedItem ? `${panel.frameItem.focusedItem} (vis=${panel.frameItem.focusedItem.visible})` : "null"
             });
         }
     }
@@ -247,9 +324,17 @@ def main():
 
     srv = FakeSnapserver()
     work = Path(tempfile.mkdtemp(prefix="qs-snap-bench-"))
-    sway = None
-    shell = None
+    procs = []
+    logs = []
     failures = []
+
+    def spawn(cmd, name, env):
+        log = (work / f"{name}.log").open("w")
+        logs.append(log)
+        p = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        procs.append(p)
+        return p
+
     try:
         root = work / "shell"
         shutil.copytree(REPO, root, ignore=shutil.ignore_patterns(".git", ".shots", "__pycache__"))
@@ -258,6 +343,14 @@ def main():
 
         runtime = work / "r"
         runtime.mkdir(mode=0o700)
+        wp_dir = work / "config/wireplumber/wireplumber.conf.d"
+        wp_dir.mkdir(parents=True, exist_ok=True)
+        (wp_dir / "90-test.conf").write_text(
+            "wireplumber.profiles = { main = {\n"
+            "  monitor.alsa = disabled\n  monitor.bluez = disabled\n"
+            "  monitor.bluez-midi = disabled\n  monitor.v4l2 = disabled\n"
+            "  monitor.libcamera = disabled\n} }\n"
+        )
         bindir = work / "bin"
         bindir.mkdir()
         for name in ("nordvpn", "systemctl", "brightnessctl", "notify-send"):
@@ -265,9 +358,13 @@ def main():
             t.write_text("#!/bin/sh\nexit 1\n")
             t.chmod(0o755)
 
+        bus_path = runtime / "bus"
         env = dict(
             os.environ,
             XDG_RUNTIME_DIR=str(runtime),
+            PIPEWIRE_RUNTIME_DIR=str(runtime),
+            XDG_CONFIG_HOME=str(work / "config"),
+            DBUS_SESSION_BUS_ADDRESS=f"unix:path={bus_path}",
             WLR_BACKENDS="headless",
             WLR_RENDERER="pixman",
             WLR_LIBINPUT_NO_DEVICES="1",
@@ -279,12 +376,44 @@ def main():
             XDG_CACHE_HOME=str(work / "cache"),
             PATH=str(bindir) + ":" + os.environ["PATH"],
         )
-        for k in ("SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "QS_IDLE_SOCKET", "QS_LOCK_STATE"):
+        for k in ("PIPEWIRE_REMOTE", "SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "QS_IDLE_SOCKET", "QS_LOCK_STATE"):
             env.pop(k, None)
+
+        spawn(["dbus-daemon", "--session", "--nofork", f"--address=unix:path={bus_path}"], "dbus", env)
+        wait_for(lambda: bus_path.exists())
+
+        pw_env = dict(env, HOME=str(work))
+        spawn(["pipewire"], "pipewire", pw_env)
+        wait_for(lambda: (runtime / "pipewire-0").exists())
+        spawn(["wireplumber"], "wireplumber", pw_env)
+        wait_for(lambda: run("pw-metadata", "-l", env=pw_env) is not None)
+
+        def pw_node(name):
+            for n in json.loads(run("pw-dump", env=pw_env)):
+                if n.get("info", {}).get("props", {}).get("node.name") == name:
+                    return n
+            return None
+
+        run("pw-cli", "create-node", "adapter",
+            '{ factory.name=support.null-audio-sink node.name=dac node.description="USB Audio DAC" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }',
+            env=pw_env)
+        run("pw-cli", "create-node", "adapter",
+            '{ factory.name=support.null-audio-sink node.name=SnapcastMultiroom node.description="Multiroom" application.name="Snapcast" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }',
+            env=pw_env)
+        dac_node = wait_for(lambda: pw_node("dac"))
+        wait_for(lambda: pw_node("SnapcastMultiroom"))
+        run("wpctl", "set-default", str(dac_node["id"]), env=pw_env)
+        run("wpctl", "set-volume", str(dac_node["id"]), "20%", env=pw_env)
+        snap_pw = spawn([
+            "pw-cat", "--playback", "--raw", "--rate", "48000", "--channels", "2", "--format", "s16",
+            "-P", "{ node.name=Snapcast application.id=snapcast application.name=Snapclient target.object=dac }",
+            "/dev/zero",
+        ], "snapclient-pw", pw_env)
+        wait_for(lambda: pw_node("Snapcast"))
 
         cfg = work / "sway.conf"
         cfg.write_text("xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode 1920x1080 scale 1\n")
-        sway = subprocess.Popen(["sway", "-c", str(cfg)], env=env, stdout=(work / "sway.log").open("w"), stderr=subprocess.STDOUT)
+        sway = spawn(["sway", "-c", str(cfg)], "sway", env)
         sock = runtime / f"sway-ipc.{os.getuid()}.{sway.pid}.sock"
         wait_for(lambda: sock.exists())
         env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))
@@ -292,14 +421,8 @@ def main():
         wait_for(lambda: (work / "wayland").exists())
         env.update(WAYLAND_DISPLAY=(work / "wayland").read_text().strip(), QT_QPA_PLATFORM="wayland")
 
-        shell = subprocess.Popen(
-            ["dbus-run-session", "--", "qs", "-p", str(root)],
-            env=env,
-            stdout=(work / "qs.log").open("w"),
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-        pid = wait_for(lambda: run("pgrep", "-P", str(shell.pid), "qs"))
+        shell = spawn(["qs", "-p", str(root)], "qs", env)
+        pid = str(shell.pid)
         wait_for(lambda: "target snap-test" in run("qs", "ipc", "--pid", pid, "show", env=env))
 
         def ipc(fn, *a):
@@ -307,6 +430,9 @@ def main():
 
         def state():
             return json.loads(ipc("state"))
+
+        def room_ui(cid):
+            return json.loads(ipc("roomUi", cid))
 
         def grab(name):
             if not args.shots:
@@ -324,18 +450,49 @@ def main():
                 print(f"FAIL {name}: {detail}")
                 failures.append(f"{name}: {detail}")
 
-        srv.mode = "fail_all"
+        # Check 1a: When a regular sink (dac) is selected, Multiroom section stays hidden and makes zero Snapcast requests.
         ipc("open")
+        wait_for(lambda: state()["visible"] and state()["defaultSink"] == "dac", timeout=5)
+        time.sleep(0.25)
+        s_dac = state()
+        with srv.lock:
+            reqs_when_dac = len(srv.requests)
+        check(
+            "1a-hidden-when-not-multiroom",
+            s_dac["visible"] and not s_dac["multiroomActive"] and not s_dac["multiroomVisible"] and reqs_when_dac == 0,
+            f"state={s_dac}, reqs={reqs_when_dac}",
+        )
+        grab("default-dac")
+
+        # Select Multiroom sink while snapserver is down -> still hidden cleanly.
+        with srv.lock:
+            srv.mode = "fail_all"
+        ipc("selectSink", "SnapcastMultiroom")
+        wait_for(lambda: state()["multiroomActive"], timeout=5)
         time.sleep(0.25)
         s = state()
-        check("1-unavailable", s["visible"] and not s["available"] and s["ids"] == [], s)
+        check(
+            "1b-unavailable",
+            s["visible"] and s["multiroomActive"] and not s["available"] and not s["multiroomVisible"] and s["ids"] == [] and s["localClientId"] == "",
+            s,
+        )
         h_hidden = s["height"]
         grab("unavailable")
 
-        srv.mode = "ok"
+        with srv.lock:
+            srv.mode = "ok"
         ipc("refresh")
-        s = wait_for(lambda: (lambda st: st if st["available"] and len(st["ids"]) == 2 else None)(state()))
-        check("2-online-sorted", s["ids"] == ["room-b", "room-a"] and s["playing"] and s["height"] > h_hidden, s)
+        s = wait_for(lambda: (lambda st: st if st["available"] and st["multiroomVisible"] and len(st["ids"]) == 2 and st["localSnapSink"] == "dac" else None)(state()))
+        ui_local = room_ui("room-a")
+        ui_remote = room_ui("room-b")
+        check(
+            "2-online-sorted-and-local-bound",
+            s["ids"] == ["room-b", "room-a"] and s["playing"] and s["height"] > h_hidden
+            and s["localClientId"] == "room-a" and s["localSnapSink"] == "dac"
+            and ui_local["local"] and abs(ui_local["sliderValue"] - 0.20) < 0.02 and ui_local["percentText"] == "20 %"
+            and not ui_remote["local"] and abs(ui_remote["sliderValue"] - 0.55) < 0.02 and ui_remote["percentText"] == "55 %",
+            f"state={s}, local={ui_local}, remote={ui_remote}",
+        )
         h_playing = s["height"]
         time.sleep(0.12)
         grab("playing")
@@ -353,38 +510,45 @@ def main():
         ipc("setMute", "room-b", "false")
         time.sleep(0.2)
 
-        srv.delay = 0.05
-        before_reqs = len(srv.requests)
+        with srv.lock:
+            srv.delay = 0.05
+            before_reqs = len(srv.requests)
         ipc("burst", "room-a")
         wait_for(lambda: any(c["id"] == "room-a" and c["percent"] == 85 for c in srv.clients), timeout=5)
-        set_reqs = [r for r in srv.requests[before_reqs:] if r.get("method") == "Client.SetVolume"]
-        srv.delay = 0.0
+        with srv.lock:
+            set_reqs = [r for r in srv.requests[before_reqs:] if r.get("method") == "Client.SetVolume"]
+            srv.delay = 0.0
         check("5-burst-coalesced", len(set_reqs) <= 4 and state()["byId"]["room-a"]["percent"] == 85, f"reqs={len(set_reqs)}")
 
         srv.reset_events()
-        srv.mode = "race_snapback"
+        with srv.lock:
+            srv.mode = "race_snapback"
         ipc("setVol", "room-a", "60")
         ipc("refresh")
         time.sleep(0.35)
         check("6-no-snapback-race", state()["byId"]["room-a"]["percent"] == 60, state()["byId"]["room-a"])
 
         srv.reset_events()
-        srv.mode = "race_fail_during_status"
+        with srv.lock:
+            srv.mode = "race_fail_during_status"
         ipc("refresh")
         assert srv._status_started.wait(timeout=2.0)
         ipc("setVol", "room-a", "15")
         time.sleep(0.35)
         check("7-reconcile-during-inflight-status", state()["byId"]["room-a"]["percent"] == 60, state()["byId"]["room-a"])
 
-        srv.mode = "empty_set"
+        with srv.lock:
+            srv.mode = "empty_set"
         ipc("setVol", "room-a", "25")
         time.sleep(0.25)
-        srv.mode = "ok"
+        with srv.lock:
+            srv.mode = "ok"
         time.sleep(0.25)
         check("8-reject-empty-jsonrpc", state()["byId"]["room-a"]["percent"] == 60, state()["byId"]["room-a"])
 
-        srv.clients.append({"id": "toString", "name": "Studio", "host": "h", "connected": True, "percent": 40, "muted": False})
-        srv.clients.append({"id": "__proto__", "name": "Garage", "host": "h2", "connected": True, "percent": 30, "muted": False})
+        with srv.lock:
+            srv.clients.append({"id": "toString", "name": "Studio", "host": "h", "ip": "10.0.0.3", "connected": True, "percent": 40, "muted": False})
+            srv.clients.append({"id": "__proto__", "name": "Garage", "host": "h2", "ip": "10.0.0.4", "connected": True, "percent": 30, "muted": False})
         ipc("refresh")
         time.sleep(0.2)
         s = state()
@@ -403,63 +567,207 @@ def main():
             and s3["byId"]["__proto__"]["percent"] == 45,
             s3["byId"].get("__proto__"),
         )
-        srv.clients.pop()
-        srv.clients.pop()
+        with srv.lock:
+            srv.clients.pop()
+            srv.clients.pop()
         ipc("refresh")
         wait_for(lambda: len(state()["ids"]) == 2, timeout=3)
 
-        focused_ok = ipc("focusLastSlider") == "true"
-        srv.clients[0]["connected"] = False
-        srv.playing = False
+        # Check 10: focus room-a ("Office") slider -> take room-a offline -> focus must return to frameItem and Escape closes!
+        focused_ok = ipc("focusRoomSlider", "room-a") == "true"
+        with srv.lock:
+            srv.clients[1]["connected"] = False
+            srv.playing = False
         ipc("refresh")
-        wait_for(lambda: not state()["byId"]["room-b"]["connected"], timeout=3)
+        wait_for(lambda: not state()["byId"]["room-a"]["connected"], timeout=3)
         time.sleep(0.15)
         grab("offline")
+        s_before_esc = state()
         ipc("pressEscape")
         time.sleep(0.15)
         s_esc = state()
-        check("10-escape-after-offline-focus-loss", focused_ok and not s_esc["visible"], s_esc)
+        check(
+            "10-escape-after-offline-focus-loss",
+            focused_ok and s_before_esc["localClientId"] == "" and s_before_esc["focusedIsFrame"] and not s_esc["visible"],
+            f"focused_ok={focused_ok}, localId={s_before_esc['localClientId']}, focusedIsFrame={s_before_esc['focusedIsFrame']}, focused={s_before_esc['focusedInfo']}, visible={s_esc['visible']}",
+        )
         if not s_esc["visible"]:
             ipc("open")
             wait_for(lambda: state()["visible"], timeout=3)
 
-        srv.mode = "hang_status"
+        with srv.lock:
+            srv.mode = "hang_status"
         ipc("refresh")
         wait_for(lambda: not state()["available"], timeout=6)
-        srv.mode = "ok"
-        srv.clients[0]["connected"] = True
-        srv.playing = True
+        with srv.lock:
+            srv.mode = "ok"
+            srv.clients[1]["connected"] = True
+            srv.playing = True
         ipc("refresh")
-        wait_for(lambda: state()["available"] and state()["byId"]["room-b"]["connected"], timeout=5)
-        check("11-timeout-and-recovery", True)
+        wait_for(lambda: state()["available"] and state()["byId"]["room-a"]["connected"], timeout=5)
+        check("11-timeout-and-recovery", state()["localClientId"] == "room-a")
 
-        # Check 13: Snapserver keep-alive empty HTTP 200 -> retried once transparently, card never vanishes!
-        srv.mode = "empty_body_once"
+        # Check 12: Server.GetStatus empty HTTP 200 retried once transparently, card never drops, new data applied
+        s0 = state()
+        with srv.lock:
+            srv.clients[0]["percent"] = 77
+            reqs0 = len(srv.requests)
+            hits0 = srv.empty_hits
+            srv.empty_method = "Server.GetStatus"
+            srv.empty_responses = 1
         ipc("refresh")
-        time.sleep(0.25)
-        s_retry = state()
-        check("13-retry-empty-http-200", s_retry["available"] and len(s_retry["ids"]) == 2, s_retry)
+        s1 = wait_for(lambda: (lambda st: st if st["byId"].get("room-b", {}).get("percent") == 77 else None)(state()), timeout=3)
+        with srv.lock:
+            status_reqs = [r for r in srv.requests[reqs0:] if r.get("method") == "Server.GetStatus"]
+            hits1 = srv.empty_hits
+        check(
+            "12-getstatus-retry-empty-http-200",
+            s1["available"] and s1["availableChanges"] == s0["availableChanges"]
+            and hits1 == hits0 + 1 and len(status_reqs) >= 2,
+            f"availChg={s0['availableChanges']}->{s1['availableChanges']}, hits={hits0}->{hits1}, reqs={len(status_reqs)}",
+        )
+
+        # Check 13: Client.SetVolume empty HTTP 200 retried once transparently, applied on server without rollback
+        with srv.lock:
+            reqs0 = len(srv.requests)
+            hits0 = srv.empty_hits
+            srv.empty_method = "Client.SetVolume"
+            srv.empty_responses = 1
+        ipc("setVol", "room-b", "42")
+        wait_for(lambda: any(c["id"] == "room-b" and c["percent"] == 42 for c in srv.clients), timeout=3)
+        time.sleep(0.15)
+        with srv.lock:
+            set_reqs = [r for r in srv.requests[reqs0:] if r.get("method") == "Client.SetVolume"]
+            hits1 = srv.empty_hits
+        check(
+            "13-setvolume-retry-empty-http-200",
+            state()["byId"]["room-b"]["percent"] == 42 and hits1 == hits0 + 1 and len(set_reqs) == 2,
+            f"vol={state()['byId']['room-b']['percent']}, hits={hits0}->{hits1}, reqs={len(set_reqs)}",
+        )
+
+        # Check 14: Two consecutive empty HTTP 200s cap retry at 1 (no infinite loop), clear cleanly, then recover
+        with srv.lock:
+            srv.empty_method = "Server.GetStatus"
+            srv.empty_responses = 2
+            hits0 = srv.empty_hits
+        ipc("refresh")
+        wait_for(lambda: not state()["available"], timeout=3)
+        with srv.lock:
+            hits1 = srv.empty_hits
+            srv.empty_method = None
+        ipc("refresh")
+        wait_for(lambda: state()["available"] and len(state()["ids"]) == 2, timeout=3)
+        check("14-empty-http-200-cap-and-recover", hits1 == hits0 + 2, f"hits={hits0}->{hits1}")
+
+        # Check 15: Local room UI <-> PipeWire hardware sink bidirectional lockstep + remote UI + overamp + timer stop
+        # Currently room-a is at 60% in Snapserver and dac is at 20% in PipeWire.
+        # Moving Office slider to 42% must set dac=0.42 AND reset Snapserver room-a to 100% (no double attenuation).
+        ipc("moveRoom", "room-a", "0.42")
+        wait_for(lambda: abs(state()["sinkVol"] - 0.42) < 0.02 and any(c["id"] == "room-a" and c["percent"] == 100 for c in srv.clients), timeout=3)
+        # Moving dac externally via wpctl must reflect in Office UI with zero extra SetVolume RPC.
+        with srv.lock:
+            reqs0 = len(srv.requests)
+        run("wpctl", "set-volume", str(dac_node["id"]), "33%", env=pw_env)
+        wait_for(lambda: abs(room_ui("room-a")["sliderValue"] - 0.33) < 0.02, timeout=3)
+        with srv.lock:
+            extra_sets = [r for r in srv.requests[reqs0:] if r.get("method") == "Client.SetVolume"]
+        # Overamplification (>100%) displays exact % and stepping down decrements smoothly without snapping to 100%.
+        run("wpctl", "set-volume", str(dac_node["id"]), "120%", env=pw_env)
+        wait_for(lambda: room_ui("room-a")["percentText"] == "120 %", timeout=3)
+        ipc("stepRoom", "room-a", "-5")
+        wait_for(lambda: room_ui("room-a")["percentText"] == "115 %", timeout=3)
+        run("wpctl", "set-volume", str(dac_node["id"]), "33%", env=pw_env)
+        wait_for(lambda: room_ui("room-a")["percentText"] == "33 %", timeout=3)
+        # Remote room UI controls still go through Snapcast JSON-RPC without touching dac.
+        ipc("moveRoom", "room-b", "0.61")
+        wait_for(lambda: any(c["id"] == "room-b" and c["percent"] == 61 for c in srv.clients), timeout=3)
+        ipc("toggleRoom", "room-b", "false")
+        wait_for(lambda: any(c["id"] == "room-b" and c["muted"] for c in srv.clients), timeout=3)
+        ipc("toggleRoom", "room-b", "true")
+        wait_for(lambda: any(c["id"] == "room-b" and not c["muted"] for c in srv.clients), timeout=3)
+        # Muting Office locally must mute dac in PipeWire WITHOUT muting Snapserver (so unmuting dac restores sound).
+        ipc("toggleRoom", "room-a", "false")
+        wait_for(lambda: state()["sinkMuted"] and room_ui("room-a")["muted"], timeout=3)
+        snap_not_muted = not next(c for c in srv.clients if c["id"] == "room-a")["muted"]
+        run("wpctl", "set-mute", str(dac_node["id"]), "0", env=pw_env)
+        wait_for(lambda: not state()["sinkMuted"] and not room_ui("room-a")["muted"], timeout=3)
+        # If muted AND attenuated externally in Snapcast (e.g. Snapweb), toggling ON restores both mute and 100%.
+        with srv.lock:
+            srv.clients[1]["muted"] = True
+            srv.clients[1]["percent"] = 40
+        ipc("refresh")
+        wait_for(lambda: room_ui("room-a")["muted"], timeout=3)
+        ipc("toggleRoom", "room-a", "true")
+        wait_for(
+            lambda: not room_ui("room-a")["muted"]
+            and any(c["id"] == "room-a" and not c["muted"] and c["percent"] == 100 for c in srv.clients),
+            timeout=3,
+        )
+        # Switching default output back to dac must hide Multiroom, restore focus, keep dac at 33%, and stop 2s polling.
+        focused_before_leave = ipc("focusRoomSlider", "room-a") == "true"
+        ipc("selectSink", "dac")
+        wait_for(lambda: state()["defaultSink"] == "dac" and not state()["multiroomVisible"], timeout=3)
+        time.sleep(0.15)
+        s_back = state()
+        with srv.lock:
+            status_before = sum(1 for r in srv.requests if r.get("method") == "Server.GetStatus")
+        time.sleep(2.3)
+        with srv.lock:
+            status_after = sum(1 for r in srv.requests if r.get("method") == "Server.GetStatus")
+        check(
+            "15-local-room-sink-lockstep",
+            not extra_sets and snap_not_muted and focused_before_leave
+            and not s_back["multiroomActive"] and not s_back["multiroomVisible"]
+            and s_back["focusedIsFrame"] and abs(s_back["sinkVol"] - 0.33) < 0.02
+            and status_after == status_before,
+            f"extra_sets={len(extra_sets)}, snap_not_muted={snap_not_muted}, focused={focused_before_leave}, polls={status_before}->{status_after}, s={s_back}",
+        )
+
+        # Check 16: Loopback detection clears on non-loopback and matches ::1, ::ffff:127.0.0.1, and 127.0.1.1
+        ipc("selectSink", "SnapcastMultiroom")
+        wait_for(lambda: state()["multiroomVisible"], timeout=3)
+        loopback_ok = True
+        for ip in ("::1", "::ffff:127.0.0.1", "127.0.1.1"):
+            with srv.lock:
+                srv.clients[1]["ip"] = "10.0.0.99"
+            ipc("refresh")
+            wait_for(lambda: state()["localClientId"] == "", timeout=3)
+            with srv.lock:
+                srv.clients[1]["ip"] = ip
+            ipc("refresh")
+            wait_for(lambda: state()["localClientId"] == "room-a", timeout=3)
+        check("16-loopback-variants-and-clear", loopback_ok, state()["localClientId"])
+
+        # Check 17: Dropping Snapclient PipeWire stream while panel is open degrades cleanly (no TypeError, falls back to Snapcast RPC)
+        os.killpg(os.getpgid(snap_pw.pid), signal.SIGTERM)
+        snap_pw.wait(timeout=5)
+        wait_for(lambda: state()["localSnapSink"] == "" and not room_ui("room-a")["local"], timeout=3)
+        ipc("moveRoom", "room-a", "0.52")
+        wait_for(lambda: any(c["id"] == "room-a" and c["percent"] == 52 for c in srv.clients), timeout=3)
+        check("17-local-sink-disconnect-fallback", not room_ui("room-a")["local"] and state()["byId"]["room-a"]["percent"] == 52)
 
         ipc("close")
         time.sleep(0.2)
         log = (work / "qs.log").read_text()
-        qs_bad = [l for l in log.splitlines() if any(k in l for k in ("Snapcast", "AudioPanel", "ReferenceError", "TypeError", "Binding loop"))]
-        check("12-zero-qml-warnings", not qs_bad, qs_bad)
+        qs_bad = [l for l in log.splitlines() if any(k in l for k in ("Snapcast", "AudioPanel", "StatusIcon", "ReferenceError", "TypeError", "Binding loop"))]
+        check("18-zero-qml-warnings", not qs_bad, qs_bad)
 
         if failures:
             raise SystemExit(f"{len(failures)} FAILED")
-        print("ALL 13 CHECKS PASSED!")
+        print("ALL 19 CHECKS PASSED!")
     finally:
-        if shell:
+        for p in reversed(procs):
             try:
-                os.killpg(os.getpgid(shell.pid), signal.SIGTERM)
-                shell.wait(timeout=5)
+                os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+                p.wait(timeout=5)
             except Exception:
-                pass
-        if sway:
+                try:
+                    os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                except Exception:
+                    pass
+        for log in logs:
             try:
-                sway.terminate()
-                sway.wait(timeout=5)
+                log.close()
             except Exception:
                 pass
         srv.stop()

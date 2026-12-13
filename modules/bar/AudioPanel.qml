@@ -18,13 +18,24 @@ Panel {
         if (Audio.muted === checked)
             Audio.toggleMute();
     }
-    onVisibleChanged: if (visible) Snapcast.refresh()
+    readonly property bool multiroomActive: Audio.sink?.properties["application.name"] === "Snapcast"
+    readonly property bool multiroomVisible: multiroomActive && Snapcast.clientIds.length > 0
+
+    onVisibleChanged: if (visible && multiroomActive) Snapcast.refresh()
+    onMultiroomActiveChanged: {
+        if (multiroomActive) {
+            if (visible)
+                Snapcast.refresh();
+        } else {
+            Qt.callLater(root.restoreFocus);
+        }
+    }
 
     // Si une pièce focalisée passe hors ligne ou disparaît, rend le focus au cadre (Échap, flèches).
     function restoreFocus(): void {
         if (!root.pinned)
             return;
-        for (let a = root.frameItem.focusedItem; a; a = a.parent)
+        for (let a = root.frameItem.focusedItem; a && a.visible; a = a.parent)
             if (a === root.frameItem)
                 return;
         root.frameItem.forceActiveFocus();
@@ -38,10 +49,23 @@ Panel {
     }
 
     Timer {
-        running: root.visible && Snapcast.available
+        running: root.visible && root.multiroomActive && Snapcast.available
         interval: 2000
         repeat: true
         onTriggered: Snapcast.refresh()
+    }
+
+    // Sortie matérielle locale de Snapclient : la pièce locale suit directement son volume et son muet (aucune double atténuation).
+    readonly property PwNode localSnapSink: {
+        const stream = Audio.streams.find(n => n.properties["application.id"] === "snapcast"
+            || n.properties["application.name"] === "Snapclient");
+        const target = stream?.properties["target.object"] || "";
+        const legacy = stream?.properties["node.target"] || "";
+        if (!target && !legacy)
+            return null;
+        return Audio.sinks.find(s => s.properties["application.name"] !== "Snapcast"
+            && (target ? (s.name === target || String(s.properties["object.serial"] ?? "") === target)
+                : (s.name === legacy || String(s.id) === legacy))) ?? null;
     }
 
     function appName(node: PwNode): string {
@@ -66,12 +90,12 @@ Panel {
 
     // --- Multiroom (Snapcast) ---
     PanelSection {
-        visible: Snapcast.clientIds.length > 0
+        visible: root.multiroomVisible
         text: Snapcast.playing ? "Multiroom · Playing" : "Multiroom"
     }
 
     PanelCard {
-        visible: Snapcast.clientIds.length > 0
+        visible: root.multiroomVisible
 
         Repeater {
             model: ScriptModel {
@@ -84,7 +108,9 @@ Panel {
                 required property string modelData
                 readonly property var client: Snapcast.byId[modelData] ?? null
                 readonly property bool online: client?.connected ?? false
-                readonly property bool muted: client?.muted ?? false
+                readonly property bool local: modelData === Snapcast.localClientId && root.localSnapSink !== null
+                readonly property real volume: local ? (root.localSnapSink?.audio?.volume ?? 0) : (client?.percent ?? 0) / 100
+                readonly property bool muted: (client?.muted ?? false) || (local && (root.localSnapSink?.audio?.muted ?? false))
 
                 onOnlineChanged: if (!online) Qt.callLater(root.restoreFocus)
                 visible: client !== null
@@ -120,7 +146,19 @@ Panel {
                     PanelSwitch {
                         visible: room.online
                         checked: !room.muted
-                        onToggled: checked => Snapcast.setMuted(room.modelData, !checked)
+                        onToggled: checked => {
+                            if (room.local && root.localSnapSink?.audio) {
+                                root.localSnapSink.audio.muted = !checked;
+                                if (checked) {
+                                    if ((room.client?.percent ?? 100) !== 100)
+                                        Snapcast.setVolume(room.modelData, 100);
+                                    if (room.client?.muted)
+                                        Snapcast.setMuted(room.modelData, false);
+                                }
+                            } else {
+                                Snapcast.setMuted(room.modelData, !checked);
+                            }
+                        }
                     }
                 }
 
@@ -132,13 +170,21 @@ Panel {
                     VolumeSlider {
                         Layout.fillWidth: true
                         inset: Theme.slider.knobSize / 2
-                        value: (room.client?.percent ?? 0) / 100
-                        onMoved: v => Snapcast.setVolume(room.modelData, Math.round(v * 100))
+                        value: room.volume
+                        onMoved: v => {
+                            if (room.local && root.localSnapSink?.audio) {
+                                root.localSnapSink.audio.volume = v;
+                                if ((room.client?.percent ?? 100) !== 100)
+                                    Snapcast.setVolume(room.modelData, 100);
+                            } else {
+                                Snapcast.setVolume(room.modelData, Math.round(v * 100));
+                            }
+                        }
                     }
 
                     PercentLabel {
                         opacity: room.muted ? Theme.panel.disabledOpacity : 1
-                        value: (room.client?.percent ?? 0) / 100
+                        value: room.volume
                     }
                 }
             }

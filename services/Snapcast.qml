@@ -4,7 +4,7 @@ import QtQuick
 import Quickshell
 
 // Clients multiroom Snapcast via JSON-RPC HTTP local (127.0.0.1:1780/jsonrpc) : aucun script ni processus externe.
-// Interrogé seulement panneau Audio ouvert ; absent (ex. laptop) → `available` reste faux et la section se masque.
+// Interrogé seulement panneau Audio ouvert sur la sortie Multiroom ; absent (ex. laptop) → `available` reste faux.
 Singleton {
     id: root
 
@@ -12,6 +12,7 @@ Singleton {
         || (Quickshell.env("QS_TEST") ? "" : "http://127.0.0.1:1780/jsonrpc")
     property bool available: false
     property bool playing: false
+    property string localClientId: ""
     property var byId: Object.create(null)
     // Clés texte : ScriptModel garde les délégués (focus clavier, glissement du curseur) d'une relecture à l'autre.
     property list<string> clientIds: []
@@ -44,6 +45,8 @@ Singleton {
             if (xhr.readyState !== XMLHttpRequest.DONE || entry.aborted || entry.xhr !== xhr)
                 return;
             if (xhr.status === 200 && xhr.responseText === "" && !retried) {
+                xhr.onreadystatechange = null;
+                entry.ticks = 0;
                 _post(entry, method, params, onDone, true);
                 return;
             }
@@ -63,6 +66,7 @@ Singleton {
     function _clear(): void {
         available = false;
         playing = false;
+        localClientId = "";
         if (clientIds.length > 0)
             clientIds = [];
         if (Object.keys(byId).length > 0)
@@ -99,6 +103,8 @@ Singleton {
             if (!ok) {
                 if (!Object.keys(_inFlight).length)
                     _clear();
+                if (retry)
+                    refresh();
                 return;
             }
             if (rev === _statusRev)
@@ -128,6 +134,7 @@ Singleton {
         }
         const map = Object.create(null);
         const list = [];
+        const loopback = new Set();
         for (const g of server.groups) {
             if (!Array.isArray(g?.clients))
                 continue;
@@ -146,6 +153,9 @@ Singleton {
                     percent: local ? local.percent : Math.max(0, Math.min(100, Math.round(isNaN(rawPct) ? 0 : rawPct))),
                     muted: local ? local.muted : Boolean(c.config?.volume?.muted)
                 };
+                const ip = String(c.host?.ip ?? "").trim().toLowerCase();
+                if (ip === "::1" || /^(::ffff:)?127(\.\d{1,3}){3}$/.test(ip))
+                    loopback.add(id);
                 map[id] = entry;
                 list.push(entry);
             }
@@ -155,6 +165,7 @@ Singleton {
         const ids = list.map(c => c.id);
         available = true;
         playing = Array.isArray(server.streams) && server.streams.some(s => s?.status === "playing");
+        localClientId = list.find(c => c.connected && loopback.has(c.id))?.id ?? "";
         if (!_sameClients(byId, map, ids))
             byId = map;
         if (ids.length !== clientIds.length || ids.some((id, i) => id !== clientIds[i]))
