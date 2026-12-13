@@ -278,6 +278,7 @@ ShellRoot {
                 height: panel.frameItem.height,
                 available: Snapcast.available,
                 playing: Snapcast.playing,
+                snapcastUrl: Snapcast.url,
                 multiroomActive: panel.multiroomActive,
                 multiroomVisible: panel.multiroomVisible,
                 localClientId: Snapcast.localClientId,
@@ -323,6 +324,10 @@ def main():
         args.shots.mkdir(parents=True, exist_ok=True)
 
     srv = FakeSnapserver()
+    remote_srv = FakeSnapserver()
+    remote_srv.clients = [
+        {"id": "remote-room", "name": "Den", "host": "host-r", "ip": "127.0.0.1", "connected": True, "percent": 64, "muted": False},
+    ]
     work = Path(tempfile.mkdtemp(prefix="qs-snap-bench-"))
     procs = []
     logs = []
@@ -400,8 +405,16 @@ def main():
         run("pw-cli", "create-node", "adapter",
             '{ factory.name=support.null-audio-sink node.name=SnapcastMultiroom node.description="Multiroom" application.name="Snapcast" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }',
             env=pw_env)
+        run("pw-cli", "create-node", "adapter",
+            f'{{ factory.name=support.null-audio-sink node.name=MultiroomRemote node.description="Remote Multiroom" application.name="Snapcast" snapcast.url="http://127.0.0.1:{remote_srv.port}/jsonrpc" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }}',
+            env=pw_env)
+        run("pw-cli", "create-node", "adapter",
+            '{ factory.name=support.null-audio-sink node.name=MultiroomBadUrl node.description="Bad Url Multiroom" application.name="Snapcast" snapcast.url="file:///etc/passwd" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }',
+            env=pw_env)
         dac_node = wait_for(lambda: pw_node("dac"))
         wait_for(lambda: pw_node("SnapcastMultiroom"))
+        wait_for(lambda: pw_node("MultiroomRemote"))
+        wait_for(lambda: pw_node("MultiroomBadUrl"))
         run("wpctl", "set-default", str(dac_node["id"]), env=pw_env)
         run("wpctl", "set-volume", str(dac_node["id"]), "20%", env=pw_env)
         snap_pw = spawn([
@@ -738,23 +751,55 @@ def main():
             wait_for(lambda: state()["localClientId"] == "room-a", timeout=3)
         check("16-loopback-variants-and-clear", loopback_ok, state()["localClientId"])
 
-        # Check 17: Dropping Snapclient PipeWire stream while panel is open degrades cleanly (no TypeError, falls back to Snapcast RPC)
+        # Check 17: Remote Multiroom sink with snapcast.url (tested while snap_pw is STILL alive!):
+        # (a) switches cleanly even while a hanging status request is in flight on local srv,
+        # (b) does NOT falsely flag remote loopback client as localClientId / room.local,
+        # (c) fails closed on non-HTTP snapcast.url (no silent fallback to local server),
+        # (d) restores local rooms and localClientId when switching back to SnapcastMultiroom.
+        with srv.lock:
+            srv.mode = "hang_status"
+        ipc("refresh")
+        time.sleep(0.15)
+        ipc("selectSink", "MultiroomRemote")
+        wait_for(lambda: state()["ids"] == ["remote-room"], timeout=3)
+        s_rem = state()
+        ui_rem = room_ui("remote-room")
+        ipc("moveRoom", "remote-room", "0.73")
+        wait_for(lambda: any(c["id"] == "remote-room" and c["percent"] == 73 for c in remote_srv.clients), timeout=3)
+        ipc("selectSink", "MultiroomBadUrl")
+        wait_for(lambda: state()["defaultSink"] == "MultiroomBadUrl" and state()["snapcastUrl"] == "" and not state()["multiroomVisible"], timeout=3)
+        s_bad = state()
+        with srv.lock:
+            srv.mode = "ok"
+        ipc("selectSink", "SnapcastMultiroom")
+        wait_for(lambda: state()["defaultSink"] == "SnapcastMultiroom" and state()["localClientId"] == "room-a" and state()["multiroomVisible"], timeout=3)
+        s_back_local = state()
+        check(
+            "17-remote-snapcast-url",
+            s_rem["snapcastUrl"] == f"http://127.0.0.1:{remote_srv.port}/jsonrpc"
+            and s_rem["localClientId"] == "" and not ui_rem["local"] and ui_rem["percentText"] == "64 %"
+            and s_bad["snapcastUrl"] == "" and not s_bad["multiroomVisible"]
+            and s_back_local["localClientId"] == "room-a" and room_ui("room-a")["local"],
+            f"rem={s_rem}, ui={ui_rem}, bad={s_bad}, back={s_back_local}",
+        )
+
+        # Check 18: Dropping Snapclient PipeWire stream while panel is open degrades cleanly (no TypeError, falls back to Snapcast RPC)
         os.killpg(os.getpgid(snap_pw.pid), signal.SIGTERM)
         snap_pw.wait(timeout=5)
         wait_for(lambda: state()["localSnapSink"] == "" and not room_ui("room-a")["local"], timeout=3)
         ipc("moveRoom", "room-a", "0.52")
         wait_for(lambda: any(c["id"] == "room-a" and c["percent"] == 52 for c in srv.clients), timeout=3)
-        check("17-local-sink-disconnect-fallback", not room_ui("room-a")["local"] and state()["byId"]["room-a"]["percent"] == 52)
+        check("18-local-sink-disconnect-fallback", not room_ui("room-a")["local"] and state()["byId"]["room-a"]["percent"] == 52)
 
         ipc("close")
         time.sleep(0.2)
         log = (work / "qs.log").read_text()
         qs_bad = [l for l in log.splitlines() if any(k in l for k in ("Snapcast", "AudioPanel", "StatusIcon", "ReferenceError", "TypeError", "Binding loop"))]
-        check("18-zero-qml-warnings", not qs_bad, qs_bad)
+        check("19-zero-qml-warnings", not qs_bad, qs_bad)
 
         if failures:
             raise SystemExit(f"{len(failures)} FAILED")
-        print("ALL 19 CHECKS PASSED!")
+        print("ALL 20 CHECKS PASSED!")
     finally:
         for p in reversed(procs):
             try:
@@ -771,6 +816,7 @@ def main():
             except Exception:
                 pass
         srv.stop()
+        remote_srv.stop()
         shutil.rmtree(work, ignore_errors=True)
 
 

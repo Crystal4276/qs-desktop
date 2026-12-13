@@ -3,13 +3,19 @@ pragma Singleton
 import QtQuick
 import Quickshell
 
-// Clients multiroom Snapcast via JSON-RPC HTTP local (127.0.0.1:1780/jsonrpc) : aucun script ni processus externe.
-// Interrogé seulement panneau Audio ouvert sur la sortie Multiroom ; absent (ex. laptop) → `available` reste faux.
+// Clients multiroom Snapcast via JSON-RPC HTTP (local ou distant via `snapcast.url` du sink PipeWire) : aucun script externe.
+// Interrogé seulement panneau Audio ouvert sur la sortie Multiroom ; absent → `available` reste faux.
 Singleton {
     id: root
 
-    readonly property string url: Quickshell.env("QS_SNAPCAST_URL")
-        || (Quickshell.env("QS_TEST") ? "" : "http://127.0.0.1:1780/jsonrpc")
+    readonly property string _envUrl: Quickshell.env("QS_SNAPCAST_URL")
+    property string serverUrl: ""
+    readonly property string url: (Quickshell.env("QS_TEST") && !_envUrl)
+        ? ""
+        : (serverUrl !== "" ? (_validUrl(serverUrl) ? serverUrl : "")
+           : (_envUrl || "http://127.0.0.1:1780/jsonrpc"))
+    readonly property bool _isLocalServer: serverUrl === ""
+        && /^https?:\/\/(?:localhost|\[::1\]|127(?:\.\d{1,3}){3})(?::\d+)?(?:\/|$)/i.test(url)
     property bool available: false
     property bool playing: false
     property string localClientId: ""
@@ -23,6 +29,10 @@ Singleton {
     property var _statusXhr: null
     property var _inFlight: Object.create(null)   // id → { xhr, ticks, aborted }
     property var _queued: Object.create(null)     // id → { percent, muted }
+
+    function _validUrl(u: string): bool {
+        return /^https?:\/\/[^/\s@?#]+(?:\/[^\s]*)?$/i.test(u);
+    }
 
     function _abort(entry: var): void {
         if (!entry)
@@ -165,7 +175,7 @@ Singleton {
         const ids = list.map(c => c.id);
         available = true;
         playing = Array.isArray(server.streams) && server.streams.some(s => s?.status === "playing");
-        localClientId = list.find(c => c.connected && loopback.has(c.id))?.id ?? "";
+        localClientId = _isLocalServer ? (list.find(c => c.connected && loopback.has(c.id))?.id ?? "") : "";
         if (!_sameClients(byId, map, ids))
             byId = map;
         if (ids.length !== clientIds.length || ids.some((id, i) => id !== clientIds[i]))
@@ -224,15 +234,23 @@ Singleton {
             _mutate(id, byId[id].percent, muted);
     }
 
-    Component.onDestruction: {
-        watchdog.stop();
+    function _cancelAll(): void {
         _abort(_statusXhr);
         _statusXhr = null;
+        _refreshPending = false;
         for (const id of Object.keys(_inFlight))
             _abort(_inFlight[id]);
         _inFlight = Object.create(null);
         _queued = Object.create(null);
+        _syncWatchdog();
     }
+
+    onServerUrlChanged: {
+        _cancelAll();
+        _clear();
+    }
+
+    Component.onDestruction: _cancelAll()
 
     // Coupe toute requête HTTP bloquée (> 3 s, compteur monotone insensible aux sauts d'horloge).
     Timer {

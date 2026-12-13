@@ -19,17 +19,17 @@ Panel {
             Audio.toggleMute();
     }
     readonly property bool multiroomActive: Audio.sink?.properties["application.name"] === "Snapcast"
-    readonly property bool multiroomVisible: multiroomActive && Snapcast.clientIds.length > 0
+    readonly property string multiroomUrl: multiroomActive ? String(Audio.sink?.properties["snapcast.url"] ?? "").trim() : ""
+    readonly property bool multiroomVisible: multiroomActive && Snapcast.serverUrl === multiroomUrl && Snapcast.clientIds.length > 0
+    readonly property string snapcastTarget: (visible && multiroomActive) ? ("u:" + multiroomUrl) : ""
 
-    onVisibleChanged: if (visible && multiroomActive) Snapcast.refresh()
-    onMultiroomActiveChanged: {
-        if (multiroomActive) {
-            if (visible)
-                Snapcast.refresh();
-        } else {
-            Qt.callLater(root.restoreFocus);
+    onSnapcastTargetChanged: {
+        if (snapcastTarget !== "") {
+            Snapcast.serverUrl = multiroomUrl;
+            Snapcast.refresh();
         }
     }
+    onMultiroomActiveChanged: if (!multiroomActive) Qt.callLater(root.restoreFocus)
 
     // Si une pièce focalisée passe hors ligne ou disparaît, rend le focus au cadre (Échap, flèches).
     function restoreFocus(): void {
