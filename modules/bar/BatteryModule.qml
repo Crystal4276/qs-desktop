@@ -8,18 +8,25 @@ import qs.services
 Item {
     id: root
 
+    // Premier / dernier module affiché de sa pilule (renseignés par Bar.qml).
+    property bool leading: true
+    property bool trailing: true
+
     readonly property alias hovered: area.hovered
     readonly property alias buttons: area.buttons
     function toggle(): void { BarState.load("battery")?.toggle(root, root.buttons); }
 
     readonly property bool shown: Battery.available
+    readonly property int leftPadding: leading ? Theme.bar.modulePadding : Theme.bar.traySpacing
+    readonly property int rightPadding: trailing ? Theme.bar.modulePadding : 0
 
-    implicitWidth: label.implicitWidth + 2 * Theme.bar.modulePadding
+    implicitWidth: leftPadding + label.implicitWidth + rightPadding
     implicitHeight: label.implicitHeight + 2 * Theme.bar.modulePadding
 
     BatteryIcon {
         id: label
-        anchors.centerIn: parent
+        anchors.verticalCenter: parent.verticalCenter
+        x: root.leftPadding
         percent: Battery.percent
         charging: Battery.charging
         plugged: Battery.plugged

@@ -10,6 +10,21 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Barre : espacements batterie/luminosité et horloge (2026-12-13)
+
+- Ta demande : corriger l'écart excessif entre l'icône de batterie et l'icône suivante dans la pilule de droite (19 px mesurés contre 7–11 px entre les icônes du tray) et celui entre le glyphe de l'horloge et l'heure (24 px sur `17:31`, contre 8 px entre le calendrier et `Sun-13`).
+- Causes identifiées :
+  1. `BatteryModule.qml` et `Backlight.qml` appliquaient `2 * Theme.bar.modulePadding` (10 px des deux côtés), s'ajoutant aux `6 px` de `trayPadding` à gauche de `Tray.qml` (16 px de padding, 20 px entre luminosité et batterie capot ouvert), alors que `SettingsButton.qml` n'a pas de padding gauche (`x: 0`).
+  2. `Clock.qml` réservait `WidthTexts.times` (`" 00:00"`, 81 px en Inter proportionnel) avec alignement à droite dans `InfoModule.qml`, rejetant 15 à 24 px de blanc à gauche devant les heures à chiffres étroits (`17:31`, `11:11`).
+- Correctifs (zéro nouvelle valeur dans `Theme.qml`, choix chiffres tabulaires `tnum` validé par toi) :
+  - `modules/bar/BatteryModule.qml` & `modules/bar/Backlight.qml` : liaisons `leading` / `trailing` déjà fournies par `Bar.qml` (`leftPadding: leading ? Theme.bar.modulePadding : Theme.bar.traySpacing`, `rightPadding: trailing ? Theme.bar.modulePadding : 0`, icône placée à `x: root.leftPadding`).
+  - `modules/bar/InfoModule.qml`, `modules/bar/Clock.qml`, `services/WidthTexts.qml` : prise en charge de `font.features` par segment (`{ "tnum": 1 }` sur l'heure), retrait de `WidthTexts.times` devenu inutile (`docs/THEME.md` § 3 mis à jour).
+- Vérifié :
+  - banc Sway headless isolé : `00:00`, `11:11`, `17:31`, `23:59` tous à largeur fixe `250 px` et écart horloge → heure de `8–9 px` (identique au calendrier `9 px`) ; pilule droite capot fermé/ouvert, sur secteur et en décharge (`battery → shield` ramené de 19 px à `9 px` sur secteur / `13 px` en décharge, `backlight → battery` à `7–9 px`, bureau sans batterie inchangé) ; démarrage complet sans aucun `WARN scene:` ;
+  - `python3 scripts/test-battery.py` PASS, `python3 scripts/test-brightness.py` PASS ;
+  - bureau réel (Hyprland sur `DP-8`) rechargé à chaud au même PID (`186483`) sans nouvel avertissement QML ; captures avant/après (`.shots/spacing-before-bar-crop.png`, `.shots/spacing-after-bar-crop.png`) confirmant l'alignement (`17:43` : 18 px → `9 px`, batterie → bouclier : 19 px → `9 px`).
+- À tester à la main : vérifier l'espacement luminosité → batterie → tray capot ouvert sur le laptop.
+
 ## Panneau audio : contrôle multiroom Snapcast (2026-12-13)
 
 - Ta demande : lecture Spotify synchronisée sur deux pièces Linux via Snapcast + capture PipeWire native, avec contrôle intégré dans le panneau audio seul (`AudioPanel.qml`) ; code minimal, revue de code en boucle jusqu'au négligeable et captures vérifiées.

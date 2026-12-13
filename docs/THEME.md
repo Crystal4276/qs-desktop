@@ -76,8 +76,8 @@ utilisent leurs rayons habituels sur les deux compositeurs.
 
 **Barre** (`Theme.bar`) : zone exclusive 65 px (10 de marge haute + pilule de 55 bordure comprise) ; pilules fond `mantle`, bordure
 1 px `overlay0`, rayon 20 ; 10 px entre pilules et sur les côtés ; padding des modules 10 ; une seule bordure autour de chaque
-groupe de modules (pilule de la config machine). Horloge : heure à largeur fixe ; date ajustée à son texte, précédée
-d’une seule espace Inter après le glyphe du calendrier. Espaces de travail : glyphes 34 px, neuf couleurs Catppuccin par position :
+groupe de modules (pilule de la config machine). Horloge : heure à largeur fixe en chiffres tabulaires (`tnum`) et date ajustée
+à son texte, chacune précédée d’une seule espace Inter après son glyphe. Espaces de travail : glyphes 34 px, neuf couleurs Catppuccin par position :
 `green`, `teal`, `sapphire`, `blue`, `lavender`, `mauve`, `pink`, `peach`, `red`. Chaque barre recommence au début et utilise les
 N premières couleurs pour ses N espaces, sans interpolation ni espacement dans la palette. Espace affiché avec un halo
 (ombre floue d'un `Canvas`), vide en `surface1` ; un glyphe par numéro selon le
@@ -97,7 +97,9 @@ faut, avec au moins 3 lettres (`mediaMinLetters`) ; sinon texte retiré, comme s
 le libellé rendu sortirait de la pilule : il ne reste alors que l'icône du lecteur (et l'icône de pause en pause), le haut-parleur et le
 curseur. Si la pilule laisserait moins de 50 px (`mediaSnapGap`) avant sa voisine, elle se cale sur l'écart normal de 10 px. Si les modules fixes manquent encore de place, la date disparaît (heure conservée),
 puis les statistiques GPU / CPU / mémoire ; restauration automatique quand la largeur revient. Le volume et son curseur restent
-affichés. Luminosité et batterie partagent la dernière pilule avec le tray et les réglages dans la configuration par défaut.
+affichés. Luminosité et batterie partagent la dernière pilule avec le tray et les réglages dans la configuration par défaut :
+padding `modulePadding` (10 px) uniquement en bord de pilule (`leading` / `trailing`), `traySpacing` (5 px) entre deux modules
+d'icônes, `0 px` avant le tray (qui porte ses `trayPadding` = 6 px des deux côtés, en miroir du bouton réglages).
 
 **Panneaux** (`Theme.panel`, cartes du tray, calendrier, réglages, audio, polkit) : style commun — fond `mantle`, bordure 1 px
 `overlay0`, rayon 20, largeur 500 (celle du lanceur), 10 px sous la pilule ; titre jaune ; sections, lignes, boutons, interrupteurs

@@ -4,7 +4,7 @@ import QtQuick
 import Quickshell
 
 // Valeurs constantes des modules à largeur fixe (InfoModule.qml), une seule fois pour toutes les barres, sans créer leur service :
-// pourcentages (CPU, GPU) ; heures de 00:00 à 23:59.
+// pourcentages (CPU, GPU).
 Singleton {
     id: root
 
@@ -28,5 +28,4 @@ Singleton {
     }
 
     readonly property var percents: Array.from({ length: 100 }, (_, i) => ` ${i}%`)
-    readonly property var times: Array.from({ length: 24 * 60 }, (_, i) => ` ${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}`)
 }

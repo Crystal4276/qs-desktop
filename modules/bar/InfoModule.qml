@@ -29,12 +29,13 @@ Item {
     readonly property Item pillRow: parent?.parent ?? null
     readonly property bool highlighted: ownHighlight || pillHighlighted
 
-    // [[police, texte, valeurs?, écart?], …] ; valeurs : tous les textes que le segment peut afficher. Il prend la largeur du plus large,
+    // [[police, texte, valeurs?, écart?, features?], …] ; valeurs : tous les textes que le segment peut afficher. Il prend la largeur du plus large,
     // mesurée dans sa police, et s'aligne à droite dedans : la pilule ne change jamais de taille, et n'est pas plus large que
-    // nécessaire (ta demande du 2026-10-20). Écart : marge gauche du segment, en pixels.
+    // nécessaire (ta demande du 2026-10-20). Écart : marge gauche du segment, en pixels. Features : fonctions OpenType (ex. `tnum`).
     // Valeurs : liste constante, lue dans un service et pas construite ici : elle n'est mesurée qu'une fois (à chaque nouvelle
     // valeur affichée, cette mesure faisait plus de 80 % du temps QML au repos, qmlprofiler, docs/PERFORMANCE.md).
     property var segments: []
+    readonly property var noFeatures: ({})
 
     signal clicked
 
@@ -92,6 +93,7 @@ Item {
                 leftPadding: segment[3] ?? 0
                 font.family: segment[0] ?? Theme.font.text
                 font.pixelSize: Theme.font.barText
+                font.features: segment[4] ?? root.noFeatures
                 color: root.highlighted ? Theme.module.highlightText : root.color
                 text: segment[1] ?? ""
 
