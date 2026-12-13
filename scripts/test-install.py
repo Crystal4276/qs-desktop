@@ -167,6 +167,7 @@ def main():
         host_config["windows11"] = {"uri": "qemu:///system", "domain": "win11"}
         host_json.write_text(json.dumps(host_config))
         (repo / "dotfiles/mpv/host.conf").unlink(missing_ok=True)
+        (repo / "hosts/multiroom-server.local").unlink(missing_ok=True)
         home, run = tmp / "home", tmp / "run"
         run.mkdir(mode=0o700)
         # Dossier personnel déjà habité : réglages à garder, fichiers à sauvegarder.
@@ -528,6 +529,47 @@ step_spotify
         check(r.returncode == 0 and not spotify.is_symlink() and spotify.read_text() == spotify_original
               and not list(cfg.glob("spotify-launcher.conf.bak-*")),
               "Spotify : lanceur absent, configuration conservée")
+
+        # Multiroom distant (hosts/multiroom-server.local) : simulation, écriture, idempotence, retrait, rejet invalide.
+        mt_src = repo / "hosts/multiroom-server.local"
+        mt_dst = cfg / "pipewire/pipewire.conf.d/60-multiroom-tunnel.conf"
+        mt_src.write_text("198.51.100.10\n")
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_tunnel\n", str(repo / "install.sh"), "--dry-run", "--no-system", "--no-packages"],
+                           env=env, capture_output=True, text=True)
+        check(r.returncode == 0 and not mt_dst.exists() and "198.51.100.10" in r.stdout,
+              "Multiroom : tunnel prévu en simulation")
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_tunnel\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=env, capture_output=True, text=True)
+        mt_text = mt_dst.read_text() if mt_dst.exists() else ""
+        check(r.returncode == 0 and 'pulse.server.address = "tcp:198.51.100.10:4713"' in mt_text
+              and 'snapcast.url = "http://198.51.100.10:1780/jsonrpc"' in mt_text,
+              "Multiroom : tunnel PipeWire généré")
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_tunnel\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=env, capture_output=True, text=True)
+        check(r.returncode == 0 and r.stdout.strip().startswith("= "),
+              "Multiroom : second passage idempotent")
+        r = subprocess.run(["bash", str(repo / "install.sh"), "--uninstall", "--no-system"],
+                           env=env, capture_output=True, text=True)
+        check(r.returncode == 0 and not mt_dst.exists(),
+              "Multiroom : tunnel retiré au --uninstall")
+        mt_src.write_text("198.51.100.10\n198.51.100.11\n")
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_tunnel\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=env, capture_output=True, text=True)
+        check(r.returncode != 0 and not mt_dst.exists() and "invalide" in r.stderr,
+              "Multiroom : entrée multi-ligne rejetée")
+        mt_src.write_text("198.51.100.10 extra\n")
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_tunnel\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=env, capture_output=True, text=True)
+        check(r.returncode != 0 and not mt_dst.exists() and "invalide" in r.stderr,
+              "Multiroom : espace interne rejeté")
+        mt_src.write_text(" \trouter.example\t\r\n")
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_tunnel\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=env, capture_output=True, text=True)
+        mt_host_text = mt_dst.read_text() if mt_dst.exists() else ""
+        check(r.returncode == 0 and 'pulse.server.address = "tcp:router.example:4713"' in mt_host_text
+              and 'snapcast.url = "http://router.example:1780/jsonrpc"' in mt_host_text,
+              "Multiroom : espaces/tab/CR rognés sans altérer les lettres")
+        mt_src.unlink()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{len(failures)} échec(s)")

@@ -472,6 +472,42 @@ step_spotify() {
     fi
 }
 
+step_multiroom_tunnel() {
+    local src="$repo/hosts/multiroom-server.local" dst="$config/pipewire/pipewire.conf.d/60-multiroom-tunnel.conf" server content
+    local re=$'^[ \t\r]*([[:alnum:]]([[:alnum:].-]*[[:alnum:]])?)[ \t\r]*$'
+    [[ -e "$src" || -L "$src" ]] || return 0
+    if [[ ! -f "$src" ]] || ! server="$(cat -- "$src")" || [[ ! "$server" =~ $re ]]; then
+        echo '! Multiroom : adresse serveur invalide ou illisible dans hosts/multiroom-server.local.' >&2
+        return 1
+    fi
+    server="${BASH_REMATCH[1]}"
+    content="context.modules = [
+  { name = libpipewire-module-pulse-tunnel
+    args = {
+      tunnel.mode = sink
+      pulse.server.address = \"tcp:${server}:4713\"
+      pulse.latency = 40
+      reconnect.interval.ms = 5000
+      target.object = \"SnapcastMultiroom\"
+      node.name = \"MultiroomTunnel\"
+      node.description = \"Multiroom\"
+      stream.props = {
+        application.name = \"Snapcast\"
+        snapcast.url = \"http://${server}:1780/jsonrpc\"
+        priority.session = 0
+        priority.driver = 0
+      }
+    }
+  }
+]
+"
+    if [[ -f "$dst" ]] && printf '%s' "$content" | cmp -s - "$dst"; then
+        echo "= $dst"
+        return 0
+    fi
+    write_setting "$dst" "$content" "tunnel PipeWire Multiroom ($server)"
+}
+
 step_configs() {
     section "2. Configs du compte"
     link . "$config/quickshell/desktop"
@@ -500,6 +536,7 @@ step_configs() {
     if dnd_mutes; then
         link dotfiles/wireplumber/wireplumber.conf.d/50-dnd-no-restore.conf "$config/wireplumber/wireplumber.conf.d/50-dnd-no-restore.conf"
     fi
+    step_multiroom_tunnel
     seed dotfiles/viewnior/viewnior.conf "$config/viewnior/viewnior.conf"
     touch_bashrc
     git_identity

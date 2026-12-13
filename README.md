@@ -265,6 +265,14 @@ Le profil travail prépare aussi le **menu GRUB Horizon**, sur les installations
 et variantes identifiés, menu deux secondes, adaptation au mode vidéo de démarrage. Installation système réversible ; aucun
 chargeur installé sur une machine qui n'utilise pas GRUB. Aperçu VM, limites et déploiement : [GRUB Horizon](docs/GRUB-HORIZON.md).
 
+## Multiroom distant (laptop)
+
+Aucun paquet supplémentaire n'est requis sur le laptop (`pipewire-pulse` de `deps/arch-pacman.txt` fournit déjà
+`libpipewire-module-pulse-tunnel`). Pour exposer automatiquement la sortie `Multiroom` sur le laptop dès que le serveur
+est joignable sur ZeroTier, créer `hosts/multiroom-server.local` (ignoré par Git) contenant l'IP ZeroTier du serveur
+Snapcast sur une ligne, puis lancer `./install.sh` (qui génère `~/.config/pipewire/pipewire.conf.d/60-multiroom-tunnel.conf`).
+Hors réseau, la sortie `Multiroom` se masque automatiquement ; aucune IP privée n'est versionnée.
+
 ## Publier sur GitHub
 
 Dans chaque clone de QS Desktop, configurer l’adresse GitHub `noreply` pour ce dépôt

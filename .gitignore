@@ -12,6 +12,7 @@ dotfiles/mpv/host.conf
 
 # Provisioning privé
 hosts/zerotier-network.local
+hosts/multiroom-server.local
 dotfiles/samba/hosts/*.local.conf
 .env
 .env.*

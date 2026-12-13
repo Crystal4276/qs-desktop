@@ -56,7 +56,7 @@ papirus-icon-theme      # thème d'icônes Papirus-Dark (notifications, lanceur,
 # --- Audio / média ---
 pipewire                # serveur audio (Quickshell.Services.Pipewire) ; pw-dump : profils Bluetooth
 wireplumber             # gestionnaire de session PipeWire, wpctl (dont le choix du profil audio Bluetooth)
-pipewire-pulse          # compatibilité PulseAudio (pavucontrol)
+pipewire-pulse          # compatibilité PulseAudio (pavucontrol) et tunnel réseau PipeWire (libpipewire-module-pulse-tunnel, sortie Multiroom laptop)
 rtkit                   # priorité temps réel des threads audio PipeWire, activation native par D-Bus
 pavucontrol             # clic droit sur le volume
 

@@ -10,10 +10,9 @@ Singleton {
 
     readonly property string _envUrl: Quickshell.env("QS_SNAPCAST_URL")
     property string serverUrl: ""
-    readonly property string url: (Quickshell.env("QS_TEST") && !_envUrl)
-        ? ""
-        : (serverUrl !== "" ? (_validUrl(serverUrl) ? serverUrl : "")
-           : (_envUrl || "http://127.0.0.1:1780/jsonrpc"))
+    readonly property string url: (Quickshell.env("QS_TEST") && !_envUrl) ? ""
+        : serverUrl !== "" ? (/^https?:\/\/[^/\s@?#]+(?:\/[^\s]*)?$/i.test(serverUrl) ? serverUrl : "")
+        : (_envUrl || "http://127.0.0.1:1780/jsonrpc")
     readonly property bool _isLocalServer: serverUrl === ""
         && /^https?:\/\/(?:localhost|\[::1\]|127(?:\.\d{1,3}){3})(?::\d+)?(?:\/|$)/i.test(url)
     property bool available: false
@@ -29,10 +28,6 @@ Singleton {
     property var _statusXhr: null
     property var _inFlight: Object.create(null)   // id → { xhr, ticks, aborted }
     property var _queued: Object.create(null)     // id → { percent, muted }
-
-    function _validUrl(u: string): bool {
-        return /^https?:\/\/[^/\s@?#]+(?:\/[^\s]*)?$/i.test(u);
-    }
 
     function _abort(entry: var): void {
         if (!entry)
@@ -84,11 +79,7 @@ Singleton {
     }
 
     function _syncWatchdog(): void {
-        const active = _statusXhr !== null || Object.keys(_inFlight).length > 0;
-        if (active && !watchdog.running)
-            watchdog.start();
-        else if (!active && watchdog.running)
-            watchdog.stop();
+        watchdog.running = _statusXhr !== null || Object.keys(_inFlight).length > 0;
     }
 
     function refresh(): void {
@@ -110,31 +101,21 @@ Singleton {
             _syncWatchdog();
             const retry = _refreshPending;
             _refreshPending = false;
-            if (!ok) {
-                if (!Object.keys(_inFlight).length)
-                    _clear();
-                if (retry)
-                    refresh();
-                return;
+            if (ok) {
+                if (rev === _statusRev)
+                    _applyStatus(data.result?.server);
+            } else if (!Object.keys(_inFlight).length) {
+                _clear();
             }
-            if (rev === _statusRev)
-                _applyStatus(data.result?.server);
             if (retry)
                 refresh();
         }, false);
     }
 
     function _sameClients(a: var, b: var, ids: var): bool {
-        if (Object.keys(a).length !== ids.length)
-            return false;
-        for (const id of ids) {
-            if (!(id in a))
-                return false;
-            const x = a[id], y = b[id];
-            if (x.name !== y.name || x.connected !== y.connected || x.percent !== y.percent || x.muted !== y.muted)
-                return false;
-        }
-        return true;
+        return Object.keys(a).length === ids.length && ids.every(id =>
+            id in a && a[id].name === b[id].name && a[id].connected === b[id].connected
+            && a[id].percent === b[id].percent && a[id].muted === b[id].muted);
     }
 
     function _applyStatus(server: var): void {
@@ -163,9 +144,11 @@ Singleton {
                     percent: local ? local.percent : Math.max(0, Math.min(100, Math.round(isNaN(rawPct) ? 0 : rawPct))),
                     muted: local ? local.muted : Boolean(c.config?.volume?.muted)
                 };
-                const ip = String(c.host?.ip ?? "").trim().toLowerCase();
-                if (ip === "::1" || /^(::ffff:)?127(\.\d{1,3}){3}$/.test(ip))
-                    loopback.add(id);
+                if (_isLocalServer && entry.connected) {
+                    const ip = String(c.host?.ip ?? "").trim().toLowerCase();
+                    if (ip === "::1" || /^(::ffff:)?127(\.\d{1,3}){3}$/.test(ip))
+                        loopback.add(id);
+                }
                 map[id] = entry;
                 list.push(entry);
             }
@@ -175,7 +158,7 @@ Singleton {
         const ids = list.map(c => c.id);
         available = true;
         playing = Array.isArray(server.streams) && server.streams.some(s => s?.status === "playing");
-        localClientId = _isLocalServer ? (list.find(c => c.connected && loopback.has(c.id))?.id ?? "") : "";
+        localClientId = _isLocalServer ? (list.find(c => loopback.has(c.id))?.id ?? "") : "";
         if (!_sameClients(byId, map, ids))
             byId = map;
         if (ids.length !== clientIds.length || ids.some((id, i) => id !== clientIds[i]))
@@ -194,7 +177,7 @@ Singleton {
             return;
         _statusRev++;
         const next = Object.assign(Object.create(null), byId);
-        next[id] = { id: cur.id, name: cur.name, connected: cur.connected, percent: p, muted: m };
+        next[id] = Object.assign({}, cur, { percent: p, muted: m });
         byId = next;
         _sendVolume(id, { percent: p, muted: m });
     }
