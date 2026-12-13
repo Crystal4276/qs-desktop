@@ -7,10 +7,17 @@ import qs.services
 Panel {
     id: root
     title: "Battery"
-    onVisibleChanged: Charging.panelOpen = visible
-    Component.onDestruction: Charging.panelOpen = false
+    onVisibleChanged: {
+        Charging.panelOpen = visible;
+        SleepMode.panelOpen = visible;
+    }
+    Component.onDestruction: {
+        Charging.panelOpen = false;
+        SleepMode.panelOpen = false;
+    }
 
     readonly property var batteryDetails: Charging.details
+    readonly property string panelError: [Charging.error, SleepMode.error].filter(e => e !== "").join("\n")
     readonly property string estimate: Battery.discharging
         ? Charging.duration(batteryDetails.TimeToEmpty ?? 0)
         : Battery.charging && Charging.mode === "full" ? Charging.duration(batteryDetails.TimeToFull ?? 0) : ""
@@ -121,6 +128,64 @@ Panel {
         wrapMode: Text.Wrap
     }
 
+    PanelSection { text: "Sleep & hibernation" }
+    PanelCard {
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.panel.spacing
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                Text {
+                    Layout.fillWidth: true
+                    text: "Hibernate after sleep"
+                    font.family: Theme.font.text
+                    font.pixelSize: Theme.panel.fontSize
+                    color: Theme.panel.text
+                    elide: Text.ElideRight
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: !SleepMode.loaded || SleepMode.changing ? "Checking hibernation settings…"
+                        : SleepMode.restartRequired ? "Restart required to enable hibernation."
+                        : !SleepMode.readyToToggle ? "Hibernation is not configured on this computer."
+                        : SleepMode.enabled ? `Suspends to RAM, then hibernates after ${SleepMode.delayLabel}.`
+                        : "Suspends to RAM only on battery."
+                    font.family: Theme.font.text
+                    font.pixelSize: Theme.panel.smallFontSize
+                    color: Theme.panel.secondaryText
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            PanelSwitch {
+                objectName: "battery-hibernate-switch"
+                checked: SleepMode.enabled
+                locked: !SleepMode.readyToToggle || SleepMode.busy
+                onToggled: checked => SleepMode.set(checked, SleepMode.delay)
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.panel.spacing
+            Repeater {
+                model: SleepMode.presets
+                PanelButton {
+                    required property var modelData
+                    objectName: `battery-delay-${modelData.value}`
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: modelData.label
+                    checked: SleepMode.enabled && SleepMode.delay === modelData.value
+                    enabled: SleepMode.readyToToggle && SleepMode.enabled && !SleepMode.busy
+                    onClicked: SleepMode.set(true, modelData.value)
+                }
+            }
+        }
+    }
+
     PanelCard {
         DetailsGrid {
             rows: [
@@ -136,17 +201,22 @@ Panel {
 
     Text {
         Layout.fillWidth: true
-        visible: Charging.error !== ""
-        text: Charging.error
+        visible: root.panelError !== ""
+        text: root.panelError
         font.family: Theme.font.text
         font.pixelSize: Theme.panel.smallFontSize
         color: Theme.panel.warning
         wrapMode: Text.Wrap
     }
     PanelButton {
-        visible: Charging.error !== ""
+        visible: root.panelError !== ""
         text: "Retry"
-        enabled: !Charging.busy
-        onClicked: Charging.retry()
+        enabled: !Charging.busy && !SleepMode.busy
+        onClicked: {
+            if (Charging.error !== "")
+                Charging.retry();
+            if (SleepMode.error !== "")
+                SleepMode.retry();
+        }
     }
 }

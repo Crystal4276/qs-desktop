@@ -42,7 +42,7 @@ Singleton {
 
     // Écran de verrouillage et écran de connexion (modules/lock/PowerRow.qml).
     function suspend(): void {
-        Quickshell.execDetached(["systemctl", "suspend"]);
+        Quickshell.execDetached(["systemctl", SleepMode.active ? "suspend-then-hibernate" : "suspend"]);
     }
 
     // Outil de capture natif (Screenshot.qml), en mode zone comme ta touche Impr. ; ouvert après un court délai : le panneau qui

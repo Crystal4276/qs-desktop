@@ -26,7 +26,7 @@ ShellRoot {
     // Disks : montage automatique et notifications, même sans tray (config machine, aucun écran actif). Displays : `$mod+d` avant la
     // première ouverture du panneau de réglages. FileOps : fin et questions des copies de Nemo. AgentUsage : limites des agents
     // relevées au démarrage et gardées au rechargement (créé après la passation de l'état, il les perdrait).
-    readonly property var background: [NightLight, Idle, Apps, Audio, Disks, Displays, FileOps, Charging, AgentUsage]
+    readonly property var background: [NightLight, Idle, Apps, Audio, Disks, Displays, FileOps, Charging, SleepMode, AgentUsage]
 
     Background {}
     Bar {}
