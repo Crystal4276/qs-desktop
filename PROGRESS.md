@@ -35,8 +35,17 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   correspond bien sur `online=0` (`ucsi-source-psy-USBC000:001`) et reste muet sur `online=1` (`AC`) ; `upower -d` affiche
   `critical-action: PowerOff` sans erreur dans `journalctl -u upower` ; bureau vivant (`scripts/desktop.sh pid`) et verrous
   Quickshell intacts.
-- À tester à la main : débrancher le dock capot déjà fermé, vérifier la mise en veille effective (journal `systemd-logind` et
-  `PM: suspend entry`).
+- **Test physique du 2026-12-13 (cause complémentaire sur ce Dell Pro 14)** : au premier essai de débranchement du dock capot
+  fermé, la règle udev a bien réveillé `logind` et Quickshell a relâché son verrou, mais `logind` (passé en `debug`) a révélé
+  que `/sys/class/power_supply/ucsi-source-psy-USBC000:002/online` restait figé à `1` même 10 s après débranchement (bug firmware
+  Dell UCSI sur `con2` dès le boot : `duplicate partner altmode`, `VDO mismatch`, `GET_CURRENT_CAM command failed`), faisant
+  croire à `logind` que le PC était toujours sur secteur (`AC` était pourtant `offline` et `BAT0` `discharging`).
+  - Contournement propre à cette machine : `/etc/modprobe.d/60-dell-ucsi-acpi.conf` (`blacklist ucsi_acpi`, documenté dans
+    `hosts/laptop-bios.md`, hors `install.sh`).
+  - **Validé en réel** après `modprobe -r ucsi_acpi` : débranchement du dock capot fermé → veille `s2idle` immédiate (`10:48:00`
+    → `10:48:47`, `suspend_stats/success=1`, `slp_s0_residency_usec=44,08 s` en `S0i2.1` sur `pmc0`/`pmc1`, soit ~94 % de
+    sommeil matériel profond, 0 réveil spontané) ; réveil propre au rebranchement, écran `DP-8` et verrous Quickshell rétablis ;
+    `systemd-logind` remis en niveau `info`.
 
 ## Dépendances de développement : ajout de `nodejs` (2026-12-13)
 
