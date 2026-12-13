@@ -261,6 +261,12 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   rafraîchi. Vérifié : `FileView` voit un remplacement par renommage, répété, sans `reload()` (instance jetable) ;
   `test-agent-usage.py` 7/7 (`watch` vérifié pour Claude et Grok) ; banc Sway headless avec faux script : expiré → fichier
   remplacé → relève immédiate puis plus aucune, jauge à jour ; bureau réel rechargé au même PID sans avertissement nouveau.
+  - **Observé la nuit suivante** : une session Claude Code ouverte mais inactive a renouvelé le jeton seule, 30 s après son
+    expiration (06:04:48 → 06:05:20) ; le `claude -p` de `ai-session-warmup` (04:00, jeton encore valide) n'a rien renouvelé. Le
+    jeton n'expire donc vraiment que sans aucune session ouverte. Durée fixée par le serveur (8 h ; connexion 30 jours).
+  - **En attente (ta décision : observer d'abord)** : si l'expiration gêne au quotidien, faire renouveler le jeton par Claude
+    Code lui-même quand il a expiré (`claude auth status` ? non vérifié), sinon jeton d'un an (`claude setup-token`, droit
+    `user:profile` douteux). Écarté : rafraîchir nous-mêmes (rotation du jeton de renouvellement, risque de déconnexion).
 - **À valider** : seuils et couleurs des jauges (`peach` dès 80 %, `red` dès 95 %), disposition (une rangée de deux jauges par agent).
 - **À tester à la main** : ouvrir le centre sur le vrai bureau (les quatre agents, Antigravity compris avec le vrai trousseau),
   rafraîchissement après 2 min centre ouvert, Grok absent (pas d'abonnement), Claude Code après expiration de son jeton
