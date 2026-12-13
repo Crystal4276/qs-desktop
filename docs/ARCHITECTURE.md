@@ -273,6 +273,7 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `AgentUsage` | limites 5 h / semaine des agents de code (relève 10 s après le démarrage, puis centre de notifications ouvert ou en aperçu seulement) | `scripts/agent-usage.py` : `codex app-server`, `agy -p /usage`, API d'usage de Claude Code et de Grok (jeton lu, jamais réécrit) |
 | `Battery`, `Brightness` | laptop | `UPower` ; `/sys/class/backlight` + `brightnessctl` |
 | `Charging` | préservation / départ, détails de batterie | API UPower par client Gio ponctuel (`batteryctl.py`), confirmation sysfs ; aucun démon ajouté |
+| `SleepMode` | veille puis hibernation (`suspend-then-hibernate`) et délai depuis `BatteryPanel` | `gdbus` (`CanSuspendThenHibernate`), drop-ins `logind`/`sleep`, helper root + polkit (`scripts/hibernate-setup.sh`) ; aucun démon ajouté |
 | `Profiles` | profils d'énergie | `PowerProfiles` (power-profiles-daemon) |
 | `Rfkill` | mode avion | `rfkill` |
 | `NightLight` | veilleuse : état, horaire (`Schedule`), température | `Hyprsunset` sous Hyprland (`hyprsunset`, `hyprctl`), `Gammastep` sous Sway (`gammastep`) |
@@ -674,6 +675,14 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
   fermé). Comme `logind` ne surveille pas le sous-système `power_supply`, la règle udev `dotfiles/udev/60-qs-desktop-lid-ac.rules`
   réveille sa boucle par une lecture D-Bus dès que le secteur/USB-C passe à `online=0` (débranchement du dock ou chargeur capot
   déjà fermé) afin de déclencher sa revérification native du capot (`button_recheck`). Verrouillage avant veille : § 7.13.
+- Veille puis hibernation (`services/SleepMode.qml`, section *Sleep & hibernation* de `modules/bar/BatteryPanel.qml`) :
+  préparée sur laptop ext4 + UKI par `scripts/hibernate-setup.sh install` (swapfile chiffré sur `/`, priorité 10 sous `zram0`,
+  hook `resume` dans `/etc/mkinitcpio.conf`, drop-in `/etc/cmdline.d/60-qs-desktop-resume.conf`, reconstruction UKI, helper root
+  `/usr/local/lib/qs-desktop/sleep-mode` et policy polkit `dotfiles/polkit/org.qs-desktop.sleep-mode.policy` en `allow_active=yes`).
+  L'interrupteur et les 5 paliers (`30 min`, `1 h`, `2 h`, `4 h`, `8 h`) pilotent nativement `HandleLidSwitch` dans
+  `/etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf` (relu par `SIGHUP`) et `HibernateDelaySec` + `HibernateOnACPower=no`
+  dans `/etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf`, sans mot de passe au clic. `Session.suspend()` utilise aussi
+  `systemctl suspend-then-hibernate` quand l'option est active.
 - Batterie critique : `dotfiles/upower/60-qs-desktop-critical.conf` (étape système d'`install.sh`) fixe `CriticalPowerAction=PowerOff`
   à 5 % (`PercentageCritical=10.0`, `PercentageAction=5.0`) : sans hibernation configurée, la valeur `Auto` d'UPower 1.91+ choisissait
   `Sleep` (`s2idle` via `logind.CanSleep()`), entraînant une coupure brutale à 2 %.

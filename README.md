@@ -41,6 +41,9 @@ Le pourcentage des réglages ouvre la même carte ; niveau, santé, température
 L’étape ne force aucune décharge ; la charge déjà au-dessus de 80 % peut y rester un moment.
 `--no-system` ignore la préparation ; le retrait système restaure la configuration et les valeurs de recharge initiales.
 Les clics passent par la permission UPower native de la session locale active, sans règle sudoers ou polkit supplémentaire.
+En complément (sur laptop `ext4` + UKI, opt-in : `scripts/hibernate-setup.sh install`, réversible par `uninstall`), la même
+carte propose un interrupteur **Hibernate after sleep** (`suspend-then-hibernate`) et cinq paliers de délai (`30 min` à `8 h`),
+pilotés sans mot de passe par un micro-helper root autorisé par polkit (`/usr/local/lib/qs-desktop/sleep-mode`).
 
 Tout fichier existant est sauvegardé avant d'être remplacé (`<fichier>.bak-<date>` à côté de l'original ; fichiers système dans
 `/var/lib/qs-desktop/`).

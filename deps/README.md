@@ -57,7 +57,7 @@ Chaque commande a été rattachée à son paquet sur cette machine avec `pacman 
 | Tray | natif (`Services.SystemTray` ; Quickshell fait aussi le rôle de « watcher ») | — | — | Inter (menus) | — |
 | Engrenage → panneau de réglages (remplace le power menu) | natif (`Pipewire`, `UPower`, `PowerProfiles`, `IdleInhibitor`, IPC du compositeur pour HDR / VRR) | `systemd` (redémarrer, éteindre), `gammastep` (veilleuse sous Sway), `hyprsunset` (sous Hyprland), `util-linux` (`rfkill`, mode avion), capture et verrouiller : natifs (phase 8b, voir plus bas) | `power-profiles-daemon` (3 boutons masqués sans lui) ; `brightnessctl` (luminosité, laptop) | Inter, Symbols Nerd Font Mono | `assets/{lock,logout,restart,shutdown}.svg` |
 | Bouton Arch → menu d'applications (remplace nwg-menu) | natif (`DesktopEntries`) | `xdg-user-dirs` (dossiers), `xdg-utils` + `perl-file-mimeinfo` (`mimetype`, détection MIME `shared-mime-info` pour `xdg-open` sous Sway/Hyprland) ; boutons de session comme le panneau de réglages | — | Inter, Symbols Nerd Font Mono | `assets/{lock,logout,restart,shutdown}.svg`, icônes Papirus-Dark |
-| Batterie (laptop) | état natif (`Services.UPower`), recharge par l’API D-Bus UPower (`scripts/batteryctl.py`, client ponctuel Gio) | `upower`, `python-gobject` ; préparation système : `systemd-hwdb`, `udevadm`, `systemctl` (`systemd`) et `sudo` | contrôleur compatible avec les seuils de recharge ; absence : carte informative | Inter, Symbols Nerd Font Mono (icônes v3 `U+F0079`…) | `dotfiles/upower/60-qs-desktop-critical.conf` |
+| Batterie (laptop) | état natif (`Services.UPower`), recharge par l’API D-Bus UPower (`scripts/batteryctl.py`, client ponctuel Gio), veille/hibernation (`services/SleepMode.qml`) | `upower`, `python-gobject`, `polkit` (`pkexec`), `glib2` (`gdbus`) ; préparation système : `systemd-hwdb`, `udevadm`, `systemctl` (`systemd`), `e2fsprogs` (`filefrag`), `util-linux` (`mkswap`, `swapon`, `findmnt`), `mkinitcpio`, `sudo` | contrôleur compatible avec les seuils de recharge ; hibernation (`scripts/hibernate-setup.sh install`) | Inter, Symbols Nerd Font Mono (icônes v3 `U+F0079`…) | `dotfiles/upower/60-qs-desktop-critical.conf`, `dotfiles/polkit/org.qs-desktop.sleep-mode.policy`, `scripts/sleep-mode.sh`, `scripts/hibernate-setup.sh` |
 | Luminosité (laptop) | `/sys/class/backlight` | — | `brightnessctl` (écriture sans root) | Symbols Nerd Font Mono | — |
 
 Rendu de tous les SVG : `qt6-svg` (installé avec `quickshell`).
@@ -363,7 +363,7 @@ activé après UFW (paquet `ufw`) : port 22 ouvert sur `zt+` seulement ; journal
 Toute machine : règle udev du cache d'écriture des disques amovibles (`dotfiles/udev/60-qs-desktop-removable-writeback.rules`, `udevadm` de `systemd`),
 capot sur secteur et revérification au débranchement (`dotfiles/logind/60-qs-desktop-lid.conf`, `dotfiles/udev/60-qs-desktop-lid-ac.rules`, `busctl`),
 arrêt propre sur batterie critique (`dotfiles/upower/60-qs-desktop-critical.conf`) ;
-`python3 scripts/test-removable-writeback.py` et `python3 scripts/test-lid-power.py` (syntaxe par `udevadm verify`, installation simulée, sans privilège).
+`python3 scripts/test-removable-writeback.py`, `python3 scripts/test-lid-power.py` et `python3 scripts/test-sleep-mode.py` (syntaxe par `udevadm verify`, helper/polkit/setup et banc Sway isolés, sans privilège).
 `python3 scripts/test-ssh-desktop.py` : vrais fichiers SSH jetables, pseudo-terminal Python et
 connexions distantes simulées ; aucun accès réseau réel ni privilège requis.
 

@@ -13,7 +13,7 @@ Idées et défauts connus hors du programme des phases. Rien ici n'est implémen
   charge BIOS « Adaptive ») : aucun réveil, seuls l'événement EC de la fermeture (réarmé) et l'ouverture ; compteurs de réveil
   des alimentations à 0. À reprendre à la prochaine occurrence (piste : notifications de charge du contrôleur embarqué).
 
-- **Carte batterie du laptop** : informations de recharge (puissance, durée, état / santé), présentation et choix des modes de sommeil ; développement ultérieur, sans changement de mode avec la gestion du capot.
+- **Carte batterie du laptop** : informations de recharge détaillées (puissance instantanée) ; le choix `suspend-then-hibernate` et son délai ont été ajoutés le 2026-12-13 (`SleepMode.qml`, `hibernate-setup.sh`).
 
 - **Autres distributions** (Fedora, Debian / Ubuntu) : correspondances de paquets et `install.sh` hors Arch, retirées de la
   phase 12 le 2026-11-09 (pas d'usage prévu). Point de départ : historique git de `deps/README.md`.

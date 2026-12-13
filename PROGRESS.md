@@ -10,6 +10,21 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Carte batterie : bascule `suspend-then-hibernate` et délai réglable (2026-12-13)
+
+- Ta demande : ajouter dans `BatteryPanel.qml` un interrupteur pour activer/désactiver `suspend-then-hibernate` et choisir le délai avant hibernation (paliers rapides `30 min`, `1 h`, `2 h`, `4 h`, `8 h`), back-end natif et cosmétique soignée.
+- Spec et plan : `docs/superpowers/specs/2026-12-13-suspend-then-hibernate-design.md` et `docs/superpowers/plans/2026-12-13-suspend-then-hibernate.md`.
+- Back-end natif `systemd` :
+  - `scripts/hibernate-setup.sh` (`install` / `uninstall`, `--dry-run`, `--root`, `--swap-size`) : crée `/swapfile` (32 Gio, `pri=10` dans `/etc/fstab` sous `zram0` à `pri=100`), ajoute `resume` après `filesystems` dans `/etc/mkinitcpio.conf`, écrit `/etc/cmdline.d/60-qs-desktop-resume.conf` (`resume=/dev/mapper/root resume_offset=…`), reconstruit les UKI (`mkinitcpio -P`), et installe le helper root `/usr/local/lib/qs-desktop/sleep-mode` (`scripts/sleep-mode.sh`, liste blanche stricte, refus de `--root` en root/pkexec) + la policy polkit `dotfiles/polkit/org.qs-desktop.sleep-mode.policy` (`allow_active=yes`).
+  - Drop-ins séparés de `60-qs-desktop-lid.conf` : `/etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf` (`HandleLidSwitch=…`, relu par `SIGHUP`) et `/etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf` (`HibernateDelaySec=…`, `HibernateOnACPower=no`).
+- Service & UI Quickshell :
+  - `services/SleepMode.qml` (chargé au démarrage dans `shell.qml`, zéro démon) + intégration `Session.suspend()` (`systemctl suspend-then-hibernate` quand actif, sinon `suspend`).
+  - Section *Sleep & hibernation* dans `modules/bar/BatteryPanel.qml` (`PanelCard`, `PanelSwitch`, 5 `PanelButton` en largeur égale, erreur/Retry unifiés au bas de la carte, strictement sur `Theme.qml`).
+- Vérifié :
+  - `python3 scripts/test-sleep-mode.py` PASS (helper, sécurité, policy XML, `hibernate-setup.sh` install/idempotence/uninstall, banc Sway isolé avec captures ON 2 h / OFF / redémarrage requis, 0 nouvel avertissement QML).
+  - Déployé sur le laptop via `pkexec bash scripts/hibernate-setup.sh install` : 4 UKI reconstruites avec `[resume]`, `swapon --show` (`/dev/zram0` prio 100, `/swapfile` 32G prio 10), `HandleLidSwitch="suspend-then-hibernate"`, `CanHibernate=yes`, `CanSuspendThenHibernate=yes`, bascule polkit sans mot de passe validée en direct (`2h → 4h → 2h` via `scripts/ipc.sh sleepMode set`), bureau vivant (`scripts/desktop.sh pid`).
+  - À tester à la main : un cycle réel d'hibernation/reprise après redémarrage sur l'UKI reconstruite.
+
 ## Laptop : veille fiable au débranchement du dock capot fermé et arrêt propre à batterie critique (2026-12-13)
 
 - Constat : après un débranchement du dock capot déjà fermé le 2026-12-10 à 17h46, le laptop est resté éveillé à ~4,5 W
