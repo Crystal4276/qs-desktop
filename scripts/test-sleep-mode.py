@@ -115,6 +115,31 @@ def test_helper():
         logind_f.unlink()
         logind_f.symlink_to("/tmp/should-not-write")
         assert run("--root", str(root), "set", "suspend-then-hibernate", "2h").returncode != 0
+        logind_f.unlink()
+
+        # Échec d'écriture sur répertoire en lecture seule (set -e ne doit pas être masqué dans write_dropin).
+        assert run("--root", str(root), "set", "suspend-then-hibernate", "2h").returncode == 0
+        calls()
+        logind_dir = root / "etc/systemd/logind.conf.d"
+        sleep_dir = root / "etc/systemd/sleep.conf.d"
+        logind_dir.chmod(0o555)
+        try:
+            res = run("--root", str(root), "set", "suspend", "2h")
+            assert res.returncode != 0, "should fail when logind.conf.d is read-only"
+            assert calls() == "", "must not SIGHUP logind on failed write"
+            assert "HandleLidSwitch=suspend-then-hibernate\n" in logind_f.read_text()
+            assert not list(logind_dir.glob(".qs-sleep-mode.*"))
+        finally:
+            logind_dir.chmod(0o755)
+
+        sleep_dir.chmod(0o555)
+        try:
+            res = run("--root", str(root), "set", "suspend-then-hibernate", "8h")
+            assert res.returncode != 0, "should fail when sleep.conf.d is read-only"
+            assert "HibernateDelaySec=2h\n" in sleep_f.read_text()
+            assert not list(sleep_dir.glob(".qs-sleep-mode.*"))
+        finally:
+            sleep_dir.chmod(0o755)
 
 
 def test_setup():
@@ -124,7 +149,7 @@ def test_setup():
         calls_file = Path(tmp) / "calls"
         swap_active = Path(tmp) / "swap-active"
         bin_dir.mkdir()
-        (root / "etc").mkdir(parents=True)
+        (root / "etc/mkinitcpio.d").mkdir(parents=True)
         (root / "etc/fstab").write_text("UUID=root / ext4 rw,relatime 0 1\n")
         orig_mkinitcpio = "MODULES=()\nHOOKS=(base udev autodetect block plymouth encrypt filesystems fsck)\n"
         (root / "etc/mkinitcpio.conf").write_text(orig_mkinitcpio)
@@ -132,8 +157,12 @@ def test_setup():
         env = {k: v for k, v in os.environ.items() if k != "PKEXEC_UID"}
         env["PATH"] = f"{bin_dir}:{env['PATH']}"
 
-        def run(*args):
-            res = subprocess.run(["bash", str(SETUP), "--root", str(root), *args], env=env, capture_output=True, text=True)
+        def run_raw(*args, extra_env=None):
+            e = dict(env, **(extra_env or {}))
+            return subprocess.run(["bash", str(SETUP), "--root", str(root), *args], env=e, capture_output=True, text=True)
+
+        def run(*args, extra_env=None):
+            res = run_raw(*args, extra_env=extra_env)
             assert res.returncode == 0, res.stdout + res.stderr
             return res.stdout
 
@@ -141,6 +170,21 @@ def test_setup():
             t = calls_file.read_text() if calls_file.exists() else ""
             calls_file.unlink(missing_ok=True)
             return t
+
+        # Refus avant toute modification si aucun preset UKI n'existe.
+        res = run_raw("install")
+        assert res.returncode != 0 and "UKI" in res.stderr, res.stderr
+        assert not (root / "swapfile").exists()
+
+        # Ajout d'un preset UKI valide.
+        (root / "etc/mkinitcpio.d/linux.preset").write_text('default_uki="/boot/EFI/Linux/arch-linux.efi"\n')
+
+        # Refus si initramfs systemd (incompatible avec le hook busybox resume).
+        (root / "etc/mkinitcpio.conf").write_text("HOOKS=(base systemd autodetect filesystems)\n")
+        res = run_raw("install")
+        assert res.returncode != 0 and "systemd" in res.stderr, res.stderr
+        assert not (root / "swapfile").exists()
+        (root / "etc/mkinitcpio.conf").write_text(orig_mkinitcpio)
 
         run("--dry-run", "install")
         assert calls() == ""
@@ -163,6 +207,7 @@ def test_setup():
         assert (root / "usr/share/polkit-1/actions/org.qs-desktop.sleep-mode.policy").exists()
         assert "HandleLidSwitch=suspend-then-hibernate\n" in (root / "etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf").read_text()
         assert "HibernateDelaySec=2h\n" in (root / "etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf").read_text()
+        assert not (root / "var/lib/qs-desktop/hibernate/rebuild").exists()
 
         (root / "etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf").write_text("[Sleep]\nHibernateDelaySec=8h\nHibernateOnACPower=no\n")
         run("install")
@@ -170,6 +215,20 @@ def test_setup():
         assert "mkswap" not in c and "swapon" not in c and "mkinitcpio" not in c and "HUP" not in c
         assert "HibernateDelaySec=8h\n" in (root / "etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf").read_text()
         assert (root / "etc/fstab").read_text().count("/swapfile") == 1
+
+        # Réinstallation partielle : un seul drop-in manquant préserve le choix de l'autre.
+        (root / "etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf").write_text("[Login]\nHandleLidSwitch=suspend\n")
+        (root / "etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf").unlink()
+        run("install")
+        calls()
+        assert "HandleLidSwitch=suspend\n" in (root / "etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf").read_text()
+        assert "HibernateDelaySec=2h\n" in (root / "etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf").read_text()
+
+        # Marqueur de reconstruction : un échec mkinitcpio -P est rattrapé au passage suivant.
+        (root / "var/lib/qs-desktop/hibernate/rebuild").write_text("")
+        run("install")
+        assert "mkinitcpio -P" in calls()
+        assert not (root / "var/lib/qs-desktop/hibernate/rebuild").exists()
 
         run("uninstall")
         c = calls()
@@ -183,12 +242,59 @@ def test_setup():
         assert not (root / "etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf").exists()
         assert not (root / "etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf").exists()
 
+        # Commentaires dans HOOKS : ignorés à l'ajout et préservés au retrait.
+        commented = "HOOKS=(\n  base udev # filesystems\n  encrypt filesystems # resume\n  fsck\n)\n"
+        (root / "etc/mkinitcpio.conf").write_text(commented)
+        run("install")
+        assert "encrypt filesystems resume # resume" in (root / "etc/mkinitcpio.conf").read_text()
+        calls()
+        run("uninstall")
+        assert (root / "etc/mkinitcpio.conf").read_text() == commented
+
         pre_mkinitcpio = "MODULES=()\nHOOKS=(base udev encrypt filesystems resume fsck)\n"
         (root / "etc/mkinitcpio.conf").write_text(pre_mkinitcpio)
         run("install")
         calls()
         run("uninstall")
         assert (root / "etc/mkinitcpio.conf").read_text() == pre_mkinitcpio
+
+        # Chemin non-root via sudo : tout le sysroot est verrouillé en lecture seule hors du faux sudo,
+        # et filefrag échoue hors sudo — toute opération qui contourne priv()/run() échoue aussitôt.
+        (root / "etc/mkinitcpio.conf").write_text(orig_mkinitcpio)
+        sudo_calls = Path(tmp) / "sudo-calls"
+        mock_sudo = Path(tmp) / "mock-sudo"
+        mock_sudo.write_text(
+            f'#!/usr/bin/env bash\n'
+            f'set -euo pipefail\n'
+            f'[[ $1 == -- ]] && shift\n'
+            f'echo "$*" >> "{sudo_calls}"\n'
+            f'chmod -R u+w "{root}"\n'
+            f'rc=0\n'
+            f'IN_MOCK_SUDO=1 "$@" || rc=$?\n'
+            f'chmod -R a-w "{root}"\n'
+            f'exit $rc\n'
+        )
+        mock_sudo.chmod(0o755)
+        (bin_dir / "filefrag").write_text(
+            '#!/usr/bin/env bash\n'
+            '[[ ${IN_MOCK_SUDO:-0} == 1 ]] || { echo "filefrag: Permission denied" >&2; exit 1; }\n'
+            'cat <<EOF\n'
+            ' ext:     logical_offset:        physical_offset: length:   expected: flags:\n'
+            '   0:        0.. 8388607:  197270058.. 205658665: 8388608:             last,eof\n'
+            'EOF\n'
+        )
+        (bin_dir / "filefrag").chmod(0o755)
+        subprocess.run(["chmod", "-R", "a-w", str(root)], check=True)
+        try:
+            run("install", extra_env={"QS_TEST_SUDO": str(mock_sudo)})
+            run("install", extra_env={"QS_TEST_SUDO": str(mock_sudo)})
+            run("uninstall", extra_env={"QS_TEST_SUDO": str(mock_sudo)})
+        finally:
+            subprocess.run(["chmod", "-R", "u+w", str(root)], check=True)
+        sc = sudo_calls.read_text()
+        assert "mkswap" in sc and "filefrag" in sc and "sleep-mode" in sc and "swapoff" in sc
+        assert not (root / "swapfile").exists()
+        assert (root / "etc/mkinitcpio.conf").read_text() == orig_mkinitcpio
 
 
 def test_qml_bench(shots_dir: Path | None):
@@ -212,6 +318,10 @@ def test_qml_bench(shots_dir: Path | None):
         cap_file.write_text("yes")
         fail_file = work / "fail"
         fail_file.write_text("0")
+        readfail_file = work / "readfail"
+        readfail_file.write_text("0")
+        read_delay_file = work / "read-delay"
+        read_delay_file.write_text("0")
         suspend_calls = work / "suspend-calls"
         hup_calls = work / "hup-calls"
 
@@ -219,6 +329,10 @@ def test_qml_bench(shots_dir: Path | None):
         (bin_dir / "gdbus").write_text(
             f'#!/usr/bin/env bash\n'
             f'if [[ "$*" == *CanSuspendThenHibernate* ]]; then\n'
+            f'  d=$(cat "{read_delay_file}")\n'
+            f'  [[ "$d" != "0" ]] && sleep "$d"\n'
+            f'  if [[ "$(cat "{readfail_file}")" == 1 ]]; then\n'
+            f'    echo "Temporary logind failure" >&2\n    exit 1\n  fi\n'
             f'  printf "(\x27%s\x27,)\\n" "$(cat "{cap_file}")"\n'
             f'  exit 0\nfi\n'
             f'exec /usr/bin/gdbus "$@"\n'
@@ -280,9 +394,31 @@ def test_qml_bench(shots_dir: Path | None):
             '  readonly property var sleepSvc: SleepMode\n'
             '  readonly property var sessSvc: Session\n'
             '  BatteryPanel { id: card; screen: Quickshell.screens[0]; visible: true }\n'
+            '  function findItem(item, key) {\n'
+            '    if (!item) return null;\n'
+            '    if (item.objectName === key || (item.text !== undefined && item.text === key && item.clicked !== undefined)) return item;\n'
+            '    const kids = item.children ?? [];\n'
+            '    for (let i = 0; i < kids.length; i++) {\n'
+            '      const found = findItem(kids[i], key);\n'
+            '      if (found) return found;\n'
+            '    }\n'
+            '    return null;\n'
+            '  }\n'
             '  IpcHandler {\n'
             '    target: "bench"\n'
             '    function callSuspend(): void { Session.suspend(); }\n'
+            '    function click(key: string): string {\n'
+            '      const it = findItem(card.contentItem, key);\n'
+            '      if (!it || !it.visible) return "missing";\n'
+            '      if (it.flip !== undefined) { if (it.locked) return "locked"; it.flip(null); return "ok"; }\n'
+            '      if (it.clicked !== undefined) { if (!it.enabled) return "disabled"; it.clicked(); return "ok"; }\n'
+            '      return "not-clickable";\n'
+            '    }\n'
+            '    function inspect(key: string): string {\n'
+            '      const it = findItem(card.contentItem, key);\n'
+            '      if (!it) return JSON.stringify({found: false});\n'
+            '      return JSON.stringify({found: true, visible: !!it.visible, enabled: !!it.enabled, locked: !!it.locked, checked: !!it.checked});\n'
+            '    }\n'
             '  }\n'
             '}\n'
         )
@@ -370,15 +506,17 @@ def test_qml_bench(shots_dir: Path | None):
                 wait_for(lambda: suspend_calls.exists() and "suspend-then-hibernate" in suspend_calls.read_text())
                 suspend_calls.unlink()
 
-                # Changement de délai 2h -> 4h (sans SIGHUP à logind).
-                ipc("sleepMode", "set", "true", "4h")
+                # Changement de délai 2h -> 4h par clic réel sur le PanelButton (sans SIGHUP à logind).
+                assert ipc("bench", "click", "battery-delay-4h") == "ok"
                 wait_for(lambda: sm_state()["delay"] == "4h" and not sm_state()["busy"])
+                assert json.loads(ipc("bench", "inspect", "battery-delay-4h"))["checked"] is True
                 assert not hup_calls.exists()
 
-                # Bascule OFF : HandleLidSwitch=suspend + SIGHUP, Session.suspend() -> suspend.
-                ipc("sleepMode", "set", "false", "4h")
+                # Bascule OFF par clic réel sur le PanelSwitch : HandleLidSwitch=suspend + SIGHUP, boutons désactivés.
+                assert ipc("bench", "click", "battery-hibernate-switch") == "ok"
                 wait_for(lambda: not sm_state()["enabled"] and not sm_state()["busy"])
                 assert not sm_state()["active"]
+                assert json.loads(ipc("bench", "inspect", "battery-delay-4h"))["enabled"] is False
                 assert hup_calls.exists() and "HUP systemd-logind.service" in hup_calls.read_text()
                 snap("sleep-off")
 
@@ -386,23 +524,48 @@ def test_qml_bench(shots_dir: Path | None):
                 wait_for(lambda: suspend_calls.exists() and suspend_calls.read_text().strip() == "suspend")
                 suspend_calls.unlink()
 
-                # Re-bascule ON avec 30min.
-                ipc("sleepMode", "set", "true", "30min")
-                wait_for(lambda: sm_state()["enabled"] and sm_state()["delay"] == "30min" and not sm_state()["busy"])
+                # Re-bascule ON par clic réel sur le PanelSwitch, puis 30min par PanelButton.
+                assert ipc("bench", "click", "battery-hibernate-switch") == "ok"
+                wait_for(lambda: sm_state()["enabled"] and not sm_state()["busy"])
+                assert ipc("bench", "click", "battery-delay-30min") == "ok"
+                wait_for(lambda: sm_state()["delay"] == "30min" and not sm_state()["busy"])
 
-                # Erreur polkit : message exposé, état conservé, puis récupération.
+                # Clic pendant une lecture lente : les contrôles restent actifs et le choix est mis en file puis appliqué.
+                read_delay_file.write_text("0.4")
+                ipc("sleepMode", "refresh")
+                wait_for(lambda: sm_state()["busy"] and not sm_state()["changing"])
+                assert json.loads(ipc("bench", "inspect", "battery-hibernate-switch"))["locked"] is False
+                assert json.loads(ipc("bench", "inspect", "battery-delay-8h"))["enabled"] is True
+                assert ipc("bench", "click", "battery-delay-8h") == "ok"
+                read_delay_file.write_text("0")
+                wait_for(lambda: sm_state()["delay"] == "8h" and not sm_state()["busy"])
+
+                # Erreur polkit : persiste malgré un refresh réussi, puis disparaît à la réussite suivante.
                 fail_file.write_text("1")
-                ipc("sleepMode", "set", "false", "30min")
+                assert ipc("bench", "click", "battery-hibernate-switch") == "ok"
                 wait_for(lambda: sm_state()["error"] == "Not authorized" and not sm_state()["busy"])
                 assert sm_state()["enabled"] is True
+                ipc("sleepMode", "refresh")
+                wait_for(lambda: not sm_state()["busy"])
+                assert sm_state()["error"] == "Not authorized"
                 fail_file.write_text("0")
-                ipc("sleepMode", "set", "false", "30min")
+                assert ipc("bench", "click", "battery-hibernate-switch") == "ok"
                 wait_for(lambda: not sm_state()["enabled"] and sm_state()["error"] == "" and not sm_state()["busy"])
+
+                # Erreur de lecture : affichée avec Retry visible, puis effacée au clic Retry.
+                readfail_file.write_text("1")
+                ipc("sleepMode", "refresh")
+                wait_for(lambda: sm_state()["error"] == "Temporary logind failure" and not sm_state()["busy"])
+                assert json.loads(ipc("bench", "inspect", "Retry"))["visible"] is True
+                readfail_file.write_text("0")
+                assert ipc("bench", "click", "Retry") == "ok"
+                wait_for(lambda: sm_state()["error"] == "" and not sm_state()["busy"])
 
                 # État "redémarrage requis" (resume configuré mais noyau pas encore redémarré).
                 cap_file.write_text("na")
                 ipc("sleepMode", "refresh")
                 wait_for(lambda: sm_state()["restartRequired"] and not sm_state()["readyToToggle"] and not sm_state()["busy"])
+                assert json.loads(ipc("bench", "inspect", "battery-hibernate-switch"))["locked"] is True
                 snap("sleep-restart")
 
                 log_text = re.sub(r"\x1b\[[0-9;]*m", "", log_file.read_text())

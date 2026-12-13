@@ -7,7 +7,11 @@
 
 import Quickshell
 import qs.modules.greeter
+import qs.services
 
 ShellRoot {
+    // SleepMode chargé dès l'ouverture pour que le bouton Veille (Session.suspend) utilise suspend-then-hibernate si actif.
+    readonly property var background: [SleepMode]
+
     GreeterScreen {}
 }

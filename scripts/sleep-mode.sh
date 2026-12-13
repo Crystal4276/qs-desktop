@@ -17,6 +17,8 @@ if [[ ${1:-} == --root ]]; then
     root=$(realpath -m "$2")
     [[ $root != / ]] || usage
     shift 2
+else
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
 fi
 
 [[ $# -eq 3 && $1 == set ]] || usage
@@ -33,21 +35,28 @@ case "$delay" in
     *) echo "Délai invalide : $delay" >&2; exit 2 ;;
 esac
 
-write_dropin() {    # cible contenu -> retourne 0 si changé, 1 si déjà identique
-    local target=$1 content=$2 dir tmp
+tmp_file=""
+cleanup() { [[ -z $tmp_file ]] || rm -f "$tmp_file"; }
+trap cleanup EXIT
+
+write_changed=0
+write_dropin() {    # cible contenu -> positionne write_changed à 1 si changé, 0 si déjà identique
+    local target=$1 content=$2 dir
+    write_changed=0
     [[ ! -L $target ]] || { echo "Lien symbolique refusé : $target" >&2; exit 1; }
     dir=${target%/*}
-    mkdir -p "$dir"
-    tmp=$(mktemp "$dir/.qs-sleep-mode.XXXXXX")
-    trap 'rm -f "$tmp"' RETURN
-    printf '%s\n' "$content" > "$tmp"
-    chmod 644 "$tmp"
-    if [[ -f $target ]] && cmp -s "$tmp" "$target"; then
-        return 1
+    [[ -d $dir ]] || install -d -m 755 "$dir"
+    tmp_file=$(mktemp "$dir/.qs-sleep-mode.XXXXXX")
+    printf '%s\n' "$content" > "$tmp_file"
+    chmod 644 "$tmp_file"
+    if [[ -f $target ]] && cmp -s "$tmp_file" "$target"; then
+        rm -f "$tmp_file"
+        tmp_file=""
+        return 0
     fi
-    mv -f "$tmp" "$target"
-    trap - RETURN
-    return 0
+    mv -f "$tmp_file" "$target"
+    tmp_file=""
+    write_changed=1
 }
 
 logind_dropin="$root/etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf"
@@ -62,11 +71,9 @@ sleep_content="# Délai avant hibernation pour suspend-then-hibernate (piloté p
 HibernateDelaySec=$delay
 HibernateOnACPower=no"
 
-logind_changed=0
-if write_dropin "$logind_dropin" "$logind_content"; then
-    logind_changed=1
-fi
-write_dropin "$sleep_dropin" "$sleep_content" || true
+write_dropin "$logind_dropin" "$logind_content"
+logind_changed=$write_changed
+write_dropin "$sleep_dropin" "$sleep_content"
 
 if (( logind_changed )); then
     systemctl kill -s HUP systemd-logind.service

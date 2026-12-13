@@ -28,12 +28,16 @@ Singleton {
     property string delay: "2h"
     property bool panelOpen: false
     property bool again: false
-    property string error: ""
+    property var pending: null   // { enabled: bool, delay: string } en attente si set() arrive pendant une lecture
+    property string readError: ""
+    property string actionError: ""
+    readonly property string error: actionError || readError
 
     readonly property bool restartRequired: helperInstalled && resumeConfigured && !supported
     readonly property bool readyToToggle: helperInstalled && supported
     readonly property bool active: readyToToggle && enabled
     readonly property bool busy: reader.busy || setter.busy
+    readonly property bool loading: reader.busy && !loaded
     readonly property bool changing: setter.busy
     readonly property string delayLabel: presets.find(p => p.value === delay)?.label ?? delay
 
@@ -42,8 +46,10 @@ Singleton {
     }
 
     function refresh(): void {
-        if (!Battery.available && Quickshell.env("QS_TEST") !== "1")
+        if (Quickshell.env("QS_TEST") === "1" && !root.testRoot) {
+            loaded = true;
             return;
+        }
         if (busy) {
             again = true;
             return;
@@ -51,29 +57,35 @@ Singleton {
         const prefix = root.testRoot;
         const script = [
             'r=$1',
-            'cap=$(gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 --method org.freedesktop.login1.Manager.CanSuspendThenHibernate 2>/dev/null || true)',
+            'cap=$(gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 --method org.freedesktop.login1.Manager.CanSuspendThenHibernate) || exit $?',
             'case "$cap" in *yes*) sup=1 ;; *) sup=0 ;; esac',
             'helper=0; [ -x "$r/usr/local/lib/qs-desktop/sleep-mode" ] && helper=1',
             'resume=0; [ -f "$r/etc/cmdline.d/60-qs-desktop-resume.conf" ] && resume=1',
-            'mode=$(sed -n "s/^HandleLidSwitch=//p" "$r/etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf" 2>/dev/null | tail -n1)',
-            'delay=$(sed -n "s/^HibernateDelaySec=//p" "$r/etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf" 2>/dev/null | tail -n1)',
+            'mode=""; [ -f "$r/etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf" ] && mode=$(sed -n "s/^HandleLidSwitch=//p" "$r/etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf" | tail -n1)',
+            'delay=""; [ -f "$r/etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf" ] && delay=$(sed -n "s/^HibernateDelaySec=//p" "$r/etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf" | tail -n1)',
             'printf "supported=%s\\nhelper=%s\\nresume=%s\\nmode=%s\\ndelay=%s\\n" "$sup" "$helper" "$resume" "$mode" "$delay"'
         ].join('; ');
         reader.runCommand(["sh", "-c", script, "sh", prefix]);
     }
 
+    // Un choix pendant une lecture est appliqué dès reader.onFinished ; le dernier choix gagne.
     function set(wantEnabled: bool, wantDelay: string): void {
-        if (!readyToToggle || busy)
+        if (!readyToToggle || changing)
             return;
         const targetDelay = validDelay(wantDelay || delay);
+        if (reader.busy) {
+            pending = { enabled: wantEnabled, delay: targetDelay };
+            return;
+        }
         if (wantEnabled === enabled && targetDelay === delay)
             return;
-        error = "";
+        actionError = "";
         setter.runCommand(["pkexec", helperPath, "set", wantEnabled ? "suspend-then-hibernate" : "suspend", targetDelay]);
     }
 
     function retry(): void {
-        error = "";
+        readError = "";
+        actionError = "";
         refresh();
     }
 
@@ -97,10 +109,19 @@ Singleton {
         program: "sh"
         probe: false
         onFinished: {
-            if (code === 0)
+            if (code === 0) {
                 root.applyRead(output);
-            else
-                root.error = error || "Sleep settings unavailable";
+                root.readError = "";
+            } else {
+                root.readError = error || "Sleep settings unavailable";
+            }
+            if (root.pending) {
+                const next = root.pending;
+                root.pending = null;
+                root.again = false;
+                root.set(next.enabled, next.delay);
+                return;
+            }
             if (root.again) {
                 root.again = false;
                 Qt.callLater(root.refresh);
@@ -114,23 +135,16 @@ Singleton {
         probe: false
         onFinished: {
             if (code !== 0)
-                root.error = error || "Sleep settings could not be updated";
+                root.actionError = error || "Sleep settings could not be updated";
             else
-                root.error = "";
+                root.actionError = "";
+            root.again = false;
             Qt.callLater(root.refresh);
         }
     }
 
     Component.onCompleted: refresh()
     onPanelOpenChanged: if (panelOpen) refresh()
-
-    Connections {
-        target: Battery
-        function onAvailableChanged(): void {
-            if (Battery.available)
-                root.refresh();
-        }
-    }
 
     IpcHandler {
         target: "sleepMode"
@@ -146,6 +160,7 @@ Singleton {
                 active: root.active,
                 delay: root.delay,
                 busy: root.busy,
+                changing: root.changing,
                 error: root.error
             });
         }

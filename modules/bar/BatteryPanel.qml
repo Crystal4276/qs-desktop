@@ -147,7 +147,8 @@ Panel {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: !SleepMode.loaded || SleepMode.changing ? "Checking hibernation settings…"
+                    text: SleepMode.loading || SleepMode.changing ? "Checking hibernation settings…"
+                        : !SleepMode.loaded ? "Hibernation settings unavailable."
                         : SleepMode.restartRequired ? "Restart required to enable hibernation."
                         : !SleepMode.readyToToggle ? "Hibernation is not configured on this computer."
                         : SleepMode.enabled ? `Suspends to RAM, then hibernates after ${SleepMode.delayLabel}.`
@@ -162,7 +163,7 @@ Panel {
             PanelSwitch {
                 objectName: "battery-hibernate-switch"
                 checked: SleepMode.enabled
-                locked: !SleepMode.readyToToggle || SleepMode.busy
+                locked: !SleepMode.readyToToggle || SleepMode.changing
                 onToggled: checked => SleepMode.set(checked, SleepMode.delay)
             }
         }
@@ -179,7 +180,7 @@ Panel {
                     Layout.preferredWidth: 1
                     text: modelData.label
                     checked: SleepMode.enabled && SleepMode.delay === modelData.value
-                    enabled: SleepMode.readyToToggle && SleepMode.enabled && !SleepMode.busy
+                    enabled: SleepMode.readyToToggle && SleepMode.enabled && !SleepMode.changing
                     onClicked: SleepMode.set(true, modelData.value)
                 }
             }
