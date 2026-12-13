@@ -699,5 +699,5 @@ case "${1:-}" in
     chromium-extensions) do_chromium_extensions ;;
     thunderbird-theme) do_thunderbird_theme "${2:-}" ;;
     uninstall) do_uninstall ;;
-    *) sed -n '5,28p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    *) sed -n '5,34p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

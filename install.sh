@@ -272,6 +272,7 @@ ask_system() {
     [[ "$profile" == jeux ]] && echo "  dépôt multilib (Steam, jeux 32 bits),"
     echo "  écran de connexion greetd + greeter Quickshell, Samba, services (réseau, Bluetooth, énergie, VM), groupes, thème Qt,"
     echo "  cache d'écriture borné des clés USB et cartes SD (règle udev : la fin d'une copie suit l'écriture réelle),"
+    echo "  capot fermé sur secteur sans mise en veille (logind + règle udev au débranchement) et arrêt propre à 5 % de batterie (UPower),"
     echo "  ZeroTier (jonction si hosts/zerotier-network.local est fourni, jeton copié pour le panneau VPN),"
     echo "  extensions de Chromium, thème de Thunderbird, sonde de connectivité NetworkManager, mesures GPU Intel (s'il y en a un),"
     echo "  outil root, actions polkit et serveurs autorisés (ceux des profils) du tunnel OpenConnect du panneau VPN (si openconnect est installé)."
@@ -1271,7 +1272,7 @@ step_system() {
     step_zerotier
     step_plymouth
     step_grub_horizon
-    echo "Samba (dossier personnel via ZeroTier et VM), services, groupes, thème Qt et cache d'écriture des clés USB"
+    echo "Samba (dossier personnel via ZeroTier et VM), services, groupes, thème Qt, cache d'écriture des clés USB, capot/secteur (logind + udev) et batterie critique (UPower)"
     sub "$repo/scripts/system-setup.sh" ${dry:+--dry-run} install
     if command -v chromium >/dev/null; then
         echo "Extensions de Chromium (dotfiles/chromium/extensions.txt : Dark Reader, Stylus, nightTab…)"
@@ -1392,7 +1393,7 @@ EOF
     if command -v chromium >/dev/null; then
         python3 "$repo/scripts/browser-links-setup.py" ${dry:+--dry-run} uninstall 2>/dev/null || echo "= liens Chromium : rien à retirer"
     fi
-    if [[ -n "$system" ]] && ask "Défaire aussi les étapes système (GPU Intel, sudo pacman, Reflector, greeter → ancien gestionnaire, écran de démarrage Plymouth, menu GRUB Horizon, sonde réseau, tunnel OpenConnect, recharge batterie, Samba, services, groupes, cache des clés USB, extensions Chromium, thème Thunderbird) ?"; then
+    if [[ -n "$system" ]] && ask "Défaire aussi les étapes système (GPU Intel, sudo pacman, Reflector, greeter → ancien gestionnaire, écran de démarrage Plymouth, menu GRUB Horizon, sonde réseau, tunnel OpenConnect, recharge et arrêt critique batterie, capot/secteur, Samba, services, groupes, cache des clés USB, extensions Chromium, thème Thunderbird) ?"; then
         [[ -f /var/lib/qs-desktop/grub-horizon/state.json ]] && sub grub_horizon_setup uninstall
         plymouth_installed && sub "$repo/scripts/plymouth-setup.sh" ${dry:+--dry-run} uninstall
         sub "$repo/scripts/system-setup.sh" ${dry:+--dry-run} uninstall

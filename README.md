@@ -29,7 +29,7 @@ Puis se déconnecter : l'écran de connexion greetd apparaît au prochain démar
 | 4. Réglages | GSettings (`dotfiles/dconf/`), applications par défaut (`dotfiles/mime/defaults.list`), web apps, liens HTTP vers Chromium ; profils Chromium (navigateur et web apps) en thème GTK, barre de titre du système (sans boutons réduire / agrandir / fermer) ; exception de zoom Bitwarden à 100 % dans le navigateur principal |
 | Fonds, DigitalMicrograph | clone les fonds d’écran. Pour le profil travail, renseigner localement `QS_DM_REPO` pour cloner le dépôt optionnel dans `~/DigitalMicrograph`. `QS_DM_DIR` permet de réutiliser un autre dossier. |
 | 5. Config machine | crée `hosts/<machine>.json` s'il manque, avec le profil (à committer) |
-| 6. Système (sudo / authentification polkit) | compteurs GPU Intel (CAP_PERFMON ciblé et hook de mise à jour), écran de connexion greetd, profil travail : écran de démarrage Plymouth Core Lab (initramfs, `splash`, image de secours sans Plymouth pour une UKI : `docs/PLYMOUTH.md`, retour : `docs/ROLLBACK.md`), garde de GRUB pour les UKI (`10_linux` désactivé après chaque mise à jour de `grub`), sonde des portails captifs, Samba, services (réseau, Bluetooth, énergie, VM), groupes, thème Qt du système, extensions de Chromium (`dotfiles/chromium/extensions.txt`, installées depuis le Chrome Web Store au démarrage du navigateur ; pas dans les web apps) |
+| 6. Système (sudo / authentification polkit) | compteurs GPU Intel (CAP_PERFMON ciblé et hook de mise à jour), écran de connexion greetd, profil travail : écran de démarrage Plymouth Core Lab (initramfs, `splash`, image de secours sans Plymouth pour une UKI : `docs/PLYMOUTH.md`, retour : `docs/ROLLBACK.md`), garde de GRUB pour les UKI (`10_linux` désactivé après chaque mise à jour de `grub`), sonde des portails captifs, Samba, services (réseau, Bluetooth, énergie, VM), groupes, thème Qt du système, cache d'écriture borné des clés USB, capot fermé sur secteur (`logind` + `udev`) et arrêt propre à 5 % de batterie (`UPower`), extensions de Chromium (`dotfiles/chromium/extensions.txt`, installées depuis le Chrome Web Store au démarrage du navigateur ; pas dans les web apps) |
 
 Sur un laptop, `fwupd` fournit les outils BIOS / firmwares et `smartmontools` le diagnostic du SSD.
 `install.sh` installe les outils sans appliquer de firmware ni activer la surveillance `smartd`.
@@ -196,7 +196,9 @@ effacé ne revient pas.
 
 Sur toute machine (étape système `install`, ou seule : `system-setup.sh removable-writeback`), une règle udev borne à 64 Mio le
 cache d'écriture des disques USB et des cartes SD (`/etc/udev/rules.d/60-qs-desktop-removable-writeback.rules`) : la fin d'une
-copie vers une clé suit alors l'écriture réelle, comme dans KDE Frameworks 6.32. Retirée par le retrait système.
+copie vers une clé suit alors l'écriture réelle, comme dans KDE Frameworks 6.32. La même étape installe aussi la gestion du
+capot fermé sur secteur (`/etc/systemd/logind.conf.d/60-qs-desktop-lid.conf` et `/etc/udev/rules.d/60-qs-desktop-lid-ac.rules`)
+et l'arrêt propre à 5 % de batterie (`/etc/UPower/UPower.conf.d/60-qs-desktop-critical.conf`). Retirés par le retrait système.
 
 Dans bash, `desktop` lance `ssh terrier-zt` et `laptop` lance `ssh laptop-zt`. L'alias `laptop-zt` s'écrit
 à la main dans `~/.ssh/config` du desktop (`Host laptop-zt`, `HostName <IP ZeroTier>`, `User <compte>`) ;

@@ -57,7 +57,7 @@ Chaque commande a été rattachée à son paquet sur cette machine avec `pacman 
 | Tray | natif (`Services.SystemTray` ; Quickshell fait aussi le rôle de « watcher ») | — | — | Inter (menus) | — |
 | Engrenage → panneau de réglages (remplace le power menu) | natif (`Pipewire`, `UPower`, `PowerProfiles`, `IdleInhibitor`, IPC du compositeur pour HDR / VRR) | `systemd` (redémarrer, éteindre), `gammastep` (veilleuse sous Sway), `hyprsunset` (sous Hyprland), `util-linux` (`rfkill`, mode avion), capture et verrouiller : natifs (phase 8b, voir plus bas) | `power-profiles-daemon` (3 boutons masqués sans lui) ; `brightnessctl` (luminosité, laptop) | Inter, Symbols Nerd Font Mono | `assets/{lock,logout,restart,shutdown}.svg` |
 | Bouton Arch → menu d'applications (remplace nwg-menu) | natif (`DesktopEntries`) | `xdg-user-dirs` (dossiers), `xdg-utils` + `perl-file-mimeinfo` (`mimetype`, détection MIME `shared-mime-info` pour `xdg-open` sous Sway/Hyprland) ; boutons de session comme le panneau de réglages | — | Inter, Symbols Nerd Font Mono | `assets/{lock,logout,restart,shutdown}.svg`, icônes Papirus-Dark |
-| Batterie (laptop) | état natif (`Services.UPower`), recharge par l’API D-Bus UPower (`scripts/batteryctl.py`, client ponctuel Gio) | `upower`, `python-gobject` ; préparation système : `systemd-hwdb`, `udevadm`, `systemctl` (`systemd`) et `sudo` | contrôleur compatible avec les seuils de recharge ; absence : carte informative | Inter, Symbols Nerd Font Mono (icônes v3 `U+F0079`…) | — |
+| Batterie (laptop) | état natif (`Services.UPower`), recharge par l’API D-Bus UPower (`scripts/batteryctl.py`, client ponctuel Gio) | `upower`, `python-gobject` ; préparation système : `systemd-hwdb`, `udevadm`, `systemctl` (`systemd`) et `sudo` | contrôleur compatible avec les seuils de recharge ; absence : carte informative | Inter, Symbols Nerd Font Mono (icônes v3 `U+F0079`…) | `dotfiles/upower/60-qs-desktop-critical.conf` |
 | Luminosité (laptop) | `/sys/class/backlight` | — | `brightnessctl` (écriture sans root) | Symbols Nerd Font Mono | — |
 
 Rendu de tous les SVG : `qt6-svg` (installé avec `quickshell`).
@@ -107,7 +107,7 @@ Les applications personnelles lancées au démarrage (Steam, Spotify, Thunderbir
 | `scripts/greeter-setup.sh [--dry-run] install\|enable\|uninstall` | mise en place système de l'écran de connexion | `sudo`, `git`, `tar`, `install` / `cmp` (`coreutils`, `diffutils`), `systemctl`, `getent`, `setfacl` (`acl`, paquet de base) |
 
 | `install.sh [--dry-run] [--profil jeux|travail] [--no-packages] [--no-system] [--yes] [--uninstall]` | installation complète d'une machine (README.md) ; registre et sauvegardes dans `~/.local/state/qs-desktop/install` | `pacman`, `sudo`, `git` + `makepkg` (`base-devel` : paru-bin), `lspci` (`pciutils`), `curl`, `sha256sum`, `tar`, `unzip`, `python` (+ `python-gobject` : `scripts/dconf-keys.py`), `dconf`, `xdg-mime` (`xdg-utils`), `update-desktop-database` (`desktop-file-utils`), `gtk-update-icon-cache` (`gtk3`), `fc-list` |
-| `scripts/system-setup.sh [--dry-run] pacman-sudo\|multilib\|install\|uninstall` | sudo pacman sans mot de passe pour wheel, `[multilib]`, Samba (`dotfiles/samba/smb.conf`, partages utilisateur), `QT_QPA_PLATFORMTHEME`, groupes, services, réseau des VM, curseur de l'écran de connexion (`/usr/local/share/icons`) | `sudo` + `visudo` (paquet `sudo`), `sed`, `install`, `cmp`, `usermod` / `gpasswd` / `groupadd` (`shadow`), `systemctl`, `virsh` (`libvirt`) |
+| `scripts/system-setup.sh [--dry-run] pacman-sudo\|multilib\|install\|lid\|upower-critical\|removable-writeback\|uninstall` | sudo pacman sans mot de passe pour wheel, `[multilib]`, Samba (`dotfiles/samba/smb.conf`, partages utilisateur), `QT_QPA_PLATFORMTHEME`, groupes, services, réseau des VM, curseur de l'écran de connexion (`/usr/local/share/icons`), capot/secteur (`logind` + `udev`), batterie critique (`UPower`), cache d'écriture USB | `sudo` + `visudo` (paquet `sudo`), `sed`, `install`, `cmp`, `usermod` / `gpasswd` / `groupadd` (`shadow`), `systemctl`, `udevadm`, `busctl` (`systemd`), `virsh` (`libvirt`) |
 | `scripts/test-install.py` | étapes du compte d'`install.sh` dans un dossier personnel jetable : simulation, installation, idempotence, retrait | `dbus-run-session` (`dbus`), `dconf` |
 
 Portails captifs : `scripts/network-setup.sh [--dry-run] install|uninstall` (`sudo`, `nmcli`, `coreutils`, `diffutils`, `flock` de `util-linux`).
@@ -227,7 +227,8 @@ les applications déjà ouvertes peuvent garder leur curseur jusqu'à leur proch
 Autres constats pour un nouveau PC :
 - trousseau `gnome-keyring` déverrouillé par PAM à la connexion (greetd : `dotfiles/greetd/pam-greetd`) ;
 - `logind` (bouton power = extinction ; capot = mise en veille sur batterie, sauf écran externe actif : verrou
-  `handle-lid-switch` d'`Idle.qml` ; rien sur secteur : `dotfiles/logind/60-qs-desktop-lid.conf`) ; dalle éteinte capot fermé par le compositeur (`dotfiles/*/hosts/<laptop>`) ;
+  `handle-lid-switch` d'`Idle.qml` ; rien sur secteur : `dotfiles/logind/60-qs-desktop-lid.conf`, revérifié au débranchement
+  par `dotfiles/udev/60-qs-desktop-lid-ac.rules` via `busctl`) ; batterie critique : arrêt propre à 5 % (`dotfiles/upower/60-qs-desktop-critical.conf`) ; dalle éteinte capot fermé par le compositeur (`dotfiles/*/hosts/<laptop>`) ;
 - polices de repli : `noto-fonts-cjk` (japonais, chinois, coréen ; ici les polices Microsoft le font), `noto-fonts-emoji` ;
 - partage d'écran sous Sway : `xdg-desktop-portal-wlr` choisit l'écran avec `slurp` ; portails de Sway fixés par
   `~/.config/xdg-desktop-portal/sway-portals.conf` (`dotfiles/xdg-desktop-portal/`) : `wlr` et `gtk`, jamais celui de Hyprland ;
@@ -359,8 +360,10 @@ activé après UFW (paquet `ufw`) : port 22 ouvert sur `zt+` seulement ; journal
 (`dotfiles/journald/`, rétention native de journald) et cache pacman limité à une version précédente (hook
 `dotfiles/pacman/hooks/90-qs-paccache.hook`, `paccache` de `pacman-contrib`).
 `python3 scripts/test-ssh-server.py` : provisioning isolé, services, UFW, journal et cache pacman simulés, sans privilège.
-Toute machine : règle udev du cache d'écriture des disques amovibles (`dotfiles/udev/`, `udevadm` de `systemd`) ;
-`python3 scripts/test-removable-writeback.py` (syntaxe par `udevadm verify`, installation simulée, sans privilège).
+Toute machine : règle udev du cache d'écriture des disques amovibles (`dotfiles/udev/60-qs-desktop-removable-writeback.rules`, `udevadm` de `systemd`),
+capot sur secteur et revérification au débranchement (`dotfiles/logind/60-qs-desktop-lid.conf`, `dotfiles/udev/60-qs-desktop-lid-ac.rules`, `busctl`),
+arrêt propre sur batterie critique (`dotfiles/upower/60-qs-desktop-critical.conf`) ;
+`python3 scripts/test-removable-writeback.py` et `python3 scripts/test-lid-power.py` (syntaxe par `udevadm verify`, installation simulée, sans privilège).
 `python3 scripts/test-ssh-desktop.py` : vrais fichiers SSH jetables, pseudo-terminal Python et
 connexions distantes simulées ; aucun accès réseau réel ni privilège requis.
 

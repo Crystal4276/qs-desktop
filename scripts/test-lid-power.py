@@ -34,7 +34,9 @@ with tempfile.TemporaryDirectory(prefix='qs-lid-power-test-') as tmp:
     for name, body in {
         'sudo': 'echo "sudo $*" >> "$TEST_ROOT/calls"\nexec env "$@"',
         'udevadm': 'echo "udevadm $*" >> "$TEST_ROOT/calls"',
-        'systemctl': 'echo "systemctl $*" >> "$TEST_ROOT/calls"\n[[ "$1" == is-active ]] && exit 0\nexit 0',
+        'systemctl': 'echo "systemctl $*" >> "$TEST_ROOT/calls"\n'
+                     'if [[ "$1" == is-active ]]; then [[ "${UPOWER_ACTIVE:-1}" == 1 ]]; exit $?; fi\n'
+                     'exit 0',
         'install': 'args=()\nwhile (( $# )); do case "$1" in -o|-g) shift 2;; *) args+=("$1"); shift;; esac; done\n'
                    'exec /usr/bin/install "${args[@]}"',
     }.items():
@@ -42,9 +44,10 @@ with tempfile.TemporaryDirectory(prefix='qs-lid-power-test-') as tmp:
         file.write_text('#!/bin/bash\n' + body + '\n')
         file.chmod(0o755)
 
-    env = dict(os.environ, TEST_ROOT=tmp, PATH=str(root / 'bin') + ':' + os.environ['PATH'])
+    base_env = dict(os.environ, TEST_ROOT=tmp, PATH=str(root / 'bin') + ':' + os.environ['PATH'])
 
-    def run(*args):
+    def run(*args, upower_active=True):
+        env = dict(base_env, UPOWER_ACTIVE='1' if upower_active else '0')
         result = subprocess.run(['bash', str(helper), *args], env=env, capture_output=True, text=True)
         assert result.returncode == 0, result.stdout + result.stderr
 
@@ -53,11 +56,11 @@ with tempfile.TemporaryDirectory(prefix='qs-lid-power-test-') as tmp:
         (root / 'calls').unlink(missing_ok=True)
         return text
 
-    # Dry-run : aucune écriture ni appel sudo.
+    # Dry-run : aucune écriture, aucun état créé ni appel sudo.
     run('--dry-run', 'lid')
     run('--dry-run', 'upower-critical')
     c = calls()
-    assert 'sudo ' not in c and not t_lid.exists() and not t_rule.exists() and not t_upower.exists()
+    assert 'sudo ' not in c and not t_lid.exists() and not t_rule.exists() and not t_upower.exists() and not (root / 'state').exists()
 
     # Installation : fichiers copiés, logind/udev/upower relus.
     run('lid')
@@ -67,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='qs-lid-power-test-') as tmp:
     assert 'systemctl kill -s HUP systemd-logind.service' in c
     assert 'udevadm control --reload' in c
 
-    run('upower-critical')
+    run('upower-critical', upower_active=True)
     c = calls()
     assert t_upower.read_text() == (REPO / UPOWER_CONF).read_text()
     assert 'systemctl restart upower.service' in c
@@ -78,12 +81,47 @@ with tempfile.TemporaryDirectory(prefix='qs-lid-power-test-') as tmp:
     c = calls()
     assert 'udevadm' not in c and 'kill -s HUP' not in c and 'restart upower.service' not in c
 
-    # Retrait complet : fichiers supprimés, services rechargés.
-    run('uninstall')
+    # Mise à jour partielle : seule la règle udev change (pas de HUP à logind).
+    (root / LID_RULE).write_text((REPO / LID_RULE).read_text() + '# rule-changed\n')
+    run('lid')
     c = calls()
-    assert not t_lid.exists() and not t_rule.exists() and not t_upower.exists()
-    assert 'udevadm control --reload' in c
-    assert 'systemctl kill -s HUP systemd-logind.service' in c
+    assert t_rule.read_text().endswith('# rule-changed\n')
+    assert 'udevadm control --reload' in c and 'kill -s HUP' not in c
+
+    # Mise à jour partielle : seule la conf logind change (pas de reload udev).
+    (root / LID_CONF).write_text((REPO / LID_CONF).read_text() + '# lid-changed\n')
+    run('lid')
+    c = calls()
+    assert t_lid.read_text().endswith('# lid-changed\n')
+    assert 'systemctl kill -s HUP systemd-logind.service' in c and 'udevadm' not in c
+
+    # Mise à jour UPower avec service inactif : fichier mis à jour, pas de restart ni échec set -e.
+    (root / UPOWER_CONF).write_text((REPO / UPOWER_CONF).read_text() + '# upower-inactive\n')
+    run('upower-critical', upower_active=False)
+    c = calls()
+    assert t_upower.read_text().endswith('# upower-inactive\n')
+    assert 'restart upower.service' not in c
+
+    # Mise à jour UPower avec service actif : restart déclenché.
+    (root / UPOWER_CONF).write_text((REPO / UPOWER_CONF).read_text() + '# upower-active\n')
+    run('upower-critical', upower_active=True)
+    c = calls()
+    assert t_upower.read_text().endswith('# upower-active\n')
     assert 'systemctl restart upower.service' in c
 
-print('PASS capot/secteur (udev + logind) et batterie critique (UPower) : syntaxe, simulation, installation, idempotence, retrait')
+    # Retrait avec upower inactif : pas de restart ni échec.
+    run('uninstall', upower_active=False)
+    c = calls()
+    assert not t_lid.exists() and not t_rule.exists() and not t_upower.exists()
+    assert 'udevadm control --reload' in c and 'systemctl kill -s HUP systemd-logind.service' in c
+    assert 'restart upower.service' not in c
+
+    # Réinstallation avec upower inactif puis retrait avec upower actif.
+    run('upower-critical', upower_active=False)
+    c = calls()
+    assert t_upower.exists() and 'restart upower.service' not in c
+    run('uninstall', upower_active=True)
+    c = calls()
+    assert not t_upower.exists() and 'systemctl restart upower.service' in c
+
+print('PASS capot/secteur (udev + logind) et batterie critique (UPower) : syntaxe, simulation, installation, idempotence, mises à jour partielles, upower inactif/actif, retrait')

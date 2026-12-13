@@ -2,4 +2,4 @@
 # pas power_supply. Si le dock coupe l'écran avant que l'EC/UCSI ne passe AC à 0, button_recheck() voit encore le secteur
 # puis ne se relance plus. Cette lecture D-Bus réveille sa boucle dès online=0 pour qu'il revérifie le capot nativement.
 # Installé par scripts/system-setup.sh (étape système d'install.sh).
-ACTION=="change", SUBSYSTEM=="power_supply", ATTR{type}=="Mains|USB*", ATTR{online}=="0", RUN+="/usr/bin/busctl --timeout=2 get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager OnExternalPower"
+ACTION=="change", SUBSYSTEM=="power_supply", ATTR{type}=="Mains|USB*", ATTR{online}=="0", TEST=="/run/dbus/system_bus_socket", RUN+="/usr/bin/busctl --timeout=2 get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager OnExternalPower"
