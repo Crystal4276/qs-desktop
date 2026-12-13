@@ -1,7 +1,7 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash
 # Helper root du mode veille/hibernation (installé hors dépôt en /usr/local/lib/qs-desktop/sleep-mode par scripts/hibernate-setup.sh).
 # Autorisé via polkit (dotfiles/polkit/org.qs-desktop.sleep-mode.policy) pour la seule action `set <mode> <délai>`.
-# Écrit les deux drop-ins natifs systemd (logind + sleep) et recharge logind par SIGHUP si HandleLidSwitch change.
+# Écrit les deux drop-ins natifs systemd (sleep puis logind) et recharge logind par SIGHUP si HandleLidSwitch change.
 set -euo pipefail
 
 usage() { echo 'Usage : sleep-mode set <suspend|suspend-then-hibernate> <30min|1h|2h|4h|8h>' >&2; exit 2; }
@@ -14,7 +14,7 @@ if [[ ${1:-} == --root ]]; then
         exit 1
     fi
     [[ $# -ge 2 && -n $2 && $2 != / ]] || usage
-    root=$(realpath -m "$2")
+    root=$(realpath -m -- "$2")
     [[ $root != / ]] || usage
     shift 2
 else
@@ -71,9 +71,9 @@ sleep_content="# Délai avant hibernation pour suspend-then-hibernate (piloté p
 HibernateDelaySec=$delay
 HibernateOnACPower=no"
 
+write_dropin "$sleep_dropin" "$sleep_content"
 write_dropin "$logind_dropin" "$logind_content"
 logind_changed=$write_changed
-write_dropin "$sleep_dropin" "$sleep_content"
 
 if (( logind_changed )); then
     systemctl kill -s HUP systemd-logind.service

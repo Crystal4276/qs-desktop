@@ -19,7 +19,7 @@ usage() { echo 'Usage : hibernate-setup.sh [--dry-run] [--root DIR] [--swap-size
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) dry=true; shift ;;
-        --root) [[ $# -ge 2 && -n $2 && $2 != / ]] || usage; root=$(realpath -m "$2"); [[ $root != / ]] || usage; shift 2 ;;
+        --root) [[ $# -ge 2 && -n $2 && $2 != / ]] || usage; root=$(realpath -m -- "$2"); [[ $root != / ]] || usage; shift 2 ;;
         --swap-size) [[ $# -ge 2 && $2 =~ ^[1-9][0-9]*[GM]$ ]] || usage; swap_size=$2; shift 2 ;;
         *) break ;;
     esac
@@ -40,7 +40,14 @@ state_file="$state_dir/state"
 rebuild_flag="$state_dir/rebuild"
 
 tmp_dir=$(mktemp -d)
-trap 'rm -rf "$tmp_dir"' EXIT
+staged_file=""
+cleanup() {
+    rm -rf "$tmp_dir"
+    if [[ -n $staged_file ]]; then
+        priv rm -f "$staged_file" || true
+    fi
+}
+trap cleanup EXIT
 
 make_tmp() {
     mktemp "$tmp_dir/tmp.XXXXXX"
@@ -67,12 +74,19 @@ run() {
     fi
 }
 
-install_file() {    # source cible mode
-    if [[ -n $root ]]; then
-        run install -D -m "$3" "$1" "$2"
-    else
-        run install -D -o root -g root -m "$3" "$1" "$2"
+install_file() {    # source cible mode (remplacement atomique sur le même système de fichiers)
+    local src=$1 dst=$2 mode=$3 dir=${2%/*}
+    local staged="$dir/.qs-hibernate.$$.tmp"
+    if ! "$dry"; then
+        staged_file="$staged"
     fi
+    if [[ -n $root ]]; then
+        run install -D -m "$mode" "$src" "$staged"
+    else
+        run install -D -o root -g root -m "$mode" "$src" "$staged"
+    fi
+    run mv -f "$staged" "$dst"
+    staged_file=""
 }
 
 state_has() { [[ -f $state_file ]] && grep -qxF "$1" "$state_file"; }
@@ -110,8 +124,17 @@ has_uki_preset() {
     [[ -f ${presets[0]} ]] && grep -qE '^[[:space:]]*default_uki=' "${presets[@]}"
 }
 
-has_hook() {    # fichier hook
-    sed 's/#.*//' "$1" | awk '/^HOOKS=\(/{f=1} f{print} f&&/\)/{exit}' | grep -qw -- "$2"
+has_hook() {    # fichier hook (un seul awk, sans pipe/SIGPIPE, égalité exacte de jeton)
+    awk -v h="$2" '
+        { sub(/#.*/, "") }
+        /^HOOKS=\(/ { in_hooks = 1 }
+        in_hooks {
+            n = split($0, a, /[[:space:]()]+/)
+            for (i = 1; i <= n; i++) if (a[i] == h) found = 1
+            if ($0 ~ /\)/) in_hooks = 0
+        }
+        END { exit(found ? 0 : 1) }
+    ' "$1"
 }
 
 add_resume_hook() {
@@ -124,8 +147,10 @@ add_resume_hook() {
             code = $0; comment = ""
             idx = index(code, "#")
             if (idx > 0) { comment = substr(code, idx); code = substr(code, 1, idx - 1) }
-            if (code ~ /(^|[[:space:]\(])filesystems([[:space:]\)]|$)/) {
-                sub(/filesystems/, "filesystems resume", code)
+            if (match(code, /(^|[[:space:]\(])filesystems([[:space:]\)]|$)/)) {
+                seg = substr(code, RSTART, RLENGTH)
+                sub(/filesystems/, "filesystems resume", seg)
+                code = substr(code, 1, RSTART - 1) seg substr(code, RSTART + RLENGTH)
                 $0 = code comment
                 done = 1
             }
@@ -159,10 +184,14 @@ remove_resume_hook() {
                 else
                     code = substr(code, 1, RSTART - 1)
             }
-            while (match(code, /(^|\()resume[[:space:]]+/)) {
+            while (match(code, /(^|\()resume([[:space:]\)]|$)/)) {
                 head = substr(code, RSTART, 1)
                 prefix = (head == "(") ? "(" : ""
-                code = substr(code, 1, RSTART - 1) prefix substr(code, RSTART + RLENGTH)
+                tail = substr(code, RSTART + RLENGTH - 1, 1)
+                if (tail == ")")
+                    code = substr(code, 1, RSTART - 1) prefix ")" substr(code, RSTART + RLENGTH)
+                else
+                    code = substr(code, 1, RSTART - 1) prefix substr(code, RSTART + RLENGTH)
             }
             $0 = code comment
             if (code ~ /\)/) in_hooks = 0
@@ -173,7 +202,7 @@ remove_resume_hook() {
 }
 
 read_offset() {
-    priv filefrag -v "$1" | awk -F: '$1 ~ /^[[:space:]]*0$/ { gsub(/^[[:space:]]+/, "", $3); sub(/\.\..*/, "", $3); print $3; exit }'
+    priv filefrag -v "$1" | awk -F: '!done && $1 ~ /^[[:space:]]*0$/ { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $3); sub(/\.\..*/, "", $3); print $3; done = 1 }'
 }
 
 do_install() {
@@ -183,7 +212,7 @@ do_install() {
     [[ $root_fstype == ext4 ]] || { echo "Système de fichiers racine non pris en charge ($root_fstype ; ext4 requis)." >&2; exit 1; }
     [[ -f $mkinitcpio_conf ]] || { echo "$mkinitcpio_conf introuvable." >&2; exit 1; }
     has_uki_preset || { echo "Aucun preset UKI (default_uki=) trouvé dans $root/etc/mkinitcpio.d/." >&2; exit 1; }
-    ! has_hook "$mkinitcpio_conf" systemd || { echo "Initramfs systemd détecté dans $mkinitcpio_conf (hooks udev + resume requis)." >&2; exit 1; }
+    ! has_hook "$mkinitcpio_conf" systemd && has_hook "$mkinitcpio_conf" udev || { echo "Initramfs non pris en charge dans $mkinitcpio_conf (hooks udev + resume requis)." >&2; exit 1; }
     has_hook "$mkinitcpio_conf" filesystems || { echo "Hook filesystems introuvable dans $mkinitcpio_conf." >&2; exit 1; }
     [[ ! -L $fstab ]] || { echo "Lien symbolique refusé : $fstab" >&2; exit 1; }
 

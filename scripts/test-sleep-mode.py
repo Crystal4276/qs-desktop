@@ -134,8 +134,10 @@ def test_helper():
 
         sleep_dir.chmod(0o555)
         try:
-            res = run("--root", str(root), "set", "suspend-then-hibernate", "8h")
+            res = run("--root", str(root), "set", "suspend", "8h")
             assert res.returncode != 0, "should fail when sleep.conf.d is read-only"
+            assert calls() == "", "must not SIGHUP logind when sleep drop-in write fails"
+            assert "HandleLidSwitch=suspend-then-hibernate\n" in logind_f.read_text()
             assert "HibernateDelaySec=2h\n" in sleep_f.read_text()
             assert not list(sleep_dir.glob(".qs-sleep-mode.*"))
         finally:
@@ -182,7 +184,7 @@ def test_setup():
         # Refus si initramfs systemd (incompatible avec le hook busybox resume).
         (root / "etc/mkinitcpio.conf").write_text("HOOKS=(base systemd autodetect filesystems)\n")
         res = run_raw("install")
-        assert res.returncode != 0 and "systemd" in res.stderr, res.stderr
+        assert res.returncode != 0 and "udev" in res.stderr, res.stderr
         assert not (root / "swapfile").exists()
         (root / "etc/mkinitcpio.conf").write_text(orig_mkinitcpio)
 
@@ -230,6 +232,12 @@ def test_setup():
         assert "mkinitcpio -P" in calls()
         assert not (root / "var/lib/qs-desktop/hibernate/rebuild").exists()
 
+        # --dry-run uninstall : ne modifie rien et n'appelle aucune commande système.
+        run("--dry-run", "uninstall")
+        assert calls() == ""
+        assert (root / "swapfile").exists()
+        assert (root / "etc/cmdline.d/60-qs-desktop-resume.conf").exists()
+
         run("uninstall")
         c = calls()
         assert "mkinitcpio -P" in c and "swapoff" in c and "systemctl kill -s HUP systemd-logind.service" in c
@@ -241,15 +249,28 @@ def test_setup():
         assert not (root / "usr/share/polkit-1/actions/org.qs-desktop.sleep-mode.policy").exists()
         assert not (root / "etc/systemd/logind.conf.d/65-qs-desktop-sleep-mode.conf").exists()
         assert not (root / "etc/systemd/sleep.conf.d/60-qs-desktop-sleep.conf").exists()
+        assert not list((root / "etc").glob(".qs-hibernate.*.tmp"))
 
-        # Commentaires dans HOOKS : ignorés à l'ajout et préservés au retrait.
-        commented = "HOOKS=(\n  base udev # filesystems\n  encrypt filesystems # resume\n  fsck\n)\n"
-        (root / "etc/mkinitcpio.conf").write_text(commented)
+        # Commentaires dans HOOKS, fichier mkinitcpio.conf volumineux (>100 Ko), jetons à tirets et filefrag très fragmenté (anti-SIGPIPE).
+        padding = "# " + ("x" * 98 + "\n# ") * 1100 + "end\n"
+        tricky = padding + "HOOKS=(\n  base udev systemd-foo my-resume myfilesystems # filesystems\n  encrypt filesystems # resume\n  fsck\n)\n"
+        (root / "etc/mkinitcpio.conf").write_text(tricky)
+        (bin_dir / "filefrag").write_text(
+            '#!/usr/bin/env bash\n'
+            'echo "Filesystem type is: ef53"\n'
+            'echo " ext:     logical_offset:        physical_offset: length:   expected: flags:"\n'
+            'echo "   0:        0..    4095:  197270058.. 197274153:    4096:"\n'
+            'awk \'BEGIN { for (i = 1; i <= 2000; i++) printf "%4d: %8d..%8d: %10d..%10d:    4096:\\n", i, i*4096, i*4096+4095, 200000000+i*4096, 200000000+i*4096+4095 }\'\n'
+        )
+        (bin_dir / "filefrag").chmod(0o755)
         run("install")
-        assert "encrypt filesystems resume # resume" in (root / "etc/mkinitcpio.conf").read_text()
+        installed_mk = (root / "etc/mkinitcpio.conf").read_text()
+        assert "systemd-foo my-resume myfilesystems # filesystems" in installed_mk
+        assert "encrypt filesystems resume # resume" in installed_mk
+        assert (root / "etc/cmdline.d/60-qs-desktop-resume.conf").read_text() == "resume=/dev/mapper/root resume_offset=197270058\n"
         calls()
         run("uninstall")
-        assert (root / "etc/mkinitcpio.conf").read_text() == commented
+        assert (root / "etc/mkinitcpio.conf").read_text() == tricky
 
         pre_mkinitcpio = "MODULES=()\nHOOKS=(base udev encrypt filesystems resume fsck)\n"
         (root / "etc/mkinitcpio.conf").write_text(pre_mkinitcpio)
@@ -574,7 +595,7 @@ def test_qml_bench(shots_dir: Path | None):
                     if re.search(r"WARN|ERROR|TypeError|ReferenceError", line)
                     and not any(ok in line for ok in (
                         "Quickshell was built against Qt", "qt.qpa.services:", "xdg-desktop-portal",
-                        "atk-bridge:", "AT-SPI:", "qt.qpa.wayland.textinput:"
+                        "atk-bridge:", "AT-SPI:", "org.a11y.Bus", "qt.qpa.wayland.textinput:"
                     ))
                 ]
                 assert not bad_lines, "Unexpected QML warnings/errors:\n" + "\n".join(bad_lines)
