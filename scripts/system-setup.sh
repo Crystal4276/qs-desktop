@@ -8,7 +8,11 @@
 #                                                 profils d'énergie, Samba, libvirt), réseau « default » des VM démarré au boot,
 #                                                 hook pacman gardant 10_linux de GRUB désactivé (machine GRUB + UKI),
 #                                                 cache d'écriture borné des disques USB et cartes SD (removable-writeback),
-#                                                 capot fermé sur secteur sans mise en veille (logind)
+#                                                 capot fermé sur secteur sans mise en veille (logind + règle udev au débranchement),
+#                                                 arrêt propre sur batterie critique (UPower)
+#         system-setup.sh [--dry-run] lid         capot fermé sur secteur (logind) et revérification au débranchement (udev)
+#         system-setup.sh [--dry-run] upower-critical
+#                                                 arrêt propre (PowerOff) à 5 % de batterie au lieu de Sleep
 #         system-setup.sh [--dry-run] removable-writeback
 #                                                 règle udev : la fin d'une copie vers une clé suit l'écriture réelle
 #         system-setup.sh [--dry-run] cursor      curseur du thème copié pour l'écran de connexion (/usr/local/share/icons)
@@ -35,9 +39,11 @@ state=/var/lib/qs-desktop/system-setup
 registry="$state/registry"    # une ligne par changement : file <cible> <sauvegarde|->, group <groupe>, unit <service>, net <réseau>
 user="${USER:-$(id -un)}"
 if [[ $EUID -eq 0 ]]; then
-    # Commande ciblée également utilisable avec pkexec (une seule authentification).
-    [[ -n "${PKEXEC_UID:-}" && ( "${1:-}" == samba || ( "${1:-}" == --dry-run && "${2:-}" == samba ) ) ]] || {
-        echo 'À lancer en utilisateur ; seul samba accepte une exécution directe par pkexec.' >&2; exit 1;
+    # Commandes ciblées également utilisables avec pkexec (une seule authentification).
+    cmd_arg="${1:-}"
+    [[ "$cmd_arg" == --dry-run ]] && cmd_arg="${2:-}"
+    [[ -n "${PKEXEC_UID:-}" && "$cmd_arg" =~ ^(samba|lid|upower-critical)$ ]] || {
+        echo 'À lancer en utilisateur ; seules samba, lid et upower-critical acceptent une exécution directe par pkexec.' >&2; exit 1;
     }
     user="$(id -un "$PKEXEC_UID")"
 fi
@@ -340,18 +346,37 @@ do_removable_writeback() {
 }
 
 # Capot fermé sur secteur (chargeur, dock USB-C) : pas de veille. Le verrou d'Idle.qml ne suffit pas avec un dock : un écran
-# endormi qui coupe sa connexion (DP-MST) disparaît du compositeur et logind mettait alors le laptop en veille.
+# endormi qui coupe sa connexion (DP-MST) disparaît du compositeur et logind mettait alors le laptop en veille. Au débranchement
+# capot déjà fermé, logind ne surveille pas power_supply : la règle udev réveille sa boucle dès online=0 (button_recheck).
 lid_conf=/etc/systemd/logind.conf.d/60-qs-desktop-lid.conf
+lid_ac_rule=/etc/udev/rules.d/60-qs-desktop-lid-ac.rules
 do_lid() {
-    cmp -s "$repo/dotfiles/logind/60-qs-desktop-lid.conf" "$lid_conf" && { echo "= $lid_conf à jour"; return; }
+    local lid_changed="" udev_changed=""
+    cmp -s "$repo/dotfiles/logind/60-qs-desktop-lid.conf" "$lid_conf" || lid_changed=1
     install_file dotfiles/logind/60-qs-desktop-lid.conf "$lid_conf"
-    run systemctl kill -s HUP systemd-logind.service
+    [[ -z "$lid_changed" ]] || run systemctl kill -s HUP systemd-logind.service
+    cmp -s "$repo/dotfiles/udev/60-qs-desktop-lid-ac.rules" "$lid_ac_rule" || udev_changed=1
+    install_file dotfiles/udev/60-qs-desktop-lid-ac.rules "$lid_ac_rule"
+    [[ -z "$udev_changed" ]] || run udevadm control --reload
+}
+
+# Batterie critique : sans hibernation configurée, CriticalPowerAction=Auto laisse UPower choisir Sleep (s2idle via
+# logind.CanSleep()), d'où une coupure brutale à 2 %. PowerOff à 5 % arrête proprement avant perte d'alimentation.
+upower_critical_conf=/etc/UPower/UPower.conf.d/60-qs-desktop-critical.conf
+do_upower_critical() {
+    local changed=""
+    cmp -s "$repo/dotfiles/upower/60-qs-desktop-critical.conf" "$upower_critical_conf" || changed=1
+    install_file dotfiles/upower/60-qs-desktop-critical.conf "$upower_critical_conf"
+    if [[ -n "$changed" ]] && systemctl is-active --quiet upower.service; then
+        run systemctl restart upower.service
+    fi
 }
 
 do_install() {
     do_samba
     do_removable_writeback
     do_lid
+    do_upower_critical
 
     # Thème des applications Qt (Kvantum + Papirus via qt6ct) : lu à l'ouverture de session, Quickshell en hérite.
     if grep -qx 'QT_QPA_PLATFORMTHEME=qt6ct' /etc/environment 2>/dev/null; then
@@ -612,13 +637,15 @@ do_uninstall() {
         "$repo/scripts/intel-gpu-setup.sh" ${dry:+--dry-run} uninstall || echo "! Retrait des droits GPU Intel incomplet ; poursuite des autres étapes" >&2
     fi
     [[ -f "$registry" ]] || { echo "= rien à défaire ($registry absent)"; return; }
-    local kind target backup samba_changed="" systemd_changed="" journal_changed="" udev_changed="" logind_changed=""
+    local kind target backup samba_changed="" systemd_changed="" journal_changed="" udev_changed="" logind_changed="" upower_changed=""
     recorded file /etc/samba/smb.conf && samba_changed=1
     recorded file /etc/samba/smb.host.conf && samba_changed=1
     recorded file /etc/systemd/system/smb.service.d/50-qs-zerotier.conf && systemd_changed=1
     recorded file "$journal_conf" && journal_changed=1
     recorded file "$writeback_rule" && udev_changed=1
+    recorded file "$lid_ac_rule" && udev_changed=1
     recorded file "$lid_conf" && logind_changed=1
+    recorded file "$upower_critical_conf" && upower_changed=1
     # Ordre inverse de l'installation.
     while read -r kind target backup <&3; do
         case "$kind" in
@@ -644,6 +671,9 @@ do_uninstall() {
     [[ -z "$journal_changed" ]] || run systemctl reload systemd-journald.service
     [[ -z "$udev_changed" ]] || run udevadm control --reload
     [[ -z "$logind_changed" ]] || run systemctl kill -s HUP systemd-logind.service
+    if [[ -n "$upower_changed" ]] && systemctl is-active --quiet upower.service; then
+        run systemctl restart upower.service
+    fi
     if [[ -n "$samba_changed" ]] && systemctl is-active --quiet smb.service; then
         run systemctl restart smb.service
     fi
@@ -662,6 +692,8 @@ case "${1:-}" in
     samba) do_samba ;;
     ssh-server) do_ssh_server ;;
     client-retention) do_client_retention ;;
+    lid) do_lid ;;
+    upower-critical) do_upower_critical ;;
     removable-writeback) do_removable_writeback ;;
     install) do_install ;;
     chromium-extensions) do_chromium_extensions ;;

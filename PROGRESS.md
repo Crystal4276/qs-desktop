@@ -10,6 +10,34 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Laptop : veille fiable au débranchement du dock capot fermé et arrêt propre à batterie critique (2026-12-13)
+
+- Constat : après un débranchement du dock capot déjà fermé le 2026-12-10 à 17h46, le laptop est resté éveillé à ~4,5 W
+  pendant 4 h 47 jusqu'à 2 % (22h33), puis a subi une coupure brutale (`crash` dans `wtmp`, journaux système/utilisateur
+  corrompus, `/boot` non démonté).
+- Causes vérifiées :
+  1. `systemd-logind` (`src/login/logind.c`) ne surveille que `input`, `graphics` et `drm`, jamais `power_supply` : au
+     débranchement du dock USB-C capot déjà fermé, si les périphériques écran/USB disparaissent avant que l'EC/UCSI ne
+     passe `AC`/`ucsi-source-psy` à `online=0`, `button_recheck()` voit encore le secteur (`HandleLidSwitchExternalPower=ignore`)
+     puis ne se relance plus jamais.
+  2. `/etc/UPower/UPower.conf` (`CriticalPowerAction=Auto`, `PercentageAction=2.0`) : avec systemd 262 (`CanSleep()=yes`
+     via `SleepOperation`), UPower 1.91.5 résout `Auto` en `Sleep` (`s2idle`) sans hibernation configurée, d'où une coupure
+     brutale à 2 %.
+- Correctifs natifs (`scripts/system-setup.sh`, sous-commandes `lid` et `upower-critical`, intégrées à `install` et `uninstall`) :
+  - `dotfiles/udev/60-qs-desktop-lid-ac.rules` → `/etc/udev/rules.d/60-qs-desktop-lid-ac.rules` : dès qu'une alimentation
+    `Mains|USB*` passe à `online=0`, une lecture D-Bus (`busctl --timeout=2 get-property … OnExternalPower`) réveille la boucle
+    de `systemd-logind` et déclenche `button_recheck()`.
+  - `dotfiles/upower/60-qs-desktop-critical.conf` → `/etc/UPower/UPower.conf.d/60-qs-desktop-critical.conf` :
+    `PercentageCritical=10.0`, `PercentageAction=5.0`, `CriticalPowerAction=PowerOff`.
+  - Documentation mise à jour : `docs/ARCHITECTURE.md` § 7.13.1.
+- Vérifié : `udevadm verify`, `python3 scripts/test-lid-power.py` PASS, `python3 scripts/test-removable-writeback.py` PASS,
+  `python3 scripts/test-install.py` (`0 échec(s)`). Appliqué sur le laptop via `pkexec` : `udevadm test --action=change`
+  correspond bien sur `online=0` (`ucsi-source-psy-USBC000:001`) et reste muet sur `online=1` (`AC`) ; `upower -d` affiche
+  `critical-action: PowerOff` sans erreur dans `journalctl -u upower` ; bureau vivant (`scripts/desktop.sh pid`) et verrous
+  Quickshell intacts.
+- À tester à la main : débrancher le dock capot déjà fermé, vérifier la mise en veille effective (journal `systemd-logind` et
+  `PM: suspend entry`).
+
 ## Dépendances de développement : ajout de `nodejs` (2026-12-13)
 
 - `nodejs` installé sur le laptop et ajouté à `deps/apps.txt` (section « Développement, IA ») ainsi qu'à `deps/README.md`, afin

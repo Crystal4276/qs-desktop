@@ -671,7 +671,12 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
 - Veille : **logind** (capot fermé → veille sur batterie ; ignoré sur secteur, chargeur ou dock USB-C, par
   `HandleLidSwitchExternalPower=ignore`, `dotfiles/logind/`, étape système d'`install.sh` ; ignoré avec un écran externe ;
   30 s de répit après un réveil ; veille aussi au retrait du dernier externe capot fermé sur batterie, ou du secteur capot
-  fermé). Verrouillage avant veille : § 7.13.
+  fermé). Comme `logind` ne surveille pas le sous-système `power_supply`, la règle udev `dotfiles/udev/60-qs-desktop-lid-ac.rules`
+  réveille sa boucle par une lecture D-Bus dès que le secteur/USB-C passe à `online=0` (débranchement du dock ou chargeur capot
+  déjà fermé) afin de déclencher sa revérification native du capot (`button_recheck`). Verrouillage avant veille : § 7.13.
+- Batterie critique : `dotfiles/upower/60-qs-desktop-critical.conf` (étape système d'`install.sh`) fixe `CriticalPowerAction=PowerOff`
+  à 5 % (`PercentageCritical=10.0`, `PercentageAction=5.0`) : sans hibernation configurée, la valeur `Auto` d'UPower 1.91+ choisissait
+  `Sleep` (`s2idle` via `logind.CanSleep()`), entraînant une coupure brutale à 2 %.
 - Un écran éteint par la veille a son connecteur détaché (sysfs `enabled`, vérifié sous Hyprland) : logind ne voit plus
   l'externe et mettrait en veille un laptop branché capot fermé. `Idle.qml` bloque donc `handle-lid-switch` tant qu'un écran
   externe est **actif** dans `Compositor.outputs` (veille des écrans comprise ; connecteurs `DP`/`HDMI`/`DVI`/`VGA`, ceux que
