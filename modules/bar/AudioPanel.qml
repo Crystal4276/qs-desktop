@@ -6,8 +6,8 @@ import qs.config
 import qs.services
 
 // Panneau audio (ton choix du 2026-10-16 : remplace pavucontrol au clic droit sur le volume) : interrupteur du son (muet),
-// sortie et entrée par défaut en carte avec leur volume, niveau capté par chaque entrée (2026-10-26), volume par application ;
-// réglages avancés dans pavucontrol.
+// sortie et entrée par défaut en carte avec leur volume, clients multiroom Snapcast si actifs, niveau capté par chaque entrée
+// (2026-10-26), volume par application ; réglages avancés dans pavucontrol.
 Panel {
     id: root
 
@@ -17,6 +17,31 @@ Panel {
     onSwitchToggled: checked => {
         if (Audio.muted === checked)
             Audio.toggleMute();
+    }
+    onVisibleChanged: if (visible) Snapcast.refresh()
+
+    // Si une pièce focalisée passe hors ligne ou disparaît, rend le focus au cadre (Échap, flèches).
+    function restoreFocus(): void {
+        if (!root.pinned)
+            return;
+        for (let a = root.frameItem.focusedItem; a; a = a.parent)
+            if (a === root.frameItem)
+                return;
+        root.frameItem.forceActiveFocus();
+    }
+
+    Connections {
+        target: Snapcast
+        function onClientIdsChanged() {
+            Qt.callLater(root.restoreFocus);
+        }
+    }
+
+    Timer {
+        running: root.visible && Snapcast.available
+        interval: 2000
+        repeat: true
+        onTriggered: Snapcast.refresh()
     }
 
     function appName(node: PwNode): string {
@@ -37,6 +62,87 @@ Panel {
 
     AudioDevices {
         withVolume: true
+    }
+
+    // --- Multiroom (Snapcast) ---
+    PanelSection {
+        visible: Snapcast.clientIds.length > 0
+        text: Snapcast.playing ? "Multiroom · Playing" : "Multiroom"
+    }
+
+    PanelCard {
+        visible: Snapcast.clientIds.length > 0
+
+        Repeater {
+            model: ScriptModel {
+                values: Snapcast.clientIds
+            }
+
+            ColumnLayout {
+                id: room
+
+                required property string modelData
+                readonly property var client: Snapcast.byId[modelData] ?? null
+                readonly property bool online: client?.connected ?? false
+                readonly property bool muted: client?.muted ?? false
+
+                onOnlineChanged: if (!online) Qt.callLater(root.restoreFocus)
+                visible: client !== null
+                Layout.fillWidth: true
+                spacing: Theme.levelMeter.gap
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.panel.spacing
+
+                    StatusIcon {
+                        icon: Theme.audio.speakersIcon
+                        online: room.online
+                        borderColor: Theme.panel.card
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: room.client?.name ?? ""
+                        textFormat: Text.PlainText
+                        font.family: Theme.font.text
+                        font.pixelSize: Theme.panel.fontSize
+                        color: room.online && !room.muted ? Theme.panel.accent : Theme.panel.text
+                        elide: Text.ElideRight
+                    }
+
+                    PanelSection {
+                        visible: !room.online
+                        Layout.fillWidth: false
+                        text: "Offline"
+                    }
+
+                    PanelSwitch {
+                        visible: room.online
+                        checked: !room.muted
+                        onToggled: checked => Snapcast.setMuted(room.modelData, !checked)
+                    }
+                }
+
+                RowLayout {
+                    visible: room.online
+                    Layout.fillWidth: true
+                    spacing: Theme.panel.spacing
+
+                    VolumeSlider {
+                        Layout.fillWidth: true
+                        inset: Theme.slider.knobSize / 2
+                        value: (room.client?.percent ?? 0) / 100
+                        onMoved: v => Snapcast.setVolume(room.modelData, Math.round(v * 100))
+                    }
+
+                    PercentLabel {
+                        opacity: room.muted ? Theme.panel.disabledOpacity : 1
+                        value: (room.client?.percent ?? 0) / 100
+                    }
+                }
+            }
+        }
     }
 
     // --- Entrée ---
