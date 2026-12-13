@@ -46,6 +46,12 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     → `10:48:47`, `suspend_stats/success=1`, `slp_s0_residency_usec=44,08 s` en `S0i2.1` sur `pmc0`/`pmc1`, soit ~94 % de
     sommeil matériel profond, 0 réveil spontané) ; réveil propre au rebranchement, écran `DP-8` et verrous Quickshell rétablis ;
     `systemd-logind` remis en niveau `info`.
+- **Revue de code en boucle (2 passes, sous-agent `code-reviewer` à contexte frais)** :
+  - Passe 1 : 0 critique, 3 importants (`deps/README.md` et `deps/arch-pacman.txt`, mentions dans `install.sh` et `README.md`,
+    couverture de `scripts/test-lid-power.py` sur `upower` inactif et mises à jour partielles) + 2 mineurs (`sed -n '5,34p'`
+    dans `system-setup.sh`, garde `TEST=="/run/dbus/system_bus_socket"` dans `60-qs-desktop-lid-ac.rules`). Tous corrigés,
+    règle udev resynchronisée sur le laptop via `pkexec`, `test-lid-power.py` et `test-install.py` (`0 échec(s)`) verts.
+  - Passe 2 (`d9ddd9c..101ad56`) : **APPROVE** — 0 critique, 0 important, 2 remarques négligeables (arrêt).
 
 ## Dépendances de développement : ajout de `nodejs` (2026-12-13)
 
