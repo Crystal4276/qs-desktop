@@ -20,23 +20,33 @@ Singleton {
     property int _statusRev: 0
     property bool _refreshPending: false
     property var _statusXhr: null
-    property var _inFlight: Object.create(null)   // id → { xhr, ticks }
+    property var _inFlight: Object.create(null)   // id → { xhr, ticks, aborted }
     property var _queued: Object.create(null)     // id → { percent, muted }
 
     function _abort(entry: var): void {
-        if (!entry?.xhr)
+        if (!entry)
+            return;
+        entry.aborted = true;
+        if (!entry.xhr)
             return;
         entry.xhr.onreadystatechange = null;
         entry.xhr.abort();
+        entry.xhr = null;
     }
 
-    function _post(method: string, params: var, onDone: var): var {
+    // Snapserver 0.35 renvoie parfois un HTTP 200 vide sur une connexion keep-alive réutilisée par Qt : un seul nouvel essai.
+    function _post(entry: var, method: string, params: var, onDone: var, retried: bool): void {
         const xhr = new XMLHttpRequest();
+        entry.xhr = xhr;
         xhr.open("POST", url);
         xhr.setRequestHeader("Content-Type", "application/json");
         xhr.onreadystatechange = () => {
-            if (xhr.readyState !== XMLHttpRequest.DONE)
+            if (xhr.readyState !== XMLHttpRequest.DONE || entry.aborted || entry.xhr !== xhr)
                 return;
+            if (xhr.status === 200 && xhr.responseText === "" && !retried) {
+                _post(entry, method, params, onDone, true);
+                return;
+            }
             let data = null;
             if (xhr.status === 200) {
                 try {
@@ -48,7 +58,6 @@ Singleton {
             onDone(ok, data);
         };
         xhr.send(JSON.stringify({ jsonrpc: "2.0", id: ++_reqId, method, params }));
-        return xhr;
     }
 
     function _clear(): void {
@@ -77,10 +86,10 @@ Singleton {
         }
         _refreshPending = false;
         const rev = _statusRev;
-        const entry = { xhr: null, ticks: 0 };
+        const entry = { xhr: null, ticks: 0, aborted: false };
         _statusXhr = entry;
         _syncWatchdog();
-        entry.xhr = _post("Server.GetStatus", undefined, (ok, data) => {
+        _post(entry, "Server.GetStatus", undefined, (ok, data) => {
             if (_statusXhr !== entry)
                 return;
             _statusXhr = null;
@@ -96,7 +105,7 @@ Singleton {
                 _applyStatus(data.result?.server);
             if (retry)
                 refresh();
-        });
+        }, false);
     }
 
     function _sameClients(a: var, b: var, ids: var): bool {
@@ -174,10 +183,10 @@ Singleton {
             _queued[id] = volume;
             return;
         }
-        const entry = { xhr: null, ticks: 0 };
+        const entry = { xhr: null, ticks: 0, aborted: false };
         _inFlight[id] = entry;
         _syncWatchdog();
-        entry.xhr = _post("Client.SetVolume", { id, volume }, ok => {
+        _post(entry, "Client.SetVolume", { id, volume }, ok => {
             if (_inFlight[id] !== entry)
                 return;
             delete _inFlight[id];
@@ -191,7 +200,7 @@ Singleton {
                 if (!ok)
                     refresh();
             }
-        });
+        }, false);
     }
 
     function setVolume(id: string, percent: int): void {

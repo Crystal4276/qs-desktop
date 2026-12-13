@@ -48,6 +48,14 @@ class FakeSnapserver:
                     self.send_response(503)
                     self.end_headers()
                     return
+                if mode == "empty_body_once":
+                    with parent.lock:
+                        parent.mode = "ok"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if mode == "hang_status" and method == "Server.GetStatus":
                     time.sleep(5.2)
                     try:
@@ -425,6 +433,13 @@ def main():
         wait_for(lambda: state()["available"] and state()["byId"]["room-b"]["connected"], timeout=5)
         check("11-timeout-and-recovery", True)
 
+        # Check 13: Snapserver keep-alive empty HTTP 200 -> retried once transparently, card never vanishes!
+        srv.mode = "empty_body_once"
+        ipc("refresh")
+        time.sleep(0.25)
+        s_retry = state()
+        check("13-retry-empty-http-200", s_retry["available"] and len(s_retry["ids"]) == 2, s_retry)
+
         ipc("close")
         time.sleep(0.2)
         log = (work / "qs.log").read_text()
@@ -433,7 +448,7 @@ def main():
 
         if failures:
             raise SystemExit(f"{len(failures)} FAILED")
-        print("ALL 12 CHECKS PASSED!")
+        print("ALL 13 CHECKS PASSED!")
     finally:
         if shell:
             try:
