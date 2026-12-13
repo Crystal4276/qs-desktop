@@ -9,7 +9,7 @@ des dépôts, est installé par son script officiel (`https://claude.ai/install.
   synchronisation < 12 h, vingt candidats classés par débit ; service et timer hebdomadaire du paquet. Configuration via
   `scripts/system-setup.sh [--dry-run] reflector`, sauvegardes et retrait dans le même registre système.
 - `apps.txt` : applications de base, toujours installées (terminal, fichiers, navigateur, mail, documents, création,
-  multimédia minimal, Wine, virtualisation, Samba).
+  multimédia minimal, Wine, virtualisation, développement et IA — dont `nodejs` —, Samba).
 - `games.txt` : profil « jeux » (Steam, gamescope, Lutris, GameMode, Deluge) ; Steam vient du dépôt `multilib`, activé par `install.sh`.
 - `work.txt` : profil « travail » (paquets de DigitalMicrograph sous Wine ; son dépôt privé `DigitalMicrograph` est cloné par
   `install.sh`, son installation se lance à la main). Profil de la machine : clé `profile` de `hosts/<machine>.json`

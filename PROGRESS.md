@@ -10,6 +10,14 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Dépendances de développement : ajout de `nodejs` (2026-12-13)
+
+- `nodejs` installé sur le laptop et ajouté à `deps/apps.txt` (section « Développement, IA ») ainsi qu'à `deps/README.md`, afin
+  qu'`install.sh` l'installe automatiquement sur toute machine et que les tests unitaires JavaScript (dont ceux de l'extension
+  `mcp-thunderbird`) s'exécutent sans être ignorés.
+- Vérifié : `python3 scripts/test-install.py` (`0 échec`), `./install.sh --dry-run --no-system` reconnaît `nodejs` installé,
+  bureau réel vivant.
+
 ## Détection MIME pour `xdg-open` sous Sway et Hyprland (2026-12-12)
 
 - Bug signalé : certaines vidéos `.mp4` (en-tête ISO BMFF à *major brand* non standard, par ex. `ftypvr1d`) ouvertes depuis
