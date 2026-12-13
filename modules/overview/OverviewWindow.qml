@@ -8,8 +8,9 @@ import qs.services
 import qs.modules.bar
 import qs.modules.wallpaper
 
-// Vue d'ensemble (Super ; docs/superpowers/specs/2026-12-11-overview-design.md) : plein écran sur l'écran focalisé, par-dessus
-// les barres ; une colonne par écran dans l'ordre physique, ses espaces empilés (WorkspaceThumb), fenêtres à leur place (WindowThumb).
+// Vue d'ensemble (Super ; docs/superpowers/specs/2026-12-11-overview-design.md, 2026-12-13-overview-mosaic-design.md) : plein écran
+// sur l'écran focalisé, par-dessus les barres ; un groupe par écran dans l'ordre physique (1 colonne jusqu'à 3 espaces, sinon grille
+// adaptative remplie par colonnes), espaces (WorkspaceThumb) et fenêtres à leur place (WindowThumb).
 // Frappe : recherche (fenêtres non trouvées atténuées, sélection sur la première trouvée) ; Tab / Maj+Tab : suivante / précédente ;
 // flèches : la plus proche dans la direction ; Entrée ou clic : y aller ; glisser-déposer une fenêtre sur un autre espace : la déplacer
 // sans fermer la vue ; clic sur le vide d'un espace : l'afficher ; Échap, Super ou clic à côté : fermer. OverlayPopup : un seul popup,
@@ -50,9 +51,9 @@ OverlayPopup {
         return outputs.map((o, i) => n < 2 || !row ? "" : i === 0 ? T.left : i === n - 1 ? T.right : n === 3 ? T.center : `${T.center} ${i}`);
     }
 
-    // Une seule échelle pour toutes les miniatures : la plus grande qui fait tenir les colonnes côte à côte et chaque colonne
-    // (en-tête + espaces empilés) sous la recherche. { scale, top, columns: [{ label, x, width, workspaces: [{ number, x, y,
-    // width, height, output }] }] }, en px logiques de la vue.
+    // Une seule échelle pour toutes les miniatures : la plus grande qui fait tenir les groupes d'écrans côte à côte (1 colonne
+    // pour ≤ 3 espaces, sinon sous-colonnes optimisant l'échelle globale, remplies par colonnes) sous la recherche.
+    // { scale, top, columns: [{ label, x, width, workspaces: [{ number, x, y, width, height, output }] }] }, en px logiques.
     // Espaces de chaque écran : là où ils sont (un espace déplacé à la main suit son écran), sinon leur bloc (Outputs.blocks).
     // Clé texte intermédiaire (comme Outputs.blocksKey) : un changement d'espace courant ou de fenêtre sans déplacement d'espace
     // entre écrans ne recalcule ni `placed`, ni `layout`, ni les 18 délégués (même vue fermée).
@@ -92,41 +93,117 @@ OverlayPopup {
     onViewOutputChanged: if (opening || visible || showDelay.running) syncBackground()
     onLiveBgShownChanged: if (opening || visible || showDelay.running) syncBackground()
 
+    // Grilles canoniques (sans colonne vide) pour un écran de k espaces : ≤ 3 reste en 1 colonne (préserve 3/3/3),
+    // ≥ 4 énumère chaque nombre de sous-colonnes c = ceil(k / r) en gardant le plus petit r pour chaque c.
+    function canonicalGrids(k: int): var {
+        if (k <= 0)
+            return [];
+        if (k <= 3)
+            return [{ cols: 1, rows: k }];
+        const byCols = {};
+        for (let r = 1; r <= k; r++) {
+            const c = Math.ceil(k / r);
+            if (byCols[c] === undefined || r < byCols[c])
+                byCols[c] = r;
+        }
+        return Object.keys(byCols).map(Number).sort((a, b) => a - b).map(c => ({ cols: c, rows: byCols[c] }));
+    }
+
     readonly property var layout: {
         const T = Theme.overview;
-        const outs = outputs;
         const width = viewWidth, height = viewHeight;
-        if (outs.length === 0 || width <= 0 || height <= 0)
+        if (outputs.length === 0 || width <= 0 || height <= 0)
+            return { scale: 0, top: 0, columns: [] };
+        const items = outputs.map((o, i) => ({
+            output: o,
+            label: labels[i],
+            nums: (placed[o.name] ?? []).slice().sort((a, b) => a - b)
+        })).filter(item => item.nums.length > 0);
+        if (items.length === 0)
             return { scale: 0, top: 0, columns: [] };
         const top = T.margin + T.searchHeight + T.workspaceGap;
-        const headH = root.labels.some(l => l !== "") ? header.implicitHeight + T.workspaceGap : 0;
+        const headH = items.some(item => item.label !== "") ? header.implicitHeight + T.workspaceGap : 0;
         // Sous le dernier espace : la marge, ou la place de l'icône et du titre d'une fenêtre qui touche son bas.
         const bottom = Math.max(T.margin, T.iconSize / 2 + T.iconPadding + T.captionGap + caption.implicitHeight + 2 * T.pillPaddingV);
-        const workH = o => o.height > Theme.bar.exclusiveZone ? o.height - Theme.bar.exclusiveZone : o.height;
-        const totalWidth = outs.reduce((sum, o) => sum + o.width, 0);
-        let s = (width - 2 * T.margin - T.columnGap * (outs.length - 1)) / totalWidth;
-        for (const o of outs) {
-            const k = (placed[o.name] ?? []).length;
-            if (k > 0)
-                s = Math.min(s, (height - top - bottom - headH - T.workspaceGap * (k - 1)) / (k * workH(o)));
-        }
-        if (s <= 0)
+        const availW = width - 2 * T.margin;
+        const availH = height - top - bottom - headH;
+        if (availW <= 0 || availH <= 0)
             return { scale: 0, top: 0, columns: [] };
-        let x = (width - totalWidth * s - T.columnGap * (outs.length - 1)) / 2;
-        const columns = outs.map((o, i) => {
-            const w = Math.floor(o.width * s), h = Math.floor(workH(o) * s);
-            const column = {
-                label: labels[i],
-                x: Math.round(x),
-                width: w,
-                workspaces: (placed[o.name] ?? []).slice().sort((a, b) => a - b).map((n, j) => ({
-                    number: n, x: Math.round(x), y: top + headH + j * (h + T.workspaceGap), width: w, height: h, output: o
-                }))
+        const workH = o => o.height > Theme.bar.exclusiveZone ? o.height - Theme.bar.exclusiveZone : o.height;
+        let multiCount = 0;
+        const options = items.map(item => {
+            if (item.nums.length >= 4 && ++multiCount > 3) {
+                const c = Math.ceil(item.nums.length / 3);
+                return [{ cols: c, rows: Math.ceil(item.nums.length / c) }];
+            }
+            return canonicalGrids(item.nums.length);
+        });
+        let bestS = 0, bestCols = Infinity, bestChoice = null;
+        const current = new Array(items.length);
+        function search(idx, rawW, gapW, maxHScale, totalCols) {
+            if (idx === items.length) {
+                if (rawW <= 0)
+                    return;
+                const s = Math.min((availW - gapW) / rawW, maxHScale);
+                if (s > 0 && (s > bestS + 1e-6 || (Math.abs(s - bestS) <= 1e-6 && totalCols < bestCols))) {
+                    bestS = s;
+                    bestCols = totalCols;
+                    bestChoice = current.slice();
+                }
+                return;
+            }
+            const o = items[idx].output;
+            const wh = workH(o);
+            for (const g of options[idx]) {
+                const hScale = (availH - T.workspaceGap * (g.rows - 1)) / (g.rows * wh);
+                const nextH = Math.min(maxHScale, hScale);
+                if (nextH <= 0)
+                    continue;
+                current[idx] = g;
+                search(idx + 1, rawW + g.cols * o.width, gapW + T.workspaceGap * (g.cols - 1), nextH, totalCols + g.cols);
+            }
+        }
+        search(0, 0, T.columnGap * (items.length - 1), Infinity, 0);
+        if (!bestChoice || bestS <= 0)
+            return { scale: 0, top: 0, columns: [] };
+        const groups = items.map((item, i) => {
+            const o = item.output;
+            const g = bestChoice[i];
+            const w = Math.floor(o.width * bestS), h = Math.floor(workH(o) * bestS);
+            return {
+                output: o, label: item.label, nums: item.nums, cols: g.cols, rows: g.rows, w: w, h: h,
+                width: g.cols * w + (g.cols - 1) * T.workspaceGap,
+                height: g.rows * h + (g.rows - 1) * T.workspaceGap
             };
-            x += w + T.columnGap;
+        });
+        const totalW = groups.reduce((sum, g) => sum + g.width, 0) + T.columnGap * (groups.length - 1);
+        const maxH = groups.reduce((m, g) => Math.max(m, g.height), 0);
+        const gridTop = top + headH + Math.max(0, Math.floor((availH - maxH) / 2));
+        const headerY = headH > 0 ? gridTop - headH : top;
+        let x = (width - totalW) / 2;
+        const columns = groups.map(g => {
+            const gx = Math.round(x);
+            const column = {
+                label: g.label,
+                x: gx,
+                width: g.width,
+                workspaces: g.nums.map((n, j) => {
+                    const col = Math.floor(j / g.rows);
+                    const row = j % g.rows;
+                    return {
+                        number: n,
+                        x: gx + col * (g.w + T.workspaceGap),
+                        y: gridTop + row * (g.h + T.workspaceGap),
+                        width: g.w,
+                        height: g.h,
+                        output: g.output
+                    };
+                })
+            };
+            x += g.width + T.columnGap;
             return column;
         });
-        return { scale: s, top: top, columns: columns };
+        return { scale: bestS, top: headerY, columns: columns };
     }
 
     // Fenêtres placées, dans l'ordre de Tab (colonne, espace, haut puis gauche), mappées depuis l'emprise utile de l'espace

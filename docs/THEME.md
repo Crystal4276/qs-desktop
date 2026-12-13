@@ -140,8 +140,8 @@ Hyprland. Icônes d’applications de 32 px. Les lignes gardent 10 px entre le c
 ## 5b. Vue d'ensemble des fenêtres
 
 `Theme.overview` (valeurs choisies ensemble le 2026-12-11 sur maquette) : fond d'écran flouté (`MultiEffect`, rayon 64) sous un voile
-`crust` à 55 % ; marges 48 px (bord), 40 px (colonnes), 24 px (espaces). Recherche : pilule 640 × 48, `base` à 90 %, bord `surface1`,
-Inter `launcherPt`. En-têtes de colonnes : Inter 14 px gras, majuscules espacées, `overlay1`. Miniature d'espace : rayon 16, bord
+`crust` à 55 % ; marges 48 px (bord), 40 px (entre écrans), 24 px (entre espaces d'un même écran, en X et en Y). Disposition adaptative par écran (2026-12-13) : 1 colonne jusqu'à 3 espaces (`terrier` 3/3/3 inchangé), découpage en sous-colonnes maximisant l'échelle globale dès 4 espaces (1 écran → 3×3, 2 écrans 6/3 → 2×3 + 1×3), remplissage par colonnes (haut → bas, puis gauche → droite), mosaïque centrée horizontalement et verticalement dans l'espace utile. Recherche : pilule 640 × 48, `base` à 90 %, bord `surface1`,
+Inter `launcherPt`. En-têtes de groupes d'écrans (centrés sur toute la largeur du groupe, à `workspaceGap` au-dessus de la 1re rangée) : Inter 14 px gras, majuscules espacées, `overlay1`. Miniature d'espace : rayon 16, bord
 2 px `surface0`, ombre noire 50 % flou 24 ; pastille du glyphe d'espace (`Theme.icon.workspaces[Settings.profile]`, Symbols Nerd Font Mono 24 px centré sur sa boîte d'encre, marge interne `iconPadding`, bordure 1 px `overlay1`, circulaire de diamètre fixe 38 px) sur fond `crust`
 opaque : glyphe `green` (`panel.accent`) pour l'espace affiché sur chaque écran, `text` pour les autres. Fenêtre : rayon 8 (rayon 16 si pavée seule), ombre ; survol ou sélection : cadre vert 2 px, échelle 1,03 (1 si seule) ; espace vide : fond d'écran seul, bord vert 2 px au survol ; espace occupé : fenêtres seules sans fond d'écran ni bande de barre ; non
 trouvée : opacité 0,25. Icône 40 px sur carré `surface0` de rayon 10 ; titre Inter 16 pt sur `crust` à 90 %. Tuile (Sway, espace

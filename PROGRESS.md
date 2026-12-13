@@ -7,8 +7,24 @@
 - Contrôle des commits sortants et vérification GitHub. Les journaux publics décrivent le
   résultat des validations. Les diagnostics bruts sont conservés localement.
 
-État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
+Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
+
+## Vue d'ensemble : mosaïque adaptative par écran (2026-12-13)
+
+- Ta demande : sur un écran seul (laptop ou dock capot fermé), l'empilement strict d'une colonne par écran écrasait les 9 espaces en une ligne verticale de ~90 px de haut ; passer en mosaïque qui optimise l'espace tout en gardant les 9 espaces affichés, remplis **par colonnes** (`1 4 7 / 2 5 8 / 3 6 9`).
+- Spec et plan : `docs/superpowers/specs/2026-12-13-overview-mosaic-design.md` et `docs/superpowers/plans/2026-12-13-overview-mosaic.md`.
+- `modules/overview/OverviewWindow.qml` (`canonicalGrids`, `layout`) :
+  - Tout écran portant 1 à 3 espaces conserve 1 colonne (`terrier` 3/3/3 et configs 4+ écrans inchangés au pixel près).
+  - Tout écran portant ≥ 4 espaces énumère ses grilles canoniques sans colonne vide (`cols = ceil(k / r)`) et retient la combinaison qui maximise l'échelle globale `s` (départage à `1e-6` sur le plus petit nombre total de sous-colonnes) : 1 écran (9) → **3×3**, laptop 2 écrans `6 / 3` → **2×3 + 1×3**, 2 écrans asymétriques `5 / 4` → **2×3 + 1×4** ou **2×3 + 2×2** selon les proportions.
+  - Remplissage par colonnes (`col = floor(j / r)`, `row = j % r`), écarts existants de `Theme.qml` (`workspaceGap` 24 px intra-écran H/V, `columnGap` 40 px entre écrans, aucune nouvelle valeur de thème), en-têtes `LEFT`/`RIGHT` centrés sur toute la largeur du groupe, mosaïque et en-têtes centrés verticalement dans la zone utile.
+- `modules/overview/Overview.qml` (`rects()`) : ajout de `headerY` et `columns` pour la vérification automatisée ; `docs/THEME.md` § 5b mis à jour.
+- Revue indépendante (`code-reviewer`, contexte frais) : 3 points importants reproduits puis corrigés (un écran actif à 0 espace n'est plus compté dans `layout`, évitant une colonne fantôme et un rétrécissement de 12 % ; assertion du cas `k = 0` renforcée sur `workspace_output`, `len(columns) == 1` et hauteur pleine échelle `> 360 px` ; centrage vertical de `headerY > 120` et largeur d'en-tête `Center` vérifiés sur le cas `2/4/3` limité en largeur).
+- Vérifié :
+  - `scripts/test-overview.py sway` (**63/63 PASS**, 0 nouvel avertissement) : 3 écrans `3/3/3` inchangés, déplacement `2/4/3` en `2×2`, 2 écrans `6/3` en `2×3 + 1×3`, écran secondaire à 0 espace sans `NaN`, 1 écran `1920×1200` en `3×3` + glisser-déposer entre colonnes, captures vérifiées ;
+  - `scripts/test-overview.py hyprland` (**69/69 PASS**, 0 nouvel avertissement) : 2 écrans `3440×1440@1 + 2560×1440@1.5` (`5/4`) en `2×3 + 1×4` avec départage `totalCols` et en-tête `LEFT` centré, capture vérifiée ;
+  - bureau réel (Hyprland sur `DP-8` 1920×1200, 1 écran) rechargé à chaud au même PID sans avertissement (`543 × 321 px` par miniature au lieu de `154 × 91 px`, `missingPreviews: []`, capture `.shots/overview-mosaic-real.png`).
+- À tester à la main : Super sur 1 écran (laptop seul / dock capot fermé) et en 2 écrans capot ouvert (`6 / 3`), navigation clavier (`Tab`, flèches) et glisser-déposer entre colonnes.
 
 ## Luminosité masquée quand la dalle interne est désactivée / capot fermé (2026-12-13)
 

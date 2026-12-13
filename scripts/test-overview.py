@@ -247,6 +247,34 @@ try:
     check("Super seul : vue ouverte", is_open())
     time.sleep(.8)
     shoot("open")
+    open_data = view()
+    by_ws = {w["number"]: w for w in open_data["workspaces"]}
+    if kind == "sway":
+        # 3 écrans (3/3/3) : 1 colonne par écran (inchangé), écarts 40 px inter-écrans et 24 px intra-écran.
+        cols_ok = (len(open_data["columns"]) == 3
+                   and [col["label"] for col in open_data["columns"]] == ["Left", "Center", "Right"]
+                   and all(by_ws[a]["x"] == by_ws[b]["x"] for a, b in ((4, 5), (5, 6), (1, 2), (2, 3), (7, 8), (8, 9)))
+                   and by_ws[1]["x"] - (by_ws[4]["x"] + by_ws[4]["width"]) == 40
+                   and by_ws[7]["x"] - (by_ws[1]["x"] + by_ws[1]["width"]) == 40
+                   and all(by_ws[b]["y"] - (by_ws[a]["y"] + by_ws[a]["height"]) == 24 for a, b in ((4, 5), (1, 2), (7, 8))))
+        check("3 écrans (3/3/3) : 1 colonne par écran inchangée", cols_ok,
+              f"cols={open_data['columns']} x={{n: by_ws[n]['x'] for n in range(1, 10)}}")
+    else:
+        # Hyprland 2 écrans (3440x1440@1 + 2560x1440@1.5, 5/4) : écran 1 en 2×3 par colonnes, écran 2 en 1×4 (départage totalCols).
+        w1, h1 = by_ws[1]["width"], by_ws[1]["height"]
+        h2_ok = (len(open_data["columns"]) == 2
+                 and [col["label"] for col in open_data["columns"]] == ["Left", "Right"]
+                 and by_ws[1]["x"] == by_ws[2]["x"] == by_ws[3]["x"]
+                 and by_ws[4]["x"] == by_ws[5]["x"] == by_ws[1]["x"] + w1 + 24
+                 and by_ws[1]["y"] == by_ws[4]["y"] and by_ws[2]["y"] == by_ws[5]["y"]
+                 and by_ws[2]["y"] - (by_ws[1]["y"] + h1) == 24
+                 and by_ws[6]["x"] == by_ws[7]["x"] == by_ws[8]["x"] == by_ws[9]["x"]
+                 and by_ws[6]["x"] - (by_ws[4]["x"] + w1) == 40
+                 and open_data["columns"][0]["x"] == by_ws[1]["x"]
+                 and abs(open_data["columns"][0]["width"] - (2 * w1 + 24)) <= 1
+                 and 0 < by_ws[1]["y"] - open_data["headerY"] < 60)
+        check("2 écrans Hyprland (5/4) : 2×3 par colonnes + 1×4 et en-tête centré", h2_ok,
+              f"cols={open_data['columns']} headerY={open_data['headerY']} ws={[(n, by_ws[n]['x'], by_ws[n]['y'], by_ws[n]['width'], by_ws[n]['height']) for n in range(1, 10)]}")
     super_combo()
     check("Super à nouveau : vue fermée", not is_open())
     super_combo("w")
@@ -722,15 +750,119 @@ try:
         key("esc"); time.sleep(.3)
         c("dispatch", 'hl.dsp.window.pseudo()'); time.sleep(.2)
 
-    # Sway : espace déplacé à la main sur un autre écran : dans la colonne de cet écran, ses fenêtres comprises.
+    # Sway : espace déplacé à la main sur un autre écran (outs[1] passe de 3 à 4 espaces → 2×2 par colonnes).
     if kind == "sway":
         focus_workspace(second)
         c(f"move workspace to output {outs[1]}"); time.sleep(.3)
         ipc("overview", "open"); time.sleep(.8)
         data = view()
-        x = {w["number"]: w["x"] for w in data["workspaces"]}
-        check(f"espace {second} déplacé : colonne de son écran", x[second] == x[first], x)
+        ws = {w["number"]: w for w in data["workspaces"]}
+        moved_ok = (ws[1]["x"] == ws[2]["x"]
+                    and ws[3]["x"] == ws[4]["x"] == ws[1]["x"] + ws[1]["width"] + 24
+                    and ws[1]["y"] == ws[3]["y"] and ws[2]["y"] == ws[4]["y"]
+                    and ws[5]["x"] < ws[1]["x"] < ws[4]["x"] < ws[7]["x"]
+                    and data["columns"][1]["x"] == ws[1]["x"]
+                    and abs(data["columns"][1]["width"] - (2 * ws[1]["width"] + 24)) <= 1
+                    and data["headerY"] > 120
+                    and 0 < ws[1]["y"] - data["headerY"] < 60)
+        check(f"espace {second} déplacé : groupe central en 2×2 par colonnes, centrage vertical et en-tête Center", moved_ok,
+              f"headerY={data['headerY']} cols={data['columns']} ws={ {n: (ws[n]['x'], ws[n]['y'], ws[n]['width']) for n in (5, 1, 2, 3, 4, 7)} }")
         check(f"espace {second} déplacé : fenêtre présente", any(w["title"] == "Outlook Inbox" for w in data["windows"]))
+        key("esc"); time.sleep(.3)
+
+        # Mosaïque 2 écrans (6 / 3, comme le laptop branché à un écran externe) : 2×3 par colonnes + 1×3.
+        c(f"output {outs[2]} disable")
+        c(f"output {outs[0]} mode 2560x1440 scale 1 pos 0 0")
+        c(f"output {outs[1]} mode 1920x1200 scale 1 pos 2560 0")
+        until(lambda: len(json.loads(ipc("outputs", "blocks"))) == 2, 10)
+        time.sleep(.8)
+        layout = {o["name"]: o["rect"] for o in json.loads(c("-r", "-t", "get_outputs")) if o.get("active")}
+        box = (min(r["x"] for r in layout.values()), min(r["y"] for r in layout.values()))
+        extent = (max(r["x"] + r["width"] for r in layout.values()) - box[0], max(r["y"] + r["height"] for r in layout.values()) - box[1])
+        c('[title="^Outlook Inbox"] move container to workspace number 6')
+        time.sleep(.3)   # laisser Outputs.correctCreated placer le nouvel espace 6 avant le déplacement manuel
+        c(f"workspace number 6; move workspace to output {outs[0]}; workspace number 1"); time.sleep(.5)
+        ipc("overview", "open"); time.sleep(.8)
+        shoot("two-6-3")
+        d63 = view()
+        ws63 = {w["number"]: w for w in d63["workspaces"]}
+        w_l, h_l = ws63[1]["width"], ws63[1]["height"]
+        ok63 = (len(d63["columns"]) == 2
+                and [col["label"] for col in d63["columns"]] == ["Left", "Right"]
+                and ws63[1]["x"] == ws63[2]["x"] == ws63[3]["x"]
+                and ws63[4]["x"] == ws63[5]["x"] == ws63[6]["x"] == ws63[1]["x"] + w_l + 24
+                and ws63[1]["y"] == ws63[4]["y"] and ws63[2]["y"] == ws63[5]["y"] and ws63[3]["y"] == ws63[6]["y"]
+                and ws63[2]["y"] - (ws63[1]["y"] + h_l) == 24
+                and ws63[7]["x"] == ws63[8]["x"] == ws63[9]["x"]
+                and ws63[7]["x"] - (ws63[4]["x"] + w_l) == 40
+                and ws63[7]["y"] == ws63[1]["y"]
+                and d63["columns"][0]["x"] == ws63[1]["x"]
+                and abs(d63["columns"][0]["width"] - (2 * w_l + 24)) <= 1
+                and 0 < ws63[1]["y"] - d63["headerY"] < 60)
+        check("2 écrans (6/3) : 2×3 par colonnes + 1×3 et en-tête LEFT centré", ok63,
+              f"cols={d63['columns']} headerY={d63['headerY']} ws={[(n, ws63[n]['x'], ws63[n]['y'], ws63[n]['width'], ws63[n]['height']) for n in range(1, 10)]}")
+        key("esc"); time.sleep(.3)
+
+        # Écran secondaire sans aucun espace 1–9 placé (k = 0) : pas de NaN ni de miniature dégénérée.
+        for n, title in ((7, "Notes beta"), (8, "Left pane"), (9, "Windows 11 on QEMU")):
+            c(f'[title="^{title}"] move container to workspace number {n}')
+        time.sleep(.3)   # laisser Outputs.correctCreated traiter les créations avant les déplacements manuels
+        # Garder un espace non vide hors 1–9 (10) sur outs[1] pour que Sway ne crée pas de bouche-trou dans 1–9 en le vidant.
+        c(f"focus output {outs[1]}; workspace number 10")
+        c('[title="^Terminal alpha"] move container to workspace number 10')
+        for n in (7, 8, 9):
+            c(f"workspace number {n}; move workspace to output {outs[0]}")
+        c("workspace number 1"); time.sleep(.5)
+        ipc("overview", "open"); time.sleep(.8)
+        d0 = view()
+        ws0 = {w["number"]: w for w in d0["workspaces"]}
+        w0, h0 = ws0[1]["width"], ws0[1]["height"]
+        ok0 = (all(workspace_output(n) == outs[0] for n in (7, 8, 9))
+               and len(d0["workspaces"]) == 9 and len(d0["columns"]) == 1
+               and h0 > 360
+               and ws0[1]["x"] == ws0[2]["x"] == ws0[3]["x"]
+               and ws0[4]["x"] == ws0[5]["x"] == ws0[6]["x"] == ws0[1]["x"] + w0 + 24
+               and ws0[7]["x"] == ws0[8]["x"] == ws0[9]["x"] == ws0[4]["x"] + w0 + 24
+               and ws0[1]["y"] == ws0[4]["y"] == ws0[7]["y"]
+               and ws0[2]["y"] == ws0[5]["y"] == ws0[8]["y"] == ws0[1]["y"] + h0 + 24
+               and ws0[3]["y"] == ws0[6]["y"] == ws0[9]["y"] == ws0[2]["y"] + h0 + 24
+               and d0["columns"][0]["x"] == ws0[1]["x"]
+               and abs(d0["columns"][0]["width"] - (3 * w0 + 48)) <= 1)
+        check("écran secondaire à 0 espace : aucune colonne fantôme, grille 3×3 pleine échelle", ok0,
+              f"cols={d0['columns']} w0={w0} h0={h0} outs={ {n: workspace_output(n) for n in (7, 8, 9)} }")
+        key("esc"); time.sleep(.3)
+        c('[title="^Terminal alpha"] move container to workspace number 1'); time.sleep(.2)
+
+        # Mosaïque 1 écran (1920×1200, 9 espaces) : grille 3×3 par colonnes, pas d'en-tête, centrage et glisser-déposer.
+        c(f"output {outs[0]} disable")
+        until(lambda: len(json.loads(ipc("outputs", "blocks"))) == 1, 10)
+        time.sleep(.8)
+        layout = {o["name"]: o["rect"] for o in json.loads(c("-r", "-t", "get_outputs")) if o.get("active")}
+        box = (min(r["x"] for r in layout.values()), min(r["y"] for r in layout.values()))
+        extent = (max(r["x"] + r["width"] for r in layout.values()) - box[0], max(r["y"] + r["height"] for r in layout.values()) - box[1])
+        c("workspace number 1"); time.sleep(.3)
+        ipc("overview", "open"); time.sleep(.8)
+        shoot("single")
+        d1 = view()
+        ws1 = {w["number"]: w for w in d1["workspaces"]}
+        w_s, h_s = ws1[1]["width"], ws1[1]["height"]
+        ok1 = (len(d1["columns"]) == 1 and d1["columns"][0]["label"] == ""
+               and h_s > 250
+               and ws1[1]["x"] == ws1[2]["x"] == ws1[3]["x"]
+               and ws1[4]["x"] == ws1[5]["x"] == ws1[6]["x"] == ws1[1]["x"] + w_s + 24
+               and ws1[7]["x"] == ws1[8]["x"] == ws1[9]["x"] == ws1[4]["x"] + w_s + 24
+               and ws1[1]["y"] == ws1[4]["y"] == ws1[7]["y"]
+               and ws1[2]["y"] == ws1[5]["y"] == ws1[8]["y"] == ws1[1]["y"] + h_s + 24
+               and ws1[3]["y"] == ws1[6]["y"] == ws1[9]["y"] == ws1[2]["y"] + h_s + 24
+               and abs((ws1[1]["x"] + 3 * w_s + 48) + ws1[1]["x"] - 1920) <= 2
+               and ws1[1]["y"] >= 120 and ws1[3]["y"] + h_s <= 1200 - 48)
+        check("1 écran (9 espaces) : mosaïque 3×3 par colonnes, grandes miniatures et centrée", ok1,
+              f"cols={d1['columns']} w={w_s} h={h_s} ws={[(n, ws1[n]['x'], ws1[n]['y']) for n in range(1, 10)]}")
+        src1 = next(w for w in d1["windows"] if w["title"] == "Terminal alpha")
+        dst1 = ws1[5]
+        drag(src1["cx"], src1["cy"], dst1["cx"], dst1["cy"])
+        check("1 écran (3×3) : glisser-déposer entre colonnes", window_workspace("Terminal alpha") == 5 and is_open(),
+              f"ws={window_workspace('Terminal alpha')} open={is_open()}")
         key("esc"); time.sleep(.3)
 
     print("--- WARN / ERROR de Quickshell ---")
