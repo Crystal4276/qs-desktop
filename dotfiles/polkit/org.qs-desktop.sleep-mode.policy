@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Mode veille/hibernation de la carte batterie (scripts/sleep-mode.sh, installé par scripts/hibernate-setup.sh).
+     Session locale active, sans mot de passe ; pkexec ne valide pas les arguments suivants : le helper vérifie
+     strictement la liste blanche des modes (suspend|suspend-then-hibernate) et délais (30min|1h|2h|4h|8h). -->
+<policyconfig>
+  <vendor>QS Desktop</vendor>
+  <action id="org.qs-desktop.sleep-mode.set">
+    <description>Configure suspend-then-hibernate mode and delay</description>
+    <message>Authentication is required to change sleep and hibernation settings</message>
+    <icon_name>battery</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/lib/qs-desktop/sleep-mode</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">set</annotate>
+  </action>
+</policyconfig>
