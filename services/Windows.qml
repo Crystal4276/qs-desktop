@@ -230,6 +230,21 @@ Singleton {
         }
     }
 
+    // Ferme proprement la fenêtre sans changer d'espace affiché ni de focus (bouton croix ou clic molette dans la vue).
+    function closeWindow(w: var): void {
+        if (!w)
+            return;
+        if (Compositor.isSway) {
+            I3.dispatch(`[con_id=${w.id}] kill`);
+            return;
+        }
+        if (Compositor.isHyprland) {
+            const affected = [...new Set([`address:0x${w.id}`,
+                ...windows.filter(o => o.workspace === w.workspace).map(o => `address:0x${o.id}`)])];
+            hyprlandNoAnim(affected, [`hl.dsp.window.close({ window = "address:0x${w.id}" })`], "fenêtre fermée");
+        }
+    }
+
     // Relecture sans vider `swayWindows` (utilisée après un swap ou en filet de sécurité si le compositeur tarde).
     function sync(): void {
         if (!active)

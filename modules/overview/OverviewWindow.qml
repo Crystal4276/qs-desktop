@@ -286,6 +286,8 @@ OverlayPopup {
             hoveredWorkspace = -1;
         if (dragId !== "" && dragEntry === null)
             cancelDrag();
+        if (!selectFocused && selectedId !== "" && selectedEntry === null)
+            selectedId = "";
         if (pendingDropId !== "") {
             const e = entries.find(e => e.window.id === pendingDropId);
             const done = !e
@@ -550,6 +552,30 @@ OverlayPopup {
                 list.push(`win:${item.entry.window.title}`);
         }
         return list;
+    }
+
+    function badgeRadius(): real {
+        return workspaceBadges.itemAt(0)?.radius ?? -1;
+    }
+
+    function closeButtons(): var {
+        const list = [];
+        for (let i = 0; i < windowThumbs.count; i++) {
+            const item = windowThumbs.itemAt(i);
+            if (item?.closeVisible)
+                list.push(item.closeBox());
+        }
+        return list;
+    }
+
+    // Ferme proprement une fenêtre depuis la vue (croix ou clic molette) sans fermer la vue.
+    function closeWindow(entry: var, at: point): void {
+        if (!entry || dragging || pendingDropId !== "")
+            return;
+        hoverFrom = at;
+        if (Compositor.isSway && entry.workspace === frozenNumber)
+            frozenNumber = -1;
+        Windows.closeWindow(entry.window);
     }
 
     property var pendingShow: null
@@ -882,6 +908,7 @@ OverlayPopup {
             dragPos: dragged || held ? root.dragPos : Qt.point(0, 0)
             dragOffset: dragged || held ? root.dragOffset : Qt.point(0, 0)
             onClicked: root.accept(modelData)
+            onCloseRequested: at => root.closeWindow(modelData, at)
             onHovered: at => root.hover(modelData, at)
             onDragStarted: (pressAt, at) => root.beginDrag(modelData, pressAt, at)
             onDragMoved: at => root.updateDrag(at)
@@ -895,6 +922,7 @@ OverlayPopup {
     // Pastilles des glyphes d'espaces : au-dessus des fenêtres au repos (z 11–15), sous le titre sélectionné (z 30) et la fenêtre
     // en cours de glisser-déposer (z 100).
     Repeater {
+        id: workspaceBadges
         model: ScriptModel {
             values: root.flatWorkspaces
             objectProp: "number"
@@ -910,7 +938,7 @@ OverlayPopup {
             height: hasGlyph ? Theme.overview.glyphPx + 2 * (Theme.overview.iconPadding + Theme.overview.badgeBorderWidth)
                 : badge.implicitHeight + 2 * (Theme.overview.pillPaddingV + Theme.overview.badgeBorderWidth)
             width: hasGlyph ? height : Math.max(height, badge.implicitWidth + 2 * (Theme.overview.pillPaddingH + Theme.overview.badgeBorderWidth))
-            radius: Theme.squareSurfaceCorners ? 0 : height / 2
+            radius: Theme.overview.badgeRadius
             color: Theme.overview.badgeBackground
             border.width: Theme.overview.badgeBorderWidth
             border.color: Theme.overview.badgeBorder

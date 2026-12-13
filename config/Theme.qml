@@ -537,6 +537,11 @@ Singleton {
         readonly property int badgeBorderWidth: 1                        // comme la bordure de fenêtre du compositeur (1 px)
         readonly property color badgeText: root.color.text
         readonly property int windowRadius: root.squareSurfaceCorners ? 0 : 8
+        readonly property int badgeRadius: windowRadius                  // pastille d'espace et bouton de fermeture (8 px, 0 sous Sway)
+        readonly property int closeGlyphPx: root.panel.smallFontSize     // 16 px, comme la croix des notifications
+        readonly property int closeSize: closeGlyphPx + 2 * (iconPadding + badgeBorderWidth)   // 30 px, même formule que la pastille
+        readonly property color closeHoverBackground: root.panel.warning // red
+        readonly property color closeHoverText: root.module.highlightText // mantle (contraste inversé)
         readonly property int selectedBorder: 2                           // cadre de sélection (fenêtre, espace survolé)
         readonly property real selectedScale: 1.03
         readonly property real unmatchedOpacity: 0.25

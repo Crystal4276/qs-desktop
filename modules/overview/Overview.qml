@@ -42,6 +42,8 @@ Scope {
                 screen: view.screen?.name ?? "",
                 selected: view.selectedEntry?.window.title ?? "",
                 highlights: view.highlights(),
+                badgeRadius: view.badgeRadius(),
+                closeButtons: view.closeButtons(),
                 missingPreviews: view.missingPreviews(),
                 headerY: view.layout.top,
                 columns: view.layout.columns.map(c => ({ label: c.label, x: c.x, width: c.width })),

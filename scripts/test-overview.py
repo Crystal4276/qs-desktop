@@ -161,6 +161,15 @@ try:
         pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
         pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.6)
 
+    def middle_click(x, y):
+        pointer.motion_absolute(ms(), int(x) - box[0], int(y) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.2)
+        pointer.button(ms(), 274, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
+        pointer.button(ms(), 274, 0); pointer.frame(); display.roundtrip(); time.sleep(.6)
+
+    def hover_at(x, y):
+        for dx in (0, 4):
+            pointer.motion_absolute(ms(), int(x) + dx - box[0], int(y) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
+
     def drag(x0, y0, x1, y1, mid_shot=None, cancel_esc=False):
         pointer.motion_absolute(ms(), int(x0) - box[0], int(y0) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
         pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
@@ -224,7 +233,7 @@ try:
     def view():
         data = json.loads(ipc("overview", "rects"))
         origin = layout[data["screen"]]
-        for item in data["workspaces"] + data["windows"]:
+        for item in data["workspaces"] + data["windows"] + data.get("closeButtons", []):
             item["cx"] = origin["x"] + item["x"] + item["width"] / 2
             item["cy"] = origin["y"] + item["y"] + item["height"] / 2
         return data
@@ -248,6 +257,11 @@ try:
     time.sleep(.8)
     shoot("open")
     open_data = view()
+    check("pastilles d'espaces : rayon carré arrondi (8 px Hyprland, 0 px Sway)",
+          open_data["badgeRadius"] == (0 if kind == "sway" else 8), open_data["badgeRadius"])
+    check("bouton croix : visible uniquement sur la fenêtre sélectionnée",
+          len(open_data["closeButtons"]) == 1 and open_data["closeButtons"][0]["title"] == open_data["selected"],
+          open_data["closeButtons"])
     by_ws = {w["number"]: w for w in open_data["workspaces"]}
     if kind == "sway":
         # 3 écrans (3/3/3) : 1 colonne par écran (inchangé), écarts 40 px inter-écrans et 24 px intra-écran.
@@ -656,6 +670,144 @@ try:
     check("fermeture pendant glisser : vue reste ouverte", is_open())
     key("esc"); time.sleep(.4)
     check("Échap après annulation : vue fermée", not is_open())
+
+    # Fermeture depuis la vue d'ensemble : bouton croix (survol + annulation + clic) et clic molette (fenêtre + icône).
+    close_procs = []
+    for n, title in [(first, "Close alpha"), (first, "Close beta"), (second, "Close gamma")]:
+        focus_workspace(n)
+        close_procs.append(subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), title, title.split()[0].lower()],
+                                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        until(lambda t=title: any(w["title"] == t for w in windows()))
+    focus_workspace(first)
+    vis_before_close = visible_workspaces()
+    ipc("overview", "open"); time.sleep(.8)
+    sc_close_before = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
+    dc = view()
+    ca = next(w for w in dc["windows"] if w["title"] == "Close alpha")
+    hover_at(ca["cx"], ca["cy"])
+    dc = view()
+    cb_list = dc["closeButtons"]
+    check("survol fenêtre : un seul bouton croix visible (sur Close alpha)",
+          len(cb_list) == 1 and cb_list[0]["title"] == "Close alpha", cb_list)
+    cb = cb_list[0]
+    pointer.motion_absolute(ms(), int(cb["cx"]) - box[0], int(cb["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.2)
+    dc_hover = view()
+    check("survol direct de la croix : état hovered actif et fenêtre reste sélectionnée",
+          len(dc_hover["closeButtons"]) == 1 and dc_hover["closeButtons"][0]["hovered"] and dc_hover["selected"] == "Close alpha",
+          dc_hover["closeButtons"])
+    shoot("close-hover")
+    # Appui sur la croix puis relâchement en dehors : annulation propre (ni fermeture ni drag).
+    pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
+    pointer.motion_absolute(ms(), int(ca["cx"]) - box[0], int(ca["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
+    pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.4)
+    check("glisser hors de la croix avant relâchement : fenêtre non fermée et vue ouverte",
+          is_open() and any(w["title"] == "Close alpha" for w in windows()), [w["title"] for w in windows()])
+    # Clic gauche sur la croix : fenêtre fermée, vue ouverte, sélection vidée, 0 coupure screencopy.
+    click(cb["cx"], cb["cy"])
+    until(lambda: all(w["title"] != "Close alpha" for w in windows()), 5)
+    time.sleep(.3)
+    dc_after = view()
+    check("clic sur la croix : fenêtre fermée, vue ouverte, espaces affichés inchangés",
+          is_open() and all(w["title"] != "Close alpha" for w in windows()) and visible_workspaces() == vis_before_close,
+          f"open={is_open()} vis={visible_workspaces()}")
+    check("clic sur la croix : sélection et croix vidées après disparition",
+          dc_after["selected"] == "" and dc_after["closeButtons"] == [],
+          f"selected={dc_after['selected']} closeButtons={dc_after['closeButtons']}")
+    if kind != "sway":
+        try:
+            until(lambda: len(view()["missingPreviews"]) == 0, 3)
+            check("fermeture par croix (animations) : tous les aperçus voisins affichés", True)
+        except TimeoutError:
+            check("fermeture par croix (animations) : tous les aperçus voisins affichés", False, view()["missingPreviews"])
+        sc_close_after = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
+        check("fermeture par croix (animations) : aucune coupure screencopy",
+              sc_close_after == sc_close_before, f"{sc_close_after - sc_close_before} coupure(s)")
+    # Pendant un glisser-déposer : bouton croix masqué.
+    cb2 = next(w for w in dc_after["windows"] if w["title"] == "Close beta")
+    pointer.motion_absolute(ms(), int(cb2["cx"]) - box[0], int(cb2["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
+    pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
+    pointer.motion_absolute(ms(), int(cb2["cx"]) + 30 - box[0], int(cb2["cy"]) + 30 - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.2)
+    check("pendant un glisser-déposer : aucun bouton croix affiché", view()["closeButtons"] == [], view()["closeButtons"])
+    key("esc"); time.sleep(.15)
+    pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.3)
+    # Appui molette puis relâchement hors fenêtre : annulation propre.
+    dc_mid = view()
+    cb2 = next(w for w in dc_mid["windows"] if w["title"] == "Close beta")
+    ws_empty = next(w for w in dc_mid["workspaces"] if w["number"] == empty)
+    pointer.motion_absolute(ms(), int(cb2["cx"]) - box[0], int(cb2["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
+    pointer.button(ms(), 274, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
+    pointer.motion_absolute(ms(), int(ws_empty["cx"]) - box[0], int(ws_empty["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
+    pointer.button(ms(), 274, 0); pointer.frame(); display.roundtrip(); time.sleep(.3)
+    check("clic molette relâché dehors : fenêtre non fermée",
+          is_open() and any(w["title"] == "Close beta" for w in windows()))
+    # Clic molette sur Close beta : fenêtre fermée, vue reste ouverte.
+    middle_click(cb2["cx"], cb2["cy"])
+    until(lambda: all(w["title"] != "Close beta" for w in windows()), 5)
+    time.sleep(.2)
+    check("clic molette sur la fenêtre : fermée sans fermer la vue",
+          is_open() and all(w["title"] != "Close beta" for w in windows()))
+    # Clic molette sur la pastille d'icône de Close gamma (visible sous Hyprland et sur l'espace affiché `second` sous Sway).
+    dc_g = view()
+    origin_g = layout[dc_g["screen"]]
+    cg = next(w for w in dc_g["windows"] if w["title"] == "Close gamma")
+    # Appui molette + gauche imbriqué (chord) puis relâchement gauche en dernier : aucun état bloqué ensuite.
+    pointer.motion_absolute(ms(), int(cg["cx"]) - box[0], int(cg["cy"]) - box[1], extent[0], extent[1]); pointer.frame(); display.roundtrip(); time.sleep(.15)
+    pointer.button(ms(), 274, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
+    pointer.button(ms(), 272, 1); pointer.frame(); display.roundtrip(); time.sleep(.05)
+    pointer.button(ms(), 274, 0); pointer.frame(); display.roundtrip(); time.sleep(.05)
+    pointer.button(ms(), 272, 0); pointer.frame(); display.roundtrip(); time.sleep(.3)
+    check("appui molette+gauche imbriqué : fenêtre non fermée et vue toujours ouverte",
+          is_open() and any(w["title"] == "Close gamma" for w in windows()))
+    middle_click(cg["cx"], origin_g["y"] + cg["y"] + cg["height"] + 8)
+    until(lambda: all(w["title"] != "Close gamma" for w in windows()), 5)
+    time.sleep(.2)
+    check("clic molette sur l'icône d'application : fenêtre fermée sans fermer la vue",
+          is_open() and all(w["title"] != "Close gamma" for w in windows()))
+    # Fenêtre seule sur un espace (framed == false) : marge 12 px symétrique avec la pastille, puis fermeture par croix -> espace vide.
+    key("esc"); time.sleep(.3)
+    focus_workspace(empty)
+    close_procs.append(subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), "Close solo", "close"],
+                                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    until(lambda: any(w["title"] == "Close solo" for w in windows()))
+    focus_workspace(first)
+    ipc("overview", "open"); time.sleep(.8)
+    ds = view()
+    cs = next(w for w in ds["windows"] if w["title"] == "Close solo")
+    hover_at(cs["cx"], cs["cy"])
+    ds = view()
+    solo_cb = ds["closeButtons"]
+    solo_margin_ok = (len(solo_cb) == 1 and solo_cb[0]["title"] == "Close solo"
+                      and abs((cs["x"] + cs["width"] - (solo_cb[0]["x"] + solo_cb[0]["width"])) - 12) <= 2
+                      and abs((solo_cb[0]["y"] - cs["y"]) - 12) <= 2)
+    check("fenêtre seule : croix positionnée à 12 px du coin haut-droit", solo_margin_ok,
+          f"win={(cs['x'], cs['y'], cs['width'])} cb={solo_cb}")
+    click(solo_cb[0]["cx"], solo_cb[0]["cy"])
+    until(lambda: all(w["title"] != "Close solo" for w in windows()), 5)
+    time.sleep(.2)
+    check("fenêtre seule fermée par croix : espace redevenu vide, vue reste ouverte",
+          is_open() and all(w["workspace"] != empty for w in view()["windows"]))
+    # Sway : fenêtre cachée (onglet non affiché) sélectionnée par recherche -> aucun bouton croix fantôme.
+    if kind == "sway":
+        key("esc"); time.sleep(.3)
+        focus_workspace(third)
+        c("layout tabbed"); time.sleep(.2)
+        hidden_win = next(w["title"] for w in windows() if w["workspace"] == third and not w["focused"])
+        ipc("overview", "open"); time.sleep(.8)
+        for ch in hidden_win.lower():
+            key(ch)
+        time.sleep(.4)
+        dh = view()
+        check("onglet caché sélectionné : aucun bouton croix fantôme affiché",
+              dh["selected"] == hidden_win and dh["closeButtons"] == [],
+              f"selected={dh['selected']} closeButtons={dh['closeButtons']}")
+        key("esc"); time.sleep(.3)
+        focus_workspace(third)
+        c("layout splith"); time.sleep(.2)
+    for p in close_procs:
+        if p.poll() is None:
+            p.terminate()
+    if is_open():
+        key("esc"); time.sleep(.4)
 
     # Fenêtre flottante au-dessus d'une tuile (même avec un id plus petit et même après survol de la tuile) : reste devant.
     # On ramène Notes beta sur first, on passe la fenêtre d'id le plus petit en flottante centrée.

@@ -28,6 +28,7 @@ Item {
 
     readonly property bool lifted: dragged || held
     readonly property bool highlighted: lifted || swapTarget || (selected && !dragging)
+    readonly property bool closeVisible: selected && !dragging && !held && !entry.window.hidden
     readonly property int cornerRadius: framed || entry.window.floating ? Theme.overview.windowRadius : Theme.overview.radius
     readonly property bool preview: entry.window.toplevel !== null && entry.window.toplevel !== undefined
     readonly property bool tile: !preview && (!underCapture || lifted)
@@ -56,6 +57,7 @@ Item {
     }
 
     signal clicked
+    signal closeRequested(point at)
     signal hovered(point at)   // `at` : dans la vue
     signal dragStarted(point pressAt, point at)
     signal dragMoved(point at)
@@ -64,10 +66,55 @@ Item {
 
     property point pressPos: Qt.point(0, 0)
     property bool pressActive: false
+    property bool middlePressActive: false
     property bool wasDragged: false
 
+    function closeBox(): var {
+        const tl = closeBtn.mapToItem(null, 0, 0);
+        const br = closeBtn.mapToItem(null, closeBtn.width, closeBtn.height);
+        return {
+            title: entry.window.title,
+            x: tl.x,
+            y: tl.y,
+            width: br.x - tl.x,
+            height: br.y - tl.y,
+            hovered: closeArea.containsMouse
+        };
+    }
+
+    function onAreaPressed(mouse: var, at: point): void {
+        if (root.held || pressActive || middlePressActive)
+            return;
+        if (mouse.button === Qt.MiddleButton) {
+            if (!root.dragging)
+                middlePressActive = true;
+            return;
+        }
+        if (mouse.button === Qt.LeftButton)
+            onPointerPressed(at);
+    }
+
+    function onAreaMoved(mouse: var, at: point): void {
+        if (mouse.buttons & Qt.LeftButton)
+            onPointerMoved(true, at);
+        else if (!middlePressActive && !pressActive)
+            onPointerMoved(false, at);
+    }
+
+    function onAreaReleased(mouse: var, inside: bool, at: point): void {
+        const mid = middlePressActive;
+        middlePressActive = false;
+        if (mid) {
+            if (mouse.button === Qt.MiddleButton && mouse.buttons === Qt.NoButton && inside && !root.held && !root.dragging)
+                root.closeRequested(at);
+            return;
+        }
+        if (pressActive)
+            onPointerReleased(inside && mouse.button === Qt.LeftButton && mouse.buttons === Qt.NoButton, at);
+    }
+
     function onPointerPressed(at: point): void {
-        if (root.held)
+        if (root.held || middlePressActive)
             return;
         pressPos = at;
         pressActive = true;
@@ -106,6 +153,7 @@ Item {
 
     function onPointerCanceled(): void {
         pressActive = false;
+        middlePressActive = false;
         if (root.dragged)
             root.dragCanceled();
         wasDragged = false;
@@ -228,15 +276,70 @@ Item {
         border.color: Theme.overview.current
     }
 
+    // Absorbe les autres boutons (clic droit, second bouton enfoncé en même temps) pour ne pas les laisser traverser vers l'espace dessous.
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.AllButtons
+    }
+
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
         cursorShape: root.dragged ? Qt.ClosedHandCursor : Qt.ArrowCursor
         onEntered: if (!pressed && !root.dragging && !root.held) root.hovered(mapToItem(null, mouseX, mouseY))
-        onPressed: mouse => root.onPointerPressed(mapToItem(null, mouse.x, mouse.y))
-        onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
-        onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))
+        onPressed: mouse => root.onAreaPressed(mouse, mapToItem(null, mouse.x, mouse.y))
+        onPositionChanged: mouse => root.onAreaMoved(mouse, mapToItem(null, mouse.x, mouse.y))
+        onReleased: mouse => root.onAreaReleased(mouse, containsMouse, mapToItem(null, mouse.x, mouse.y))
         onCanceled: root.onPointerCanceled()
+    }
+
+    // Bouton de fermeture (variante A : carré arrondi miroir de la pastille d'espace), visible uniquement sur la fenêtre
+    // survolée ou sélectionnée au repos.
+    Rectangle {
+        id: closeBtn
+        readonly property int margin: Math.min(root.framed ? Theme.overview.captionGap : Theme.overview.pillMargin,
+            Math.max(0, Math.floor((Math.min(root.width, root.height) - width) / 2)))
+
+        visible: root.closeVisible
+        z: 2
+        x: root.width - width - margin
+        y: margin
+        width: Theme.overview.closeSize
+        height: width
+        radius: Theme.overview.badgeRadius
+        color: closeArea.containsMouse ? Theme.overview.closeHoverBackground : Theme.overview.badgeBackground
+        border.width: Theme.overview.badgeBorderWidth
+        border.color: closeArea.containsMouse ? Theme.overview.closeHoverBackground : Theme.overview.badgeBorder
+
+        TextMetrics {
+            id: closeMetrics
+            font: closeGlyph.font
+            text: closeGlyph.text
+        }
+
+        Text {
+            id: closeGlyph
+            readonly property rect ink: closeMetrics.tightBoundingRect
+            anchors.centerIn: parent
+            anchors.horizontalCenterOffset: ink.width > 0 ? Math.round(implicitWidth / 2 - (ink.x + ink.width / 2)) : 0
+            anchors.verticalCenterOffset: ink.height > 0 ? Math.round(implicitHeight / 2 - (baselineOffset + ink.y + ink.height / 2)) : 0
+            text: Theme.icon.close
+            font.family: Theme.font.icons
+            font.pixelSize: Theme.overview.closeGlyphPx
+            color: closeArea.containsMouse ? Theme.overview.closeHoverText : Theme.overview.badgeText
+        }
+
+        MouseArea {
+            id: closeArea
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+            cursorShape: Qt.PointingHandCursor
+            onEntered: if (!pressed && !root.dragging && !root.held) root.hovered(mapToItem(null, mouseX, mouseY))
+            onPositionChanged: mouse => { if (!pressed && !root.dragging && !root.held) root.hovered(mapToItem(null, mouse.x, mouse.y)); }
+            onClicked: mouse => { if (!root.held && !root.dragging) root.closeRequested(mapToItem(null, mouse.x, mouse.y)); }
+        }
     }
 
     // Icône : à cheval sur le bas (sous la tuile, qui la montre déjà en grand : masquée ; gardée `visible` tant que sa
@@ -262,11 +365,12 @@ Item {
             id: iconArea
             anchors.fill: parent
             hoverEnabled: true
+            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
             cursorShape: root.dragged ? Qt.ClosedHandCursor : Qt.ArrowCursor
             onEntered: if (!pressed && !root.dragging && !root.held) root.hovered(mapToItem(null, mouseX, mouseY))
-            onPressed: mouse => root.onPointerPressed(mapToItem(null, mouse.x, mouse.y))
-            onPositionChanged: mouse => root.onPointerMoved(pressed, mapToItem(null, mouse.x, mouse.y))
-            onReleased: mouse => root.onPointerReleased(containsMouse, mapToItem(null, mouse.x, mouse.y))
+            onPressed: mouse => root.onAreaPressed(mouse, mapToItem(null, mouse.x, mouse.y))
+            onPositionChanged: mouse => root.onAreaMoved(mouse, mapToItem(null, mouse.x, mouse.y))
+            onReleased: mouse => root.onAreaReleased(mouse, containsMouse, mapToItem(null, mouse.x, mouse.y))
             onCanceled: root.onPointerCanceled()
         }
     }

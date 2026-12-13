@@ -10,6 +10,23 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Vue d'ensemble : pastilles carrées arrondies et fermeture de fenêtres (2026-12-13)
+
+- Ta demande : passer les pastilles de glyphes d'espaces de la vue d'ensemble (`Super`) en carrés aux coins arrondis (`8 px`, `0 px` sous Sway) et permettre de fermer des fenêtres depuis cet écran (bouton croix visible uniquement sur la fenêtre survolée/sélectionnée, variante A « Jumeau niché » choisie sur maquette, + clic molette).
+- Spec et plan : `docs/superpowers/specs/2026-12-13-overview-badges-and-close-design.md` et `docs/superpowers/plans/2026-12-13-overview-badges-and-close.md`.
+- `config/Theme.qml` (`Theme.overview`) & `docs/THEME.md` § 5b : jetons dérivés strictement de valeurs existantes (`badgeRadius: windowRadius` = `8 px` / `0 px` sous Sway, `closeGlyphPx: panel.smallFontSize` = `16 px`, `closeSize: closeGlyphPx + 2 * (iconPadding + badgeBorderWidth)` = `30 px`, `closeHoverBackground: panel.warning`, `closeHoverText: module.highlightText`), aucune valeur inventée.
+- `services/Windows.qml` (`closeWindow(w)`) : fermeture propre sans changer le focus ni fermer la vue (`hl.dsp.window.close` avec `hyprlandNoAnim` sur la fenêtre fermée et ses voisines du même espace sous Hyprland ; `[con_id=…] kill` sous Sway).
+- `modules/overview/OverviewWindow.qml`, `WindowThumb.qml`, `Overview.qml` :
+  - Pastilles d'espaces (`workspaceBadges`) au rayon `Theme.overview.badgeRadius` (`8 px` / `0 px` sous Sway).
+  - Bouton croix `30 × 30 px` niché en haut à droite de la miniature sélectionnée (`12 px` fenêtre seule, `8 px` si plusieurs, borné sur miniature très petite ; `Theme.icon.close` centré sur sa boîte d'encre via `TextMetrics` ; fond `crust` + bord `overlay1` au repos, bascule `red` / glyphe `mantle` au survol direct ; masqué pendant un glisser-déposer et sur les fenêtres cachées `hidden`).
+  - Clic molette (`Qt.MiddleButton`) sur la fenêtre ou son icône d'application ; `MouseArea` tampon absorbant les autres boutons / appuis imbriqués ; recalage de `hoverFrom` à la position du clic de fermeture et vidage de `selectedId` à la disparition (évite qu'une fenêtre voisine qui s'agrandit sous le pointeur immobile n'hérite de la sélection) ; invalidation de `frozenNumber` sous Sway si la fenêtre fermée était sur l'espace figé.
+- Revue indépendante (`code-reviewer`, contexte frais) : 4 points traités et vérifiés par test (`!entry.window.hidden` sur `closeVisible` contre toute croix fantôme sous onglet/plein écran Sway, garde complète sur les appuis imbriqués molette+gauche avec `mouse.buttons === Qt.NoButton` et absorption des boutons secondaires, lecture directe du `radius` rendu de `workspaceBadges` dans `Overview.rects()`, tests fenêtre seule `12 px`, onglet caché et appui imbriqué).
+- Vérifié :
+  - `scripts/test-overview.py sway` (**78/78 PASS**, 0 nouvel avertissement QML) ;
+  - `scripts/test-overview.py hyprland` (**85/85 PASS**, 0 coupure screencopy avec animations activées, 0 nouvel avertissement QML) ;
+  - captures banc Sway & Hyprland (`overview-*-open.png`, `overview-*-close-hover.png`) et bureau réel Hyprland rechargé à chaud au même PID sans avertissement (`badgeRadius: 8`, `closeButtons: 1`, `missingPreviews: []`, capture `.shots/overview-badges-close-real.png`).
+- À tester à la main : `Super` puis fermeture d'une fenêtre au bouton croix (survol rouge + clic) et au clic molette sur le vrai bureau.
+
 ## Vue d'ensemble : mosaïque adaptative par écran (2026-12-13)
 
 - Ta demande : sur un écran seul (laptop ou dock capot fermé), l'empilement strict d'une colonne par écran écrasait les 9 espaces en une ligne verticale de ~90 px de haut ; passer en mosaïque qui optimise l'espace tout en gardant les 9 espaces affichés, remplis **par colonnes** (`1 4 7 / 2 5 8 / 3 6 9`).
