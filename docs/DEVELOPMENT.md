@@ -161,7 +161,8 @@ verrouillage).
 - `python3 scripts/test-bar.py` : barre réelle sur Sway headless isolé, services média/audio/batterie factices ;
   1280–3440 px, ellipse artiste/titre, mises à jour, tray, replis et restauration, curseur conservé, absence de matériel.
 - `python3 scripts/test-brightness.py` : service réel et curseur hors écran, sysfs et `brightnessctl` factices ; crans,
-  arrondis matériels (10000/64/16 niveaux), minimum non nul, rafales, changements externes et échecs. Aucune écriture réelle.
+  arrondis matériels (10000/64/16 niveaux + repli non-DRM), minimum non nul, rafales, changements externes et échecs ; puis banc Sway
+  headless avec connecteur DRM factice (démarrage dalle désactivée/capot fermé, réouverture, veille DPMS, annulation en vol). Aucune écriture réelle.
 
 - `dbus-run-session -- python3 scripts/test-bluetooth-profiles.py` : service Bluez réel, appareils et commandes factices ;
   profils disponibles, concurrence, échec/reprise, lancement impossible, déconnexion et réponse invalide. Aucun accès à l’audio réel.

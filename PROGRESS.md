@@ -10,6 +10,20 @@
 État courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Luminosité masquée quand la dalle interne est désactivée / capot fermé (2026-12-13)
+
+- Ta demande : sur le laptop branché au dock capot fermé, ne pas afficher l'indicateur de luminosité de la dalle interne dans la barre.
+- `services/Brightness.qml` : lors de la découverte du rétroéclairage dans `/sys/class/backlight/*`, lecture du lien symbolique `device` pour en extraire le connecteur DRM (`card1-eDP-1` → `eDP-1`). Tant que ce connecteur est connu, `panelActive` suit réactivement sa présence dans `Quickshell.screens` (sans démon ni sonde supplémentaire ; repli sur `true` pour un rétroéclairage non-DRM). Quand la dalle est désactivée (capot fermé sous Sway et Hyprland), `Brightness.available` passe à `false` :
+  - l'icône `Backlight.qml` dans la barre et le curseur luminosité de `SettingsPanel.qml` se masquent aussitôt ;
+  - le minuteur sysfs (1 s) s'arrête et `currentFile` est relu dès la réouverture ;
+  - les appels IPC `brightness up|down` restent sans effet (aucun OSD, aucune écriture `brightnessctl`) et une écriture en attente est annulée.
+  - La veille DPMS (`output … power off`) laisse l'écran dans `Quickshell.screens`, donc n'altère pas l'affichage.
+- Vérifié :
+  - `python3 scripts/test-brightness.py` PASS (quantifications 10000/64/16 + repli lien PCI non-DRM, absence de rétroéclairage, et nouveau banc Sway headless : démarrage capot fermé sans scintillement ni OSD, réouverture avec relecture sysfs immédiate, veille DPMS conservée, annulation d'une écriture en cours à la fermeture) ;
+  - banc Sway headless complet (`shell.qml`) : captures barre fermée / ouverte / refermée conformes, aucun nouvel avertissement QML ;
+  - bureau réel (Hyprland, capot fermé sur `DP-8`) rechargé à chaud au même PID sans avertissement (`Brightness: intel_backlight (eDP-1)`), captures avant/après confirmant la disparition propre de l'icône.
+- À tester à la main : ouvrir puis refermer le capot du laptop branché au dock et vérifier l'apparition puis la disparition immédiate de l'icône de luminosité (barre et panneau de réglages).
+
 ## Carte batterie : bascule `suspend-then-hibernate` et délai réglable (2026-12-13)
 
 - Ta demande : ajouter dans `BatteryPanel.qml` un interrupteur pour activer/désactiver `suspend-then-hibernate` et choisir le délai avant hibernation (paliers rapides `30 min`, `1 h`, `2 h`, `4 h`, `8 h`), back-end natif et cosmétique soignée.

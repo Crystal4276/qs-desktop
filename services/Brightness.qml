@@ -6,14 +6,18 @@ import Quickshell.Io
 
 // Rétroéclairage de l'écran interne (module Waybar `backlight`, défini dans Waybar mais placé dans aucune barre).
 // Premier périphérique de /sys/class/backlight (Waybar : `intel_backlight` écrit en dur). Absent → `available` faux.
-// Lecture : sysfs, relu chaque seconde ; écriture : `brightnessctl` (sysfs n'est pas inscriptible sans droits).
+// Connecteur DRM du périphérique (ex. `card1-eDP-1` → `eDP-1`) : si connu, `available` suit la présence de cet écran dans
+// `Quickshell.screens` (capot fermé / dalle désactivée → masqué dans la barre et les réglages, sans OSD ni relecture).
+// Lecture : sysfs, relu chaque seconde tant que la dalle est active ; écriture : `brightnessctl` (sysfs n'est pas inscriptible sans droits).
 // QS_SYSFS_ROOT (tests seulement) : racine remplaçant /sys.
 Singleton {
     id: root
 
     readonly property string sysfs: Quickshell.env("QS_SYSFS_ROOT") || "/sys"
     property string device: ""
-    readonly property bool available: device !== "" && max > 0
+    property string connector: ""
+    readonly property bool panelActive: connector === "" || Quickshell.screens.some(s => s.name === connector)
+    readonly property bool available: device !== "" && max > 0 && panelActive
     property int max: 0
     property int current: 0
     readonly property int percent: max > 0 ? Math.round(100 * current / max) : 0
@@ -25,6 +29,17 @@ Singleton {
     // est appliquée ensuite ; elle sert de base aux pas jusqu'à la relecture du fichier (asynchrone), faite dès la fin (OSD à jour).
     property int target: -1
     property int applied: -1
+
+    onPanelActiveChanged: {
+        if (panelActive) {
+            if (device !== "")
+                currentFile.reload();
+        } else {
+            applied = -1;
+            if (!setter.running)
+                target = -1;
+        }
+    }
 
     // Molette et touches : prochain multiple du pas dans le sens demandé, depuis la dernière valeur demandée.
     function step(points: int): void {
@@ -55,7 +70,9 @@ Singleton {
     Process {
         id: setter
         onExited: {
-            if (root.target !== root.applied)
+            if (!root.available)
+                root.target = -1;
+            else if (root.target !== root.applied)
                 root.apply();
             else
                 currentFile.reload();
@@ -67,11 +84,15 @@ Singleton {
         target: "brightness"
 
         function up(): void {
+            if (!root.available)
+                return;
             root.step(5);
             root.changedByKey();
         }
 
         function down(): void {
+            if (!root.available)
+                return;
             root.step(-5);
             root.changedByKey();
         }
@@ -79,12 +100,14 @@ Singleton {
 
     Process {
         running: true
-        command: ["sh", "-c", 'for d in "$1"/class/backlight/*; do [ -r "$d/max_brightness" ] && { echo "${d##*/}"; exit; }; done', "sh", root.sysfs]
+        command: ["sh", "-c", 'for d in "$1"/class/backlight/*; do [ -r "$d/max_brightness" ] || continue; c=""; if [ -L "$d/device" ]; then t=$(readlink "$d/device"); t=${t%/}; b=${t##*/}; case "$b" in card[0-9]*-?*) c=${b#card*-} ;; esac; fi; printf "%s\n%s\n" "${d##*/}" "$c"; exit; done', "sh", root.sysfs]
         stdout: StdioCollector {
             onStreamFinished: {
-                root.device = text.trim();
+                const lines = text.trim().split("\n");
+                root.connector = lines[1] ?? "";
+                root.device = lines[0] ?? "";
                 if (root.device !== "")
-                    console.info(`Brightness: ${root.device}`);
+                    console.info(`Brightness: ${root.device}${root.connector ? ` (${root.connector})` : ""}`);
             }
         }
     }
@@ -109,7 +132,7 @@ Singleton {
 
     Timer {
         interval: 1000
-        running: root.device !== ""
+        running: root.available
         repeat: true
         onTriggered: currentFile.reload()
     }
