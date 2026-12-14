@@ -4,6 +4,7 @@ import argparse
 import http.server
 import json
 import os
+import select
 import shutil
 import signal
 import socketserver
@@ -312,6 +313,23 @@ ShellRoot {
             sl.forceActiveFocus();
             return sl.activeFocus;
         }
+        function focusStreamSlider(mediaName: string): bool {
+            let found = null;
+            function walk(it) {
+                if (!it || found) return;
+                if (it.modelData && it.modelData.properties && it.modelData.properties["media.name"] === mediaName) {
+                    found = it;
+                    return;
+                }
+                const kids = it.children || [];
+                for (let i = 0; i < kids.length; i++) walk(kids[i]);
+            }
+            walk(panel.frameItem);
+            const sl = found ? findDescendant(found, "VolumeSlider") : null;
+            if (!sl || !sl.visible) return false;
+            sl.forceActiveFocus();
+            return sl.activeFocus;
+        }
         function pressEscape(): void { events.keyClick(Qt.Key_Escape); }
         function shot(path: string): void { panel.frameItem.grabToImage(r => r.saveToFile(path)); }
         function state(): string {
@@ -424,7 +442,7 @@ def main():
             XDG_CACHE_HOME=str(work / "cache"),
             PATH=str(bindir) + ":" + os.environ["PATH"],
         )
-        for k in ("PIPEWIRE_REMOTE", "SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "QS_IDLE_SOCKET", "QS_LOCK_STATE"):
+        for k in ("PIPEWIRE_REMOTE", "PULSE_SERVER", "PULSE_PROP", "SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "QS_IDLE_SOCKET", "QS_LOCK_STATE"):
             env.pop(k, None)
 
         spawn(["dbus-daemon", "--session", "--nofork", f"--address=unix:path={bus_path}"], "dbus", env)
@@ -433,6 +451,8 @@ def main():
         pw_env = dict(env, HOME=str(work))
         spawn(["pipewire"], "pipewire", pw_env)
         wait_for(lambda: (runtime / "pipewire-0").exists())
+        spawn(["pipewire-pulse"], "pipewire-pulse", pw_env)
+        wait_for(lambda: (runtime / "pulse/native").exists())
         spawn(["wireplumber"], "wireplumber", pw_env)
         wait_for(lambda: run("pw-metadata", "-l", env=pw_env) is not None)
 
@@ -1083,25 +1103,132 @@ def main():
         wait_for(lambda: state()["available"] and state()["multiroomVisible"], timeout=7)
         check("20-timer-auto-recovery", state()["available"] and state()["multiroomVisible"], state())
 
-        ipc("close")
-        time.sleep(0.2)
+        # Check 21: Remote PipeWire tunnel stream is hidden while corked (idle), appears when uncorked (playing),
+        # hides again when recorked, AND restores keyboard focus to frameItem so Escape still closes the panel!
+        tunnel_helper = work / "tunnel_cork.py"
+        tunnel_helper.write_text(
+            "import ctypes, select, sys, time\n"
+            "pa = ctypes.CDLL('libpulse.so.0')\n"
+            "class SS(ctypes.Structure):\n"
+            "    _fields_ = [('f', ctypes.c_int), ('r', ctypes.c_uint32), ('c', ctypes.c_uint8)]\n"
+            "pa.pa_mainloop_new.restype = pa.pa_mainloop_get_api.restype = pa.pa_proplist_new.restype = ctypes.c_void_p\n"
+            "pa.pa_context_new_with_proplist.restype = pa.pa_stream_new_with_proplist.restype = pa.pa_stream_cork.restype = ctypes.c_void_p\n"
+            "pa.pa_mainloop_get_api.argtypes = [ctypes.c_void_p]\n"
+            "pa.pa_mainloop_iterate.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]\n"
+            "pa.pa_proplist_sets.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]\n"
+            "pa.pa_context_new_with_proplist.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]\n"
+            "pa.pa_context_connect.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p]\n"
+            "pa.pa_context_get_state.argtypes = [ctypes.c_void_p]\n"
+            "pa.pa_stream_new_with_proplist.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(SS), ctypes.c_void_p, ctypes.c_void_p]\n"
+            "pa.pa_stream_connect_playback.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]\n"
+            "pa.pa_stream_get_state.argtypes = [ctypes.c_void_p]\n"
+            "pa.pa_stream_cork.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]\n"
+            "pa.pa_operation_unref.argtypes = [ctypes.c_void_p]\n"
+            "ml = pa.pa_mainloop_new()\n"
+            "pl = pa.pa_proplist_new()\n"
+            "pa.pa_proplist_sets(pl, b'application.id', b'org.pipewire.PipeWire')\n"
+            "pa.pa_proplist_sets(pl, b'application.name', b'PipeWire')\n"
+            "ctx = pa.pa_context_new_with_proplist(pa.pa_mainloop_get_api(ml), b'PipeWire', pl)\n"
+            "if not ctx: sys.exit(2)\n"
+            "pa.pa_context_connect(ctx, None, 0, None)\n"
+            "while True:\n"
+            "    s = pa.pa_context_get_state(ctx)\n"
+            "    if s == 4: break\n"
+            "    if s >= 5: sys.exit(3)\n"
+            "    pa.pa_mainloop_iterate(ml, 1, None)\n"
+            "spl = pa.pa_proplist_new()\n"
+            "pa.pa_proplist_sets(spl, b'media.name', b'Tunnel pour user@laptop')\n"
+            "ss = SS(3, 48000, 2)\n"
+            "st = pa.pa_stream_new_with_proplist(ctx, b'Tunnel pour user@laptop', ctypes.byref(ss), None, spl)\n"
+            "if not st: sys.exit(4)\n"
+            "pa.pa_stream_connect_playback(st, b'SnapcastMultiroom', None, 1, None, None)\n"  # PA_STREAM_START_CORKED=1
+            "while True:\n"
+            "    s = pa.pa_stream_get_state(st)\n"
+            "    if s == 2: break\n"
+            "    if s >= 3: sys.exit(5)\n"
+            "    pa.pa_mainloop_iterate(ml, 1, None)\n"
+            "for _ in range(10): pa.pa_mainloop_iterate(ml, 0, None)\n"
+            "print('READY', flush=True)\n"
+            "while True:\n"
+            "    if select.select([sys.stdin], [], [], 0.02)[0]:\n"
+            "        line = sys.stdin.readline()\n"
+            "        if not line: break\n"
+            "        cmd = line.strip()\n"
+            "        op = pa.pa_stream_cork(st, 0 if cmd == 'uncork' else 1, None, None)\n"
+            "        if op: pa.pa_operation_unref(op)\n"
+            "        for _ in range(20): pa.pa_mainloop_iterate(ml, 0, None); time.sleep(0.01)\n"
+            "        print('OK', flush=True)\n"
+            "    pa.pa_mainloop_iterate(ml, 0, None)\n"
+        )
+        t_log = (work / "tunnel-helper.log").open("w")
+        logs.append(t_log)
+        t_env = dict(pw_env, PULSE_SERVER=f"unix:{runtime}/pulse/native")
+        t_proc = subprocess.Popen(
+            ["python3", str(tunnel_helper)], env=t_env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=t_log,
+            text=True, start_new_session=True,
+        )
+        procs.append(t_proc)
+
+        def t_readline(timeout=5.0):
+            if not select.select([t_proc.stdout], [], [], timeout)[0]:
+                raise AssertionError("Timed out waiting for tunnel_helper")
+            return t_proc.stdout.readline().strip()
+
+        assert t_readline() == "READY"
+        wait_for(lambda: any(o.get("info", {}).get("props", {}).get("media.name") == "Tunnel pour user@laptop" for o in json.loads(run("pw-dump", env=pw_env))), timeout=3)
+        time.sleep(0.25)
+        hidden_corked = "PipeWire" not in state()["appStreams"]
+        t_proc.stdin.write("uncork\n"); t_proc.stdin.flush()
+        assert t_readline() == "OK"
+        wait_for(lambda: "PipeWire" in state()["appStreams"], timeout=3)
+        shown_playing = "PipeWire" in state()["appStreams"]
+        tunnel_focused = ipc("focusStreamSlider", "Tunnel pour user@laptop") == "true"
+        t_proc.stdin.write("cork\n"); t_proc.stdin.flush()
+        assert t_readline() == "OK"
+        wait_for(lambda: "PipeWire" not in state()["appStreams"], timeout=3)
+        time.sleep(0.1)
+        hidden_recorked = "PipeWire" not in state()["appStreams"]
+        focus_restored = state()["focusedIsFrame"]
+        ipc("pressEscape")
+        time.sleep(0.15)
+        esc_closed = not state()["visible"]
+        t_proc.stdin.close()
+        t_proc.stdout.close()
+        t_proc.wait(timeout=5)
+        check(
+            "21-idle-tunnel-stream-visibility",
+            hidden_corked and shown_playing and tunnel_focused and hidden_recorked and focus_restored and esc_closed,
+            f"corked={hidden_corked}, playing={shown_playing}, focused={tunnel_focused}, recorked={hidden_recorked}, focus_restored={focus_restored}, esc_closed={esc_closed}",
+        )
+
+        if state()["visible"]:
+            ipc("close")
+            time.sleep(0.2)
         log = (work / "qs.log").read_text()
         qs_bad = [l for l in log.splitlines() if any(k in l for k in ("Snapcast", "AudioPanel", "StatusIcon", "ReferenceError", "TypeError", "Binding loop"))]
-        check("21-zero-qml-warnings", not qs_bad, qs_bad)
+        check("22-zero-qml-warnings", not qs_bad, qs_bad)
 
         if failures:
             raise SystemExit(f"{len(failures)} FAILED")
-        print("ALL 22 CHECKS PASSED!")
+        print("ALL 23 CHECKS PASSED!")
     finally:
         for p in reversed(procs):
-            try:
-                os.killpg(os.getpgid(p.pid), signal.SIGTERM)
-                p.wait(timeout=5)
-            except Exception:
+            for pipe in (p.stdin, p.stdout, p.stderr):
+                if pipe:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
+            if p.poll() is None:
                 try:
-                    os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                    os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+                    p.wait(timeout=5)
                 except Exception:
-                    pass
+                    try:
+                        os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                    except Exception:
+                        pass
         for log in logs:
             try:
                 log.close()

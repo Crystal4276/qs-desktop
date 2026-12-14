@@ -30,8 +30,9 @@ Panel {
         }
     }
     onMultiroomActiveChanged: if (!multiroomActive) Qt.callLater(root.restoreFocus)
+    onAppStreamsChanged: Qt.callLater(root.restoreFocus)
 
-    // Si une pièce focalisée passe hors ligne ou disparaît, rend le focus au cadre (Échap, flèches).
+    // Si une pièce ou un flux focalisé passe hors ligne ou disparaît, rend le focus au cadre (Échap, flèches).
     function restoreFocus(): void {
         if (!root.pinned)
             return;
@@ -61,8 +62,26 @@ Panel {
             || node.name === "Snapcast";
     }
 
-    // Flux applicatifs visibles dans « Applications » : exclut Snapclient (même hors Multiroom, pour éviter toute double atténuation).
-    readonly property var appStreams: Audio.streams.filter(n => !isSnapclientStream(n))
+    function isTunnelStream(node: PwNode): bool {
+        return (node.properties["application.id"] === "org.pipewire.PipeWire"
+            || node.properties["application.name"] === "PipeWire")
+            && (node.properties["pipewire.client.access"] === "restricted"
+                || /^Tunnel\s/i.test(String(node.properties["media.name"] ?? "")));
+    }
+
+    function isHiddenStream(node: PwNode): bool {
+        if (isSnapclientStream(node))
+            return true;
+        if (isTunnelStream(node)) {
+            const c = node.properties["pulse.corked"];
+            return c === true || c === "true";
+        }
+        return false;
+    }
+
+    // Flux applicatifs visibles dans « Applications » : exclut Snapclient (toujours géré via sa pièce locale ou le DAC)
+    // et les tunnels PipeWire distants tant qu'ils sont au repos (`pulse.corked`).
+    readonly property var appStreams: Audio.streams.filter(n => !isHiddenStream(n))
 
     // Sortie matérielle locale de Snapclient : la pièce locale suit directement son volume et son muet (aucune double atténuation).
     readonly property PwNode localSnapSink: {
