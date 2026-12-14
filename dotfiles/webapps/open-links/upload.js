@@ -7,7 +7,8 @@
     const FIND_BUTTON_TIMEOUT_MS = 15000;
     const INTERCEPT_TIMEOUT_MS = 5000;
     const FALLBACK_ARM_MS = 120000;
-    const UPLOAD_LABEL_RE = /^(upload a file|upload|charger un fichier|charger|importer un fichier|importer|téléverser)(\b|$)/i;
+    const MAX_CLAIM_RETRIES = 16;
+    const UPLOAD_LABEL_RE = /^(upload( a file)?|charger( un fichier)?|importer( un fichier)?|téléverser( un fichier)?)$/i;
 
     function isVisibleEnabled(el) {
         if (!el || el.disabled || el.getAttribute("aria-disabled") === "true")
@@ -23,8 +24,9 @@
         for (const el of document.querySelectorAll('button, [role="button"]')) {
             if (!isVisibleEnabled(el))
                 continue;
-            const label = (el.innerText || el.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ");
-            if (UPLOAD_LABEL_RE.test(label))
+            const text = (el.innerText || "").trim().replace(/\s+/g, " ");
+            const aria = (el.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ");
+            if ((text && UPLOAD_LABEL_RE.test(text)) || (aria && UPLOAD_LABEL_RE.test(aria)))
                 return el;
         }
         return null;
@@ -50,7 +52,12 @@
                 if (btn)
                     finish(btn);
             });
-            observer.observe(document.documentElement, { childList: true, subtree: true });
+            observer.observe(document.documentElement, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ["disabled", "aria-disabled", "hidden", "style", "class", "data-testid"],
+            });
             const timer = setTimeout(() => finish(findUploadButton()), timeoutMs);
         });
     }
@@ -84,7 +91,11 @@
                 if (msg.type === "meta") {
                     meta = msg;
                 } else if (msg.type === "chunk" && typeof msg.data === "string") {
-                    chunks.push(decodeBase64(msg.data));
+                    try {
+                        chunks.push(decodeBase64(msg.data));
+                    } catch {
+                        finish({ status: "error", reason: "decode_failed" });
+                    }
                 } else if (msg.type === "done" && meta) {
                     const file = new File(chunks, meta.name, { type: meta.mime || "application/octet-stream" });
                     finish({ status: "ok", id: meta.id, file });
@@ -123,22 +134,30 @@
                 chrome.runtime.sendMessage({ type: "qs:disarm", nonce }).catch(() => {});
         };
 
-        const onReady = () => {
+        const onReady = ev => {
             if (!active)
                 return;
-            const inp = document.querySelector(`input[type="file"][data-qs-upload="${nonce}"]`);
-            if (!inp)
-                return;
-            inp.removeAttribute("data-qs-upload");
+            const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
+            const inp = path[0] instanceof HTMLInputElement
+                ? path[0]
+                : (ev.target instanceof HTMLInputElement ? ev.target : null);
             cleanup(false);
+            if (!inp || inp.type !== "file") {
+                resolveWait(false);
+                return;
+            }
             // Attendre la fin du gestionnaire clic de la page (s'il attache change après dispatchEvent).
             queueMicrotask(() => {
-                const dt = new DataTransfer();
-                dt.items.add(file);
-                inp.files = dt.files;
-                inp.dispatchEvent(new Event("change", { bubbles: true }));
-                chrome.runtime.sendMessage({ type: "qs:complete", id }).catch(() => {});
-                resolveWait(true);
+                try {
+                    const dt = new DataTransfer();
+                    dt.items.add(file);
+                    inp.files = dt.files;
+                    inp.dispatchEvent(new Event("change", { bubbles: true }));
+                    chrome.runtime.sendMessage({ type: "qs:complete", id }).catch(() => {});
+                    resolveWait(true);
+                } catch {
+                    resolveWait(false);
+                }
             });
         };
 
@@ -170,13 +189,24 @@
     }
 
     async function run() {
-        const peek = await chrome.runtime.sendMessage({ type: "qs:peek" }).catch(() => null);
+        let peek = await chrome.runtime.sendMessage({ type: "qs:peek" }).catch(() => null);
         if (!peek?.pending || !peek.id)
             return;
 
         const btn = await waitForUploadButton(FIND_BUTTON_TIMEOUT_MS);
-        const claimed = await claimFile(peek.id);
-        if (claimed.status !== "ok")
+        let claimed = null;
+        for (let i = 0; i < MAX_CLAIM_RETRIES; i++) {
+            claimed = await claimFile(peek.id);
+            if (claimed.status === "ok")
+                break;
+            if (claimed.status !== "none")
+                return;
+            // Un autre onglet a pris cette entrée : vérifier la suivante en file FIFO.
+            peek = await chrome.runtime.sendMessage({ type: "qs:peek" }).catch(() => null);
+            if (!peek?.pending || !peek.id)
+                return;
+        }
+        if (!claimed || claimed.status !== "ok")
             return;
 
         // Re-vérifier que le bouton est toujours monté après le transfert des blocs.
@@ -194,7 +224,8 @@
 
         // Repli : garde l'interception 1 clic armée 2 min + copie le chemin et notifie.
         const fallback = armAndListen(claimed.file, claimed.id, FALLBACK_ARM_MS);
-        await fallback.armed;
+        if (!(await fallback.armed))
+            fallback.cancel();
         await chrome.runtime.sendMessage({ type: "qs:fallback", id: claimed.id }).catch(() => {});
     }
 

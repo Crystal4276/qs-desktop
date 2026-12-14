@@ -4,40 +4,60 @@
 Queues the local file for the target Chromium profile so the open-links
 extension uploads it automatically once the Office web app loads, then execs
 Chromium without passing the local file argument. Falls back to wl-copy +
-notify-send if the file exceeds 250 MiB or no profile directory is specified.
+notify-send if the file exceeds 250 MiB, cannot be queued, or no profile
+directory is specified.
 """
 import os
 import sys
+
+_HERE = os.path.dirname(os.path.realpath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 import office_queue as oq
 
 
 def main(argv: list[str]) -> int:
     if "--" not in argv:
+        sys.stderr.write("usage: open-file [file] -- <command...>\n")
         return 1
     sep = argv.index("--")
     file_args = argv[:sep]
     cmd = argv[sep + 1:]
     if not cmd:
+        sys.stderr.write("usage: open-file [file] -- <command...>\n")
         return 1
 
     if file_args:
         raw_target = file_args[0]
+        resolved = oq.resolve_local_path(raw_target)
+        fallback_path = resolved or raw_target
+        fallback_name = os.path.basename(fallback_path) or "Office"
         profile = oq.profile_dir_from_args(cmd)
         if not profile:
-            name = os.path.basename(raw_target) or "Office"
-            oq.copy_and_notify(raw_target, name, "Path copied: Upload, then Ctrl+L, Ctrl+V, Enter")
+            oq.copy_and_notify(
+                fallback_path if resolved else None,
+                fallback_name,
+                "Path copied: Upload, then Ctrl+L, Ctrl+V, Enter",
+            )
         else:
-            status, info = oq.enqueue(profile, raw_target)
-            if status == "too_large":
+            try:
+                status, info = oq.enqueue(profile, raw_target)
+            except Exception:
                 oq.copy_and_notify(
-                    info["path"],
-                    info["name"],
-                    "File exceeds 250 MiB: path copied — click Upload, then Ctrl+L, Ctrl+V, Enter",
+                    fallback_path if resolved else None,
+                    fallback_name,
+                    "Auto-import unavailable: path copied — click Upload, then Ctrl+L, Ctrl+V, Enter",
                 )
-            elif status != "ok":
-                name = os.path.basename(raw_target) or "Office"
-                oq.copy_and_notify(None, name, f"Cannot import file: {info}")
+            else:
+                if status == "too_large" and isinstance(info, dict):
+                    oq.copy_and_notify(
+                        info["path"],
+                        info["name"],
+                        "File exceeds 250 MiB: path copied — click Upload, then Ctrl+L, Ctrl+V, Enter",
+                    )
+                elif status != "ok":
+                    oq.copy_and_notify(None, fallback_name, f"Cannot import file: {info}")
 
     os.execvp(cmd[0], cmd)
     return 0

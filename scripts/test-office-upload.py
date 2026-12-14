@@ -79,12 +79,13 @@ class OfficeQueueTests(unittest.TestCase):
         self.assertEqual(p1, p1_again)
 
         # Claim is atomic and single-winner.
-        claimed = oq.claim(str(self.profile_a), rec1["id"], now=1010.0)
+        c_status, claimed = oq.claim_file(str(self.profile_a), rec1["id"], now=1010.0)
+        self.assertEqual(c_status, "ok")
         self.assertIsNotNone(claimed)
         self.assertEqual(claimed["name"], f1.name)
         self.assertEqual(claimed["path"], str(f1.resolve()))
         self.assertEqual(claimed["mime"], "application/vnd.openxmlformats-officedocument.presentationml.presentation")
-        self.assertIsNone(oq.claim(str(self.profile_a), rec1["id"], now=1010.0))
+        self.assertEqual(oq.claim_file(str(self.profile_a), rec1["id"], now=1010.0), ("none", None))
 
         # Second queued item is now at the front of the queue.
         p2 = oq.peek(str(self.profile_a), now=1011.0)
@@ -126,8 +127,16 @@ class OfficeQueueTests(unittest.TestCase):
         # Claimed entries survive up to CLAIMED_TTL_S (300 s), then are pruned.
         status2, rec2 = oq.enqueue(str(self.profile_a), str(f), now=2000.0)
         self.assertEqual(status2, "ok")
-        self.assertIsNotNone(oq.claim(str(self.profile_a), rec2["id"], now=2010.0))
+        self.assertEqual(oq.claim_file(str(self.profile_a), rec2["id"], now=2010.0)[0], "ok")
         self.assertIsNone(oq.take_claimed(str(self.profile_a), rec2["id"], now=2320.0))
+
+        # Orphaned .take-* temp files are also pruned.
+        pdir = self.qroot / oq.profile_key(str(self.profile_a))
+        orphan = pdir / ".take-deadbeef-1234"
+        orphan.write_text("{}", encoding="utf-8")
+        os.utime(orphan, (2000.0, 2000.0))
+        oq.prune(pdir, now=2200.0)
+        self.assertFalse(orphan.exists())
 
     def test_profile_isolation_and_traversal_id(self):
         import office_queue as oq
@@ -139,13 +148,13 @@ class OfficeQueueTests(unittest.TestCase):
 
         # Profile B cannot see or claim Profile A's queued file.
         self.assertIsNone(oq.peek(str(self.profile_b), now=3001.0))
-        self.assertIsNone(oq.claim(str(self.profile_b), rec["id"], now=3001.0))
+        self.assertEqual(oq.claim_file(str(self.profile_b), rec["id"], now=3001.0), ("none", None))
         self.assertFalse(oq.complete(str(self.profile_b), rec["id"]))
 
-        # Traversal or non-hex IDs are rejected outright.
-        for bad_id in ("../escape", "deadbeef/../../x", "", "not-hex!", "a" * 10):
+        # Traversal, non-hex, and trailing-newline IDs are rejected outright.
+        for bad_id in ("../escape", "deadbeef/../../x", "", "not-hex!", "a" * 10, "a" * 32 + "\n"):
             self.assertFalse(oq.valid_id(bad_id))
-            self.assertIsNone(oq.claim(str(self.profile_a), bad_id, now=3001.0))
+            self.assertEqual(oq.claim_file(str(self.profile_a), bad_id, now=3001.0), ("none", None))
             self.assertFalse(oq.complete(str(self.profile_a), bad_id))
             self.assertIsNone(oq.take_claimed(str(self.profile_a), bad_id, now=3001.0))
 
@@ -195,6 +204,38 @@ class OfficeQueueTests(unittest.TestCase):
         # Standard NUL-separated argv.
         raw3 = b"python3\x00wrapper.py\x00--user-data-dir=" + str(spaced).encode() + b"\x00"
         self.assertEqual(oq.profile_dir_from_cmdline(raw3), str(spaced))
+
+        # Last --user-data-dir wins, and flags after -- are ignored (Chromium semantics).
+        other = self.tmp / "other_profile"
+        other.mkdir()
+        self.assertEqual(
+            oq.profile_dir_from_args(["chromium", f"--user-data-dir={spaced}", f"--user-data-dir={other}"]),
+            str(other),
+        )
+        self.assertIsNone(oq.profile_dir_from_args(["chromium", "--", f"--user-data-dir={other}"]))
+        raw4 = f"/usr/lib/chromium/chromium --app=https://x/?q= --user-data-dir={spaced} --user-data-dir={other} --noerrdialogs\x00".encode()
+        self.assertEqual(oq.profile_dir_from_cmdline(raw4), str(other))
+
+    def test_queue_root_symlink_rejected_and_nul_uri_rejected(self):
+        import office_queue as oq
+
+        f = self.tmp / "ok.pptx"
+        f.write_bytes(b"PK\x03\x04")
+        # NUL byte in file:// URI returns invalid cleanly instead of raising ValueError.
+        self.assertEqual(oq.enqueue(str(self.profile_a), "file:///tmp/bad%00name.pptx")[0], "invalid")
+
+        # Symlink at queue root is refused (fail closed).
+        real_dir = self.tmp / "real_target"
+        real_dir.mkdir()
+        self.qroot.symlink_to(real_dir)
+        with self.assertRaises(PermissionError):
+            oq.enqueue(str(self.profile_a), str(f))
+
+    def test_profile_key_handles_surrogate_bytes(self):
+        import office_queue as oq
+
+        key = oq.profile_key("/tmp/nonutf8_\udcff_profile")
+        self.assertEqual(len(key), 32)
 
 
 class OpenFileRelayTests(unittest.TestCase):
@@ -308,6 +349,33 @@ class OpenFileRelayTests(unittest.TestCase):
         self.assertIn("huge.pptx", notify_text)
         self.assertIn("250 MiB", notify_text)
 
+    def test_open_file_dash_filename_nul_uri_and_safepath(self):
+        # Filename starting with '-' must be passed after '--' to notify-send.
+        dash_file = self.tmp / "-v.pptx"
+        dash_file.write_bytes(b"A" * 32)
+        env = dict(self.env, QS_OFFICE_MAX_BYTES="8", PYTHONSAFEPATH="1")
+        r = subprocess.run(
+            [str(WEBAPPS / "open-file"), str(dash_file), "--", "fake-chromium", f"--user-data-dir={self.profile}"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        notify_lines = (self.log_dir / "notify.log").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(notify_lines[0], "--")
+        self.assertEqual(notify_lines[1], "-v.pptx")
+
+        # Embedded NUL in file:// URI must NOT stop Chromium from launching.
+        (self.log_dir / "chromium.log").unlink(missing_ok=True)
+        r2 = subprocess.run(
+            [str(WEBAPPS / "open-file"), "file:///tmp/bad%00.pptx", "--", "fake-chromium", f"--user-data-dir={self.profile}"],
+            env=dict(self.env, PYTHONSAFEPATH="1"),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertTrue((self.log_dir / "chromium.log").exists())
+
 
 def encode_native(msg: dict) -> bytes:
     body = json.dumps(msg).encode("utf-8")
@@ -381,7 +449,6 @@ class OpenLinkNativeHostTests(unittest.TestCase):
         for _ in range(20):
             if (self.log_dir / "chromium.log").exists():
                 break
-            import time
             time.sleep(0.05)
         self.assertEqual(
             (self.log_dir / "chromium.log").read_text(encoding="utf-8").splitlines(),
@@ -534,7 +601,7 @@ class OpenLinkNativeHostTests(unittest.TestCase):
                 os.environ["QS_OFFICE_QUEUE_DIR"] = old
         self.assertEqual(status, "ok")
 
-        # File grows past cap before claim.
+        # File grows past cap before claim: error returned AND user gets clipboard/notification fallback.
         deck.write_bytes(b"B" * 128)
         frames = self.run_host(
             {"action": "claim_upload", "id": rec["id"]},
@@ -543,6 +610,84 @@ class OpenLinkNativeHostTests(unittest.TestCase):
         )
         self.assertEqual(len(frames), 1)
         self.assertEqual(frames[0][1]["type"], "error")
+        self.assertEqual(frames[0][1]["reason"], "too_large")
+        self.assertIn(str(deck), (self.log_dir / "wl-copy.log").read_text(encoding="utf-8"))
+        self.assertIn("growing.pptx", (self.log_dir / "notify.log").read_text(encoding="utf-8"))
+
+    def test_open_link_fifo_toctou_broken_pipe_and_zero_byte(self):
+        import office_queue as oq
+
+        # 1. FIFO swapped in after enqueue must NOT block (O_NONBLOCK) and must return error.
+        victim = self.tmp / "swap.pptx"
+        victim.write_bytes(b"PK\x03\x04")
+        old = os.environ.get("QS_OFFICE_QUEUE_DIR")
+        os.environ["QS_OFFICE_QUEUE_DIR"] = str(self.qroot)
+        try:
+            _, rec = oq.enqueue(str(self.profile_a), str(victim))
+        finally:
+            if old is None:
+                os.environ.pop("QS_OFFICE_QUEUE_DIR", None)
+            else:
+                os.environ["QS_OFFICE_QUEUE_DIR"] = old
+        victim.unlink()
+        os.mkfifo(victim)
+        frames = self.run_host(
+            {"action": "claim_upload", "id": rec["id"]},
+            profile=self.profile_a,
+            extra_env={"PYTHONSAFEPATH": "1"},
+        )
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][1]["type"], "error")
+        self.assertEqual(frames[0][1]["reason"], "not_regular")
+
+        # 2. BrokenPipe mid-stream must exit 0 cleanly with empty stderr and remove .claimed.
+        big = self.tmp / "pipe.pptx"
+        big.write_bytes(os.urandom(2_500_000))
+        os.environ["QS_OFFICE_QUEUE_DIR"] = str(self.qroot)
+        try:
+            _, rec2 = oq.enqueue(str(self.profile_a), str(big))
+        finally:
+            if old is None:
+                os.environ.pop("QS_OFFICE_QUEUE_DIR", None)
+            else:
+                os.environ["QS_OFFICE_QUEUE_DIR"] = old
+        env = dict(self.env, QS_OFFICE_PROFILE_DIR=str(self.profile_a), PYTHONSAFEPATH="1")
+        p = subprocess.Popen(
+            [str(WEBAPPS / "open-link")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        assert p.stdin and p.stdout and p.stderr
+        p.stdin.write(encode_native({"action": "claim_upload", "id": rec2["id"]}))
+        p.stdin.close()
+        hdr = p.stdout.read(4)
+        self.assertEqual(len(hdr), 4)
+        p.stdout.read(struct.unpack("=I", hdr)[0])
+        p.stdout.close()  # triggers BrokenPipeError on next chunk write
+        stderr = p.stderr.read()
+        p.stderr.close()
+        rc = p.wait(timeout=5)
+        self.assertEqual(rc, 0, stderr.decode("utf-8", "replace"))
+        self.assertEqual(stderr, b"")
+        pdir = self.qroot / oq.profile_key(str(self.profile_a))
+        self.assertFalse((pdir / f"{rec2['id']}.claimed").exists())
+
+        # 3. 0-byte regular file streams cleanly (meta + done, 0 chunks).
+        empty = self.tmp / "empty.csv"
+        empty.write_bytes(b"")
+        os.environ["QS_OFFICE_QUEUE_DIR"] = str(self.qroot)
+        try:
+            _, rec3 = oq.enqueue(str(self.profile_a), str(empty))
+        finally:
+            if old is None:
+                os.environ.pop("QS_OFFICE_QUEUE_DIR", None)
+            else:
+                os.environ["QS_OFFICE_QUEUE_DIR"] = old
+        frames3 = self.run_host({"action": "claim_upload", "id": rec3["id"]}, profile=self.profile_a)
+        self.assertEqual([m["type"] for _, m in frames3], ["meta", "done"])
+        self.assertEqual(frames3[0][1]["size"], 0)
 
 
 class ChromiumExtensionTests(unittest.TestCase):
@@ -562,11 +707,12 @@ class ChromiumExtensionTests(unittest.TestCase):
         self.assertEqual(cs[0]["js"], ["upload.js"])
         self.assertTrue((WEBAPPS / "open-links/upload.js").is_file())
 
-    def _run_chromium_scenario(self, url_path: str, file_bytes: bytes | None, file_name: str,
+    def _run_chromium_scenario(self, url_paths: str | list[str], files: list[tuple[str, bytes]] | None,
                                shorten_timeout_ms: int | None = None,
-                               expect_upload: bool = True,
+                               expected_uploads: int = 1,
                                extra_wait_s: float = 12.0):
         self.assertTrue(shutil.which("chromium"), "chromium must be installed for E2E test")
+        paths = [url_paths] if isinstance(url_paths, str) else list(url_paths)
         with tempfile.TemporaryDirectory(prefix="qs-ext-e2e-") as raw_tmp:
             tmp = Path(raw_tmp)
             qroot = tmp / "queue"
@@ -614,11 +760,12 @@ class ChromiumExtensionTests(unittest.TestCase):
             nm_manifest["path"] = str(host_wrap)
             (nmh / "qs_desktop.open_link.json").write_text(json.dumps(nm_manifest), encoding="utf-8")
 
-            # Enqueue file via real open-file relay (with /bin/true as dummy command).
-            src_file = None
-            if file_bytes is not None:
+            # Enqueue files via real open-file relay (with /bin/true as dummy command).
+            src_files = []
+            for file_name, file_bytes in (files or []):
                 src_file = tmp / file_name
                 src_file.write_bytes(file_bytes)
+                src_files.append(str(src_file))
                 env = os.environ.copy()
                 env["QS_OFFICE_QUEUE_DIR"] = str(qroot)
                 env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
@@ -630,10 +777,11 @@ class ChromiumExtensionTests(unittest.TestCase):
                 )
                 self.assertEqual(r.returncode, 0, r.stderr)
 
-            received = {}
+            uploads = []
+            diag = {"decoy_clicks": 0, "upload_clicks": 0, "hook_seen": False, "noop_checked": False}
+            lock = threading.Lock()
             uploaded_ev = threading.Event()
             visited_ev = threading.Event()
-            fallback_ready = threading.Event()
 
             class Handler(BaseHTTPRequestHandler):
                 def log_message(self, fmt, *args):
@@ -653,6 +801,7 @@ class ChromiumExtensionTests(unittest.TestCase):
                             btn.setAttribute('data-testid', '0301');
                             btn.textContent = 'Upload a file';
                             btn.addEventListener('click', () => {
+                                fetch('/diag?event=upload_click').catch(() => {});
                                 const inp = document.createElement('input');
                                 inp.type = 'file';
                                 inp.accept = '.pptx';
@@ -677,17 +826,104 @@ class ChromiumExtensionTests(unittest.TestCase):
                                 inp.dispatchEvent(new MouseEvent('click'));
                             });
                             document.body.appendChild(btn);
+                            setTimeout(() => {
+                                const hooked =
+                                    Boolean(window[Symbol.for('qs_office_upload_hook')]) ||
+                                    EventTarget.prototype.dispatchEvent !== origDispatch;
+                                fetch('/diag?event=noop_check&hooked=' + hooked).catch(() => {});
+                            }, 900);
                         }, 250);
                         </script></body></html>"""
                         self.send_response(200)
                         self.send_header("Content-Type", "text/html; charset=utf-8")
                         self.end_headers()
                         self.wfile.write(html.encode("utf-8"))
+                    elif self.path in ("/office-two-tabs", "/office-delayed"):
+                        visited_ev.set()
+                        opener = "window.open('/office-delayed', '_blank', 'width=800,height=600');" if self.path == "/office-two-tabs" else ""
+                        html = f"""<!doctype html><html><body>
+                        <div id="root">Office racing tab</div>
+                        <script>
+                        {opener}
+                        // Both tabs load and peek id1 before either button appears at 600ms, forcing a claim race.
+                        setTimeout(() => {{
+                            const btn = document.createElement('button');
+                            btn.setAttribute('data-testid', '0301');
+                            btn.textContent = 'Upload a file';
+                            btn.addEventListener('click', () => {{
+                                const inp = document.createElement('input');
+                                inp.type = 'file';
+                                inp.addEventListener('change', async () => {{
+                                    const f = inp.files && inp.files[0];
+                                    if (!f) return;
+                                    await fetch('/uploaded', {{
+                                        method: 'POST',
+                                        headers: {{
+                                            'X-Filename': encodeURIComponent(f.name),
+                                            'X-Mime': f.type || '',
+                                            'X-Restored': 'true',
+                                        }},
+                                        body: f,
+                                    }});
+                                }});
+                                document.body.appendChild(inp);
+                                inp.dispatchEvent(new MouseEvent('click'));
+                            }});
+                            document.body.appendChild(btn);
+                        }}, 600);
+                        </script></body></html>"""
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.end_headers()
+                        self.wfile.write(html.encode("utf-8"))
                     elif self.path == "/office-sso":
-                        # Redirects away before any Upload button renders, simulating silent SSO.
                         html = """<!doctype html><html><body>Signing in...
                         <script>setTimeout(() => { location.href = '/office'; }, 300);</script>
                         </body></html>"""
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.end_headers()
+                        self.wfile.write(html.encode("utf-8"))
+                    elif self.path == "/office-decoy-and-detached":
+                        visited_ev.set()
+                        # Decoy "Charger plus" present immediately; real icon button (whitespace innerText + aria-label)
+                        # starts disabled, becomes enabled at 250ms, and triggers a DETACHED input via input.click().
+                        html = """<!doctype html><html><body>
+                        <button id="decoy">Charger plus</button>
+                        <button id="real" aria-label="Upload a file" disabled><span> </span></button>
+                        <script>
+                        const origDispatch = EventTarget.prototype.dispatchEvent;
+                        const origClick = HTMLElement.prototype.click;
+                        const origShow = HTMLInputElement.prototype.showPicker;
+                        document.getElementById('decoy').addEventListener('click', () => {
+                            fetch('/diag?event=decoy_click').catch(() => {});
+                        });
+                        const real = document.getElementById('real');
+                        real.addEventListener('click', () => {
+                            const inp = document.createElement('input');
+                            inp.type = 'file';
+                            inp.addEventListener('change', async () => {
+                                const f = inp.files && inp.files[0];
+                                if (!f) return;
+                                const restored =
+                                    EventTarget.prototype.dispatchEvent === origDispatch &&
+                                    HTMLElement.prototype.click === origClick &&
+                                    HTMLInputElement.prototype.showPicker === origShow;
+                                await fetch('/uploaded', {
+                                    method: 'POST',
+                                    headers: {
+                                        'X-Filename': encodeURIComponent(f.name),
+                                        'X-Mime': f.type || '',
+                                        'X-Restored': String(restored),
+                                    },
+                                    body: f,
+                                });
+                            });
+                            // Intentionally NOT appended to document.body!
+                            inp.click();
+                        });
+                        setTimeout(() => { real.disabled = false; }, 250);
+                        </script></body></html>"""
                         self.send_response(200)
                         self.send_header("Content-Type", "text/html; charset=utf-8")
                         self.end_headers()
@@ -723,7 +959,6 @@ class ChromiumExtensionTests(unittest.TestCase):
                             document.body.appendChild(inp);
                             inp.dispatchEvent(new MouseEvent('click'));
                         });
-                        // Poll server until fallback notification/clipboard has fired, then simulate 1 user click.
                         const poll = setInterval(async () => {
                             const r = await fetch('/fallback-fired');
                             if ((await r.text()) === 'yes') {
@@ -736,10 +971,21 @@ class ChromiumExtensionTests(unittest.TestCase):
                         self.send_header("Content-Type", "text/html; charset=utf-8")
                         self.end_headers()
                         self.wfile.write(html.encode("utf-8"))
+                    elif self.path.startswith("/diag"):
+                        with lock:
+                            if "event=decoy_click" in self.path:
+                                diag["decoy_clicks"] += 1
+                            elif "event=upload_click" in self.path:
+                                diag["upload_clicks"] += 1
+                            elif "event=noop_check" in self.path:
+                                diag["noop_checked"] = True
+                                if "hooked=true" in self.path:
+                                    diag["hook_seen"] = True
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b"ok")
                     elif self.path == "/fallback-fired":
                         fired = (log_dir / "wl-copy.log").exists() and (log_dir / "notify.log").exists()
-                        if fired:
-                            fallback_ready.set()
                         self.send_response(200)
                         self.send_header("Content-Type", "text/plain")
                         self.end_headers()
@@ -752,11 +998,15 @@ class ChromiumExtensionTests(unittest.TestCase):
                     if self.path == "/uploaded":
                         length = int(self.headers.get("Content-Length", "0"))
                         data = self.rfile.read(length)
-                        received["bytes"] = data
-                        received["filename"] = unquote(self.headers.get("X-Filename", ""))
-                        received["mime"] = self.headers.get("X-Mime", "")
-                        received["restored"] = self.headers.get("X-Restored", "")
-                        uploaded_ev.set()
+                        with lock:
+                            uploads.append({
+                                "bytes": data,
+                                "filename": unquote(self.headers.get("X-Filename", "")),
+                                "mime": self.headers.get("X-Mime", ""),
+                                "restored": self.headers.get("X-Restored", ""),
+                            })
+                            if len(uploads) >= expected_uploads:
+                                uploaded_ev.set()
                         self.send_response(200)
                         self.end_headers()
                         self.wfile.write(b"ok")
@@ -776,22 +1026,28 @@ class ChromiumExtensionTests(unittest.TestCase):
                     f"--user-data-dir={profile}",
                     f"--load-extension={ext_dir}",
                     "--proxy-bypass-list=127.0.0.1",
+                    "--disable-popup-blocking",
                     "--no-first-run",
                     "--no-default-browser-check",
-                    f"http://127.0.0.1:{port}{url_path}",
+                    *[f"http://127.0.0.1:{port}{p}" for p in paths],
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
             try:
-                if expect_upload:
+                if expected_uploads > 0:
                     ok = uploaded_ev.wait(timeout=extra_wait_s)
-                    # Give complete_upload a brief moment to finish unlinking .claimed.
                     time.sleep(0.4)
                 else:
                     visited_ev.wait(timeout=10.0)
-                    ok = uploaded_ev.wait(timeout=2.0)
+                    deadline = time.time() + 3.0
+                    while time.time() < deadline:
+                        with lock:
+                            if diag["noop_checked"]:
+                                break
+                        time.sleep(0.1)
+                    ok = len(uploads) > 0
             finally:
                 chrome.terminate()
                 try:
@@ -806,17 +1062,19 @@ class ChromiumExtensionTests(unittest.TestCase):
             qfile_names = [p.name for p in qfiles if p.is_file()]
             return {
                 "uploaded": ok,
-                "received": received,
+                "uploads": uploads,
+                "received": uploads[0] if uploads else {},
+                "diag": diag,
                 "wl_copy": (log_dir / "wl-copy.log").read_text(encoding="utf-8") if (log_dir / "wl-copy.log").exists() else "",
                 "notify": (log_dir / "notify.log").read_text(encoding="utf-8") if (log_dir / "notify.log").exists() else "",
                 "queue_files": qfile_names,
-                "src_file": str(src_file) if src_file else "",
+                "src_file": src_files[0] if src_files else "",
                 "stderr": stderr.decode("utf-8", "replace")[-1200:],
             }
 
     def test_chromium_extension_auto_upload_e2e(self):
         payload = os.urandom(1_200_000)  # > 1 MiB to verify chunked end-to-end streaming in real Chromium
-        res = self._run_chromium_scenario("/office", payload, "Présentation Q4.pptx", expect_upload=True)
+        res = self._run_chromium_scenario("/office", [("Présentation Q4.pptx", payload)], expected_uploads=1)
         self.assertTrue(res["uploaded"], f"Auto-upload did not complete. stderr:\n{res['stderr']}")
         self.assertEqual(res["received"]["filename"], "Présentation Q4.pptx")
         self.assertEqual(
@@ -832,9 +1090,38 @@ class ChromiumExtensionTests(unittest.TestCase):
         self.assertEqual(res["notify"], "")
         self.assertEqual(res["queue_files"], [])
 
+    def test_chromium_extension_competing_back_to_back_tabs_e2e(self):
+        # Two files queued back-to-back, two tabs peek concurrently before claiming: both must upload without stranding #2.
+        p1 = b"PK\x03\x04deck-one"
+        p2 = b"PK\x03\x04deck-two"
+        res = self._run_chromium_scenario(
+            "/office-two-tabs",
+            [("Deck 1.pptx", p1), ("Deck 2.pptx", p2)],
+            expected_uploads=2,
+            extra_wait_s=15.0,
+        )
+        self.assertTrue(res["uploaded"], f"Got {len(res['uploads'])}/2 uploads. stderr:\n{res['stderr']}")
+        by_name = {u["filename"]: u["bytes"] for u in res["uploads"]}
+        self.assertEqual(by_name, {"Deck 1.pptx": p1, "Deck 2.pptx": p2})
+        self.assertEqual(res["queue_files"], [])
+
+    def test_chromium_extension_decoy_button_aria_label_and_detached_input_e2e(self):
+        payload = b"PK\x03\x04detached-aria"
+        res = self._run_chromium_scenario(
+            "/office-decoy-and-detached",
+            [("Detached.pptx", payload)],
+            expected_uploads=1,
+        )
+        self.assertTrue(res["uploaded"], f"Detached/aria-label upload failed. stderr:\n{res['stderr']}")
+        self.assertEqual(res["diag"]["decoy_clicks"], 0, "Decoy 'Charger plus' button must not be clicked")
+        self.assertEqual(res["received"]["filename"], "Detached.pptx")
+        self.assertEqual(res["received"]["bytes"], payload)
+        self.assertEqual(res["received"]["restored"], "true")
+        self.assertEqual(res["queue_files"], [])
+
     def test_chromium_extension_survives_sso_redirect_e2e(self):
         payload = b"PK\x03\x04sso-preserved-deck"
-        res = self._run_chromium_scenario("/office-sso", payload, "After SSO.pptx", expect_upload=True)
+        res = self._run_chromium_scenario("/office-sso", [("After SSO.pptx", payload)], expected_uploads=1)
         self.assertTrue(res["uploaded"], f"SSO redirect lost queued upload. stderr:\n{res['stderr']}")
         self.assertEqual(res["received"]["filename"], "After SSO.pptx")
         self.assertEqual(res["received"]["bytes"], payload)
@@ -844,10 +1131,9 @@ class ChromiumExtensionTests(unittest.TestCase):
         payload = b"PK\x03\x04fallback-one-click"
         res = self._run_chromium_scenario(
             "/office-renamed",
-            payload,
-            "Fallback Deck.pptx",
+            [("Fallback Deck.pptx", payload)],
             shorten_timeout_ms=1000,
-            expect_upload=True,
+            expected_uploads=1,
         )
         self.assertTrue(res["uploaded"], f"1-click fallback did not inject file. stderr:\n{res['stderr']}")
         self.assertEqual(res["received"]["filename"], "Fallback Deck.pptx")
@@ -858,8 +1144,11 @@ class ChromiumExtensionTests(unittest.TestCase):
         self.assertEqual(res["queue_files"], [])
 
     def test_chromium_extension_noop_when_nothing_queued(self):
-        res = self._run_chromium_scenario("/office", None, "", expect_upload=False)
+        res = self._run_chromium_scenario("/office", None, expected_uploads=0)
         self.assertFalse(res["uploaded"])
+        self.assertTrue(res["diag"]["noop_checked"])
+        self.assertEqual(res["diag"]["upload_clicks"], 0)
+        self.assertFalse(res["diag"]["hook_seen"])
         self.assertEqual(res["wl_copy"], "")
         self.assertEqual(res["notify"], "")
 

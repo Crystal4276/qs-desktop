@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Per-profile short-lived FIFO queue for automatic Office web app uploads."""
 from __future__ import annotations
 
@@ -20,7 +19,8 @@ PENDING_TTL_S = 120
 CLAIMED_TTL_S = 300
 CHUNK_BYTES = 512 * 1024  # 512 KiB raw -> ~683 KiB base64 JSON (< 1 MiB native messaging limit)
 
-_ID_RE = re.compile(r"^[0-9a-f]{16,64}$")
+_ID_RE = re.compile(r"\A[0-9a-f]{16,64}\Z")
+_CHROMIUM_BINS = {"chromium", "chrome", "google-chrome", "google-chrome-stable", "chromium-browser"}
 
 _OFFICE_MIMES = {
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -74,17 +74,43 @@ def queue_root() -> Path:
 
 def profile_key(profile_dir: str) -> str:
     canonical = os.path.realpath(profile_dir)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+    return hashlib.sha256(os.fsencode(canonical)).hexdigest()[:32]
 
 
 def profile_dir_from_args(args: list[str]) -> str | None:
-    for i, arg in enumerate(args):
+    found: str | None = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            break
         if arg.startswith("--user-data-dir="):
             val = arg.split("=", 1)[1]
-            return val or None
-        if arg == "--user-data-dir" and i + 1 < len(args):
-            return args[i + 1] or None
-    return None
+            if val:
+                found = val
+        elif arg == "--user-data-dir" and i + 1 < len(args):
+            if args[i + 1]:
+                found = args[i + 1]
+            i += 1
+        i += 1
+    return found
+
+
+def _extract_single_slot_candidate(line: str, start: int) -> str | None:
+    tail = line[start:]
+    next_flag = re.search(r"\s+--", tail)
+    segment = tail[:next_flag.start()] if next_flag else tail
+    candidate = segment.strip()
+    if len(candidate) >= 2 and candidate[0] == candidate[-1] and candidate[0] in ("'", '"'):
+        candidate = candidate[1:-1]
+    if candidate and os.path.isdir(candidate):
+        return candidate
+    cur = candidate
+    while " " in cur:
+        cur = cur.rsplit(" ", 1)[0].rstrip()
+        if cur and os.path.isdir(cur):
+            return cur
+    return candidate or None
 
 
 def profile_dir_from_cmdline(raw_cmd: bytes) -> str | None:
@@ -96,27 +122,36 @@ def profile_dir_from_cmdline(raw_cmd: bytes) -> str | None:
 
     # Chromium overwrites /proc/<pid>/cmdline into a single space-joined string without quoting spaces.
     line = parts[0]
-    match = re.search(r"(?:^|\s)--user-data-dir(?:=|\s+)", line)
-    if not match:
+    sep = re.search(r"\s+--(?:\s|$)", line)
+    head = line[:sep.start()] if sep else line
+    matches = list(re.finditer(r"(?:^|\s)--user-data-dir(?:=|\s+)", head))
+    if not matches:
         return None
-    tail = line[match.end():]
-    next_flag = re.search(r"\s+--", tail)
-    segment = tail[:next_flag.start()] if next_flag else tail
-    candidate = segment.strip()
-    if len(candidate) >= 2 and candidate[0] == candidate[-1] and candidate[0] in ("'", '"'):
-        candidate = candidate[1:-1]
-    if candidate and os.path.isdir(candidate):
-        return candidate
-    # Trim trailing positional arguments (e.g., URL) until an existing directory matches.
-    cur = candidate
-    while " " in cur:
-        cur = cur.rsplit(" ", 1)[0].rstrip()
-        if cur and os.path.isdir(cur):
-            return cur
+    # Chromium's CommandLine keeps the last switch occurrence.
+    for match in reversed(matches):
+        cand = _extract_single_slot_candidate(head, match.end())
+        if cand and os.path.isdir(cand):
+            return cand
     try:
-        return profile_dir_from_args(shlex.split(line))
+        parsed = profile_dir_from_args(shlex.split(head))
+        if parsed:
+            return parsed
     except ValueError:
-        return candidate or None
+        pass
+    return _extract_single_slot_candidate(head, matches[-1].end())
+
+
+def _is_main_chromium_browser(raw_cmd: bytes) -> bool:
+    parts = [part.decode("utf-8", "surrogateescape") for part in raw_cmd.rstrip(b"\0").split(b"\0") if part]
+    if not parts:
+        return False
+    if len(parts) == 1:
+        first = parts[0].split(" ", 1)[0]
+        has_type = " --type=" in parts[0]
+    else:
+        first = parts[0]
+        has_type = any(a.startswith("--type=") for a in parts[1:])
+    return os.path.basename(first) in _CHROMIUM_BINS and not has_type
 
 
 def profile_dir_from_proc(start_pid: int | None = None) -> str | None:
@@ -136,6 +171,9 @@ def profile_dir_from_proc(start_pid: int | None = None) -> str | None:
         found = profile_dir_from_cmdline(raw_cmd)
         if found:
             return found
+        # Stop at a main Chromium browser process lacking --user-data-dir rather than climbing past it.
+        if _is_main_chromium_browser(raw_cmd):
+            return None
         try:
             status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -151,17 +189,38 @@ def valid_id(upload_id: object) -> bool:
     return isinstance(upload_id, str) and bool(_ID_RE.match(upload_id))
 
 
-def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(path, 0o700)
+def _mkdir_owned(path: Path) -> None:
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f"Queue path is not a directory: {path}")
+    if st.st_uid != os.getuid():
+        raise PermissionError(f"Queue directory not owned by current user: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISDIR(fst.st_mode) or fst.st_uid != os.getuid():
+            raise PermissionError(f"Queue directory verification failed: {path}")
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
 
 
 def _profile_dir(profile_dir: str, create: bool = False) -> Path:
     root = queue_root()
     pdir = root / profile_key(profile_dir)
     if create:
-        _ensure_private_dir(root)
-        _ensure_private_dir(pdir)
+        if os.environ.get("QS_OFFICE_QUEUE_DIR"):
+            root.parent.mkdir(parents=True, exist_ok=True)
+            _mkdir_owned(root)
+        else:
+            _mkdir_owned(root.parent)
+            _mkdir_owned(root)
+        _mkdir_owned(pdir)
     return pdir
 
 
@@ -173,13 +232,22 @@ def _guess_mime(name: str) -> str:
     return guessed or "application/octet-stream"
 
 
-def _resolve_local_path(raw_target: str) -> str | None:
+def resolve_local_path(raw_target: str) -> str | None:
+    if "\x00" in raw_target:
+        return None
     if raw_target.startswith("file://"):
         parsed = urlparse(raw_target)
-        if parsed.netloc not in ("", "localhost"):
+        if parsed.netloc not in ("", "localhost") or not parsed.path:
             return None
-        return os.path.abspath(unquote(parsed.path))
+        decoded = unquote(parsed.path)
+        if "\x00" in decoded:
+            return None
+        return os.path.abspath(decoded)
     return os.path.abspath(raw_target)
+
+
+def _safe_utf8_name(name: str) -> str:
+    return name.encode("utf-8", "replace").decode("utf-8")
 
 
 def _read_json(path: Path) -> dict | None:
@@ -210,14 +278,14 @@ def prune(qdir: Path, now: float | None = None) -> None:
                 _unlink_quiet(item)
         elif name.endswith(".claimed"):
             try:
-                mtime = item.stat().st_mtime
+                mtime = os.lstat(item).st_mtime
             except OSError:
                 continue
             if (ts - mtime) > CLAIMED_TTL_S:
                 _unlink_quiet(item)
-        elif name.startswith(".tmp-"):
+        elif name.startswith((".tmp-", ".take-")):
             try:
-                mtime = item.stat().st_mtime
+                mtime = os.lstat(item).st_mtime
             except OSError:
                 continue
             if (ts - mtime) > PENDING_TTL_S:
@@ -233,28 +301,36 @@ def enqueue(
     ts = time.time() if now is None else now
     limit = max_file_bytes() if max_bytes is None else max_bytes
 
-    local_path = _resolve_local_path(raw_target)
+    local_path = resolve_local_path(raw_target)
     if not local_path:
         return "invalid", "Unsupported file URI"
 
-    name = os.path.basename(local_path) or "document"
-    real_path = os.path.realpath(local_path)
+    name = _safe_utf8_name(os.path.basename(local_path) or "document")
     try:
-        st = os.stat(real_path)
+        real_path = os.path.realpath(local_path)
+        open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(real_path, open_flags)
+    except (OSError, ValueError):
+        return "invalid", "File not found or unreadable"
+
+    try:
+        st = os.fstat(fd)
     except OSError:
         return "invalid", "File not found or unreadable"
+    finally:
+        os.close(fd)
 
     if not stat.S_ISREG(st.st_mode):
         return "invalid", "Not a regular file"
 
-    try:
-        fd = os.open(real_path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-        os.close(fd)
-    except OSError:
-        return "invalid", "File is not readable"
-
     if st.st_size > limit:
         return "too_large", {"name": name, "path": local_path, "size": st.st_size}
+
+    try:
+        real_path.encode("utf-8")
+        local_path.encode("utf-8")
+    except UnicodeEncodeError:
+        return "invalid", "File path is not valid UTF-8"
 
     pdir = _profile_dir(profile_dir, create=True)
     prune(pdir, now=ts)
@@ -273,13 +349,16 @@ def enqueue(
     tmp_path = pdir / f".tmp-{upload_id}"
     final_path = pdir / f"{int(ts * 1_000_000_000):020d}-{upload_id}.json"
     payload = json.dumps(record, ensure_ascii=False).encode("utf-8")
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    write_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
+    wfd = os.open(tmp_path, write_flags, 0o600)
     try:
-        os.write(fd, payload)
-    finally:
-        os.close(fd)
-    os.chmod(tmp_path, 0o600)
-    os.replace(tmp_path, final_path)
+        with os.fdopen(wfd, "wb") as fh:
+            os.fchmod(fh.fileno(), 0o600)
+            fh.write(payload)
+        os.replace(tmp_path, final_path)
+    except BaseException:
+        _unlink_quiet(tmp_path)
+        raise
     return "ok", record
 
 
@@ -310,7 +389,7 @@ def claim_file(
     upload_id: str,
     now: float | None = None,
     max_bytes: int | None = None,
-) -> tuple[str, dict | str | None]:
+) -> tuple[str, dict | None]:
     if not valid_id(upload_id):
         return "none", None
     pdir = _profile_dir(profile_dir, create=False)
@@ -337,31 +416,21 @@ def claim_file(
     rec = _read_json(claimed_path)
     if not rec or not isinstance(rec.get("path"), str):
         _unlink_quiet(claimed_path)
-        return "error", "corrupt_entry"
+        return "error", {"reason": "corrupt_entry", "rec": None}
     try:
-        st = os.stat(rec["path"])
+        st = os.lstat(rec["path"])
     except OSError:
         _unlink_quiet(claimed_path)
-        return "error", "unreadable"
+        return "error", {"reason": "unreadable", "rec": rec}
     if not stat.S_ISREG(st.st_mode):
         _unlink_quiet(claimed_path)
-        return "error", "not_regular"
+        return "error", {"reason": "not_regular", "rec": rec}
     if st.st_size > limit:
         _unlink_quiet(claimed_path)
-        return "error", "too_large"
+        return "error", {"reason": "too_large", "rec": rec}
 
     rec["size"] = st.st_size
     return "ok", rec
-
-
-def claim(
-    profile_dir: str,
-    upload_id: str,
-    now: float | None = None,
-    max_bytes: int | None = None,
-) -> dict | None:
-    status, rec = claim_file(profile_dir, upload_id, now=now, max_bytes=max_bytes)
-    return rec if status == "ok" and isinstance(rec, dict) else None
 
 
 def complete(profile_dir: str, upload_id: str) -> bool:
@@ -413,13 +482,14 @@ def copy_and_notify(path: str | None, title: str, message: str) -> None:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                start_new_session=True,
                 timeout=2,
             )
         except (OSError, subprocess.TimeoutExpired):
             pass
     try:
         subprocess.run(
-            ["notify-send", title, message],
+            ["notify-send", "--", title, message],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

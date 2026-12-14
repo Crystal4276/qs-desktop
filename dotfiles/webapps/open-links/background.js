@@ -17,6 +17,8 @@ const SITES = [
 // Onglet ouvert vide (window.open puis location) : suivi le temps de recevoir son adresse, pas au-delà (sinon un lien cliqué
 // plus tard dans une page écrite par l'app partirait au navigateur, onglet fermé).
 const PENDING_MS = 10000;
+const NONCE_RE = /^[0-9a-f]{32}$/;
+const MAX_ARM_MS = 300000;
 
 const targets = new Map();   // nouvel onglet → promesse de son origine
 
@@ -104,39 +106,54 @@ chrome.tabs.onRemoved.addListener(tabId => targets.delete(tabId));
 // Fonctions injectées ponctuellement dans world: "MAIN" uniquement lorsqu'un fichier Office est en attente d'import.
 function armMainHook(nonce, timeoutMs) {
     const sym = Symbol.for("qs_office_upload_hook");
-    if (window[sym]?.restore)
-        window[sym].restore();
+    if (window[sym]?.disarm)
+        window[sym].disarm();
 
     const origDispatch = EventTarget.prototype.dispatchEvent;
     const origClick = HTMLElement.prototype.click;
     const origShow = HTMLInputElement.prototype.showPicker;
     let active = true;
 
+    const handle = {
+        disarm(token) {
+            if (!token || token === nonce)
+                restore();
+        },
+    };
+
     const restore = () => {
         if (!active)
             return;
         active = false;
         clearTimeout(timer);
+        window.removeEventListener("pagehide", restore);
         if (EventTarget.prototype.dispatchEvent === wrappedDispatch)
             EventTarget.prototype.dispatchEvent = origDispatch;
         if (HTMLElement.prototype.click === wrappedClick)
             HTMLElement.prototype.click = origClick;
         if (origShow && HTMLInputElement.prototype.showPicker === wrappedShow)
             HTMLInputElement.prototype.showPicker = origShow;
-        if (window[sym]?.nonce === nonce)
+        if (window[sym] === handle)
             delete window[sym];
     };
 
     const intercept = input => {
         restore();
-        input.setAttribute("data-qs-upload", nonce);
-        origDispatch.call(document, new CustomEvent("qs-upload-ready-" + nonce));
+        const detached = !input.isConnected;
+        if (detached && document.documentElement)
+            document.documentElement.appendChild(input);
+        try {
+            origDispatch.call(input, new CustomEvent("qs-upload-ready-" + nonce, { bubbles: true, composed: true }));
+        } finally {
+            if (detached)
+                input.remove();
+        }
     };
 
     function wrappedDispatch(ev) {
         if (active && this instanceof HTMLInputElement && this.type === "file" && ev && ev.type === "click") {
             intercept(this);
-            return false;
+            return true;
         }
         return origDispatch.apply(this, arguments);
     }
@@ -150,7 +167,7 @@ function armMainHook(nonce, timeoutMs) {
     }
 
     function wrappedShow() {
-        if (active && this.type === "file") {
+        if (active && this instanceof HTMLInputElement && this.type === "file") {
             intercept(this);
             return;
         }
@@ -158,17 +175,18 @@ function armMainHook(nonce, timeoutMs) {
     }
 
     const timer = setTimeout(restore, timeoutMs);
+    window.addEventListener("pagehide", restore, { once: true });
     EventTarget.prototype.dispatchEvent = wrappedDispatch;
     HTMLElement.prototype.click = wrappedClick;
     if (origShow)
         HTMLInputElement.prototype.showPicker = wrappedShow;
-    window[sym] = { nonce, restore };
+    window[sym] = handle;
 }
 
 function disarmMainHook(nonce) {
     const sym = Symbol.for("qs_office_upload_hook");
-    if (window[sym] && (!nonce || window[sym].nonce === nonce))
-        window[sym].restore();
+    if (window[sym]?.disarm)
+        window[sym].disarm(nonce);
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -190,6 +208,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return await chrome.runtime.sendNativeMessage(HOST, { action: "fallback_upload", id: msg.id });
         }
         if (msg.type === "qs:arm") {
+            if (typeof msg.nonce !== "string" || !NONCE_RE.test(msg.nonce)
+                || typeof msg.timeoutMs !== "number" || msg.timeoutMs <= 0 || msg.timeoutMs > MAX_ARM_MS)
+                return { ok: false };
             await chrome.scripting.executeScript({
                 target: { tabId: sender.tab.id },
                 world: "MAIN",
@@ -199,11 +220,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return { ok: true };
         }
         if (msg.type === "qs:disarm") {
+            const nonce = typeof msg.nonce === "string" && NONCE_RE.test(msg.nonce) ? msg.nonce : "";
             await chrome.scripting.executeScript({
                 target: { tabId: sender.tab.id },
                 world: "MAIN",
                 func: disarmMainHook,
-                args: [msg.nonce || ""],
+                args: [nonce],
             });
             return { ok: true };
         }
