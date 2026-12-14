@@ -42,9 +42,15 @@ def read_msg() -> tuple[bool, dict | None]:
 
 def write_msg(payload: dict) -> bool:
     raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    frame = memoryview(struct.pack("=I", len(raw)) + raw)
+    fd = sys.stdout.fileno()
+    sent = 0
     try:
-        sys.stdout.buffer.write(struct.pack("=I", len(raw)) + raw)
-        sys.stdout.buffer.flush()
+        while sent < len(frame):
+            n = os.write(fd, frame[sent:])
+            if n <= 0:
+                return False
+            sent += n
         return True
     except BrokenPipeError:
         return False

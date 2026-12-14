@@ -114,9 +114,10 @@ def _extract_single_slot_candidate(line: str, start: int) -> str | None:
 
 
 def profile_dir_from_cmdline(raw_cmd: bytes) -> str | None:
-    parts = [part.decode("utf-8", "surrogateescape") for part in raw_cmd.rstrip(b"\0").split(b"\0") if part]
-    if not parts:
+    trimmed = raw_cmd.rstrip(b"\0")
+    if not trimmed:
         return None
+    parts = [part.decode("utf-8", "surrogateescape") for part in trimmed.split(b"\0")]
     if len(parts) > 1:
         return profile_dir_from_args(parts)
 
@@ -210,7 +211,22 @@ def _mkdir_owned(path: Path) -> None:
         os.close(fd)
 
 
-def _profile_dir(profile_dir: str, create: bool = False) -> Path:
+def _verify_owned_dir(path: Path) -> bool:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and (st.st_mode & 0o077) == 0
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _profile_dir(profile_dir: str, create: bool = False) -> Path | None:
     root = queue_root()
     pdir = root / profile_key(profile_dir)
     if create:
@@ -221,6 +237,11 @@ def _profile_dir(profile_dir: str, create: bool = False) -> Path:
             _mkdir_owned(root.parent)
             _mkdir_owned(root)
         _mkdir_owned(pdir)
+        return pdir
+    chain = [root, pdir] if os.environ.get("QS_OFFICE_QUEUE_DIR") else [root.parent, root, pdir]
+    for d in chain:
+        if not _verify_owned_dir(d):
+            return None
     return pdir
 
 
@@ -266,10 +287,12 @@ def _unlink_quiet(path: Path) -> None:
 
 
 def prune(qdir: Path, now: float | None = None) -> None:
-    if not qdir.is_dir():
+    try:
+        items = list(qdir.iterdir())
+    except OSError:
         return
     ts = time.time() if now is None else now
-    for item in list(qdir.iterdir()):
+    for item in items:
         name = item.name
         if name.endswith(".json"):
             rec = _read_json(item)
@@ -364,11 +387,15 @@ def enqueue(
 
 def peek(profile_dir: str, now: float | None = None) -> dict | None:
     pdir = _profile_dir(profile_dir, create=False)
-    if not pdir.is_dir():
+    if pdir is None:
         return None
     ts = time.time() if now is None else now
     prune(pdir, now=ts)
-    for item in sorted(pdir.glob("*.json")):
+    try:
+        items = sorted(pdir.glob("*.json"))
+    except OSError:
+        return None
+    for item in items:
         rec = _read_json(item)
         if rec and valid_id(rec.get("id")) and isinstance(rec.get("name"), str):
             return {"id": rec["id"], "name": rec["name"], "size": rec.get("size", 0)}
@@ -378,7 +405,11 @@ def peek(profile_dir: str, now: float | None = None) -> dict | None:
 
 def _find_pending_file(pdir: Path, upload_id: str) -> Path | None:
     suffix = f"-{upload_id}.json"
-    for item in sorted(pdir.glob("*.json")):
+    try:
+        items = sorted(pdir.glob("*.json"))
+    except OSError:
+        return None
+    for item in items:
         if item.name.endswith(suffix):
             return item
     return None
@@ -393,7 +424,7 @@ def claim_file(
     if not valid_id(upload_id):
         return "none", None
     pdir = _profile_dir(profile_dir, create=False)
-    if not pdir.is_dir():
+    if pdir is None:
         return "none", None
     ts = time.time() if now is None else now
     limit = max_file_bytes() if max_bytes is None else max_bytes
@@ -437,11 +468,13 @@ def complete(profile_dir: str, upload_id: str) -> bool:
     if not valid_id(upload_id):
         return False
     pdir = _profile_dir(profile_dir, create=False)
+    if pdir is None:
+        return False
     claimed_path = pdir / f"{upload_id}.claimed"
     try:
         claimed_path.unlink()
         return True
-    except FileNotFoundError:
+    except OSError:
         return False
 
 
@@ -449,7 +482,7 @@ def take_claimed(profile_dir: str, upload_id: str, now: float | None = None) -> 
     if not valid_id(upload_id):
         return None
     pdir = _profile_dir(profile_dir, create=False)
-    if not pdir.is_dir():
+    if pdir is None:
         return None
     ts = time.time() if now is None else now
     prune(pdir, now=ts)
@@ -489,7 +522,7 @@ def copy_and_notify(path: str | None, title: str, message: str) -> None:
             pass
     try:
         subprocess.run(
-            ["notify-send", "--", title, message],
+            ["notify-send", "--", _safe_utf8_name(title), _safe_utf8_name(message)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

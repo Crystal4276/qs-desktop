@@ -56,7 +56,7 @@
                 childList: true,
                 subtree: true,
                 attributes: true,
-                attributeFilter: ["disabled", "aria-disabled", "hidden", "style", "class", "data-testid"],
+                attributeFilter: ["disabled", "aria-disabled", "aria-label", "role", "hidden", "style", "class", "data-testid"],
             });
             const timer = setTimeout(() => finish(findUploadButton()), timeoutMs);
         });
@@ -209,8 +209,8 @@
         if (!claimed || claimed.status !== "ok")
             return;
 
-        // Re-vérifier que le bouton est toujours monté après le transfert des blocs.
-        const targetBtn = btn && btn.isConnected ? btn : findUploadButton();
+        // Re-vérifier que le bouton est toujours monté et actif après le transfert des blocs.
+        const targetBtn = btn && btn.isConnected && isVisibleEnabled(btn) ? btn : findUploadButton();
         if (targetBtn) {
             const attempt = armAndListen(claimed.file, claimed.id, INTERCEPT_TIMEOUT_MS);
             if (await attempt.armed) {

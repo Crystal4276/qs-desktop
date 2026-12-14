@@ -215,6 +215,15 @@ class OfficeQueueTests(unittest.TestCase):
         self.assertIsNone(oq.profile_dir_from_args(["chromium", "--", f"--user-data-dir={other}"]))
         raw4 = f"/usr/lib/chromium/chromium --app=https://x/?q= --user-data-dir={spaced} --user-data-dir={other} --noerrdialogs\x00".encode()
         self.assertEqual(oq.profile_dir_from_cmdline(raw4), str(other))
+        # Single-slot cmdline ignores --user-data-dir after ' -- '.
+        raw5 = f"/usr/lib/chromium/chromium --app=https://x -- --user-data-dir={other}\x00".encode()
+        self.assertIsNone(oq.profile_dir_from_cmdline(raw5))
+        # Empty NUL-separated argument after --user-data-dir does not shift following flag.
+        raw6 = b"chromium\x00--user-data-dir\x00\x00--app=https://x\x00"
+        self.assertIsNone(oq.profile_dir_from_cmdline(raw6))
+        # Main Chromium browser detection stops ancestor walk.
+        self.assertTrue(oq._is_main_chromium_browser(b"/usr/lib/chromium/chromium --ozone-platform=wayland\x00"))
+        self.assertFalse(oq._is_main_chromium_browser(b"/usr/lib/chromium/chromium --type=renderer\x00"))
 
     def test_queue_root_symlink_rejected_and_nul_uri_rejected(self):
         import office_queue as oq
@@ -224,12 +233,38 @@ class OfficeQueueTests(unittest.TestCase):
         # NUL byte in file:// URI returns invalid cleanly instead of raising ValueError.
         self.assertEqual(oq.enqueue(str(self.profile_a), "file:///tmp/bad%00name.pptx")[0], "invalid")
 
-        # Symlink at queue root is refused (fail closed).
+        # Symlink at queue root is refused by BOTH producer (enqueue) and consumers (peek/claim/complete/take).
         real_dir = self.tmp / "real_target"
-        real_dir.mkdir()
+        pdir_in_target = real_dir / oq.profile_key(str(self.profile_a))
+        pdir_in_target.mkdir(parents=True)
+        forged_id = "a" * 32
+        forged = pdir_in_target / f"00000000000000000001-{forged_id}.json"
+        forged.write_text(json.dumps({"id": forged_id, "path": str(f), "name": "ok.pptx", "created": 9e12}), encoding="utf-8")
+        untouched = pdir_in_target / "unrelated.json"
+        untouched.write_text("{}", encoding="utf-8")
         self.qroot.symlink_to(real_dir)
         with self.assertRaises(PermissionError):
             oq.enqueue(str(self.profile_a), str(f))
+        self.assertIsNone(oq.peek(str(self.profile_a)))
+        self.assertEqual(oq.claim_file(str(self.profile_a), forged_id), ("none", None))
+        self.assertFalse(oq.complete(str(self.profile_a), forged_id))
+        self.assertIsNone(oq.take_claimed(str(self.profile_a), forged_id))
+        # Consumers must not prune or mutate files inside the symlink target.
+        self.assertTrue(untouched.exists())
+
+        # Overly permissive (0o777) queue directory is also refused by consumers.
+        self.qroot.unlink()
+        self.qroot.mkdir(mode=0o777)
+        os.chmod(self.qroot, 0o777)
+        pdir_bad = self.qroot / oq.profile_key(str(self.profile_a))
+        pdir_bad.mkdir(mode=0o777)
+        os.chmod(pdir_bad, 0o777)
+        (pdir_bad / f"00000000000000000001-{forged_id}.json").write_text(
+            json.dumps({"id": forged_id, "path": str(f), "name": "ok.pptx", "created": 9e12}),
+            encoding="utf-8",
+        )
+        self.assertIsNone(oq.peek(str(self.profile_a)))
+        self.assertEqual(oq.claim_file(str(self.profile_a), forged_id), ("none", None))
 
     def test_profile_key_handles_surrogate_bytes(self):
         import office_queue as oq
@@ -375,6 +410,25 @@ class OpenFileRelayTests(unittest.TestCase):
         )
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertTrue((self.log_dir / "chromium.log").exists())
+
+        # Symlinked queue dir must still launch Chromium with clipboard fallback.
+        real_target = self.tmp / "qtarget"
+        real_target.mkdir()
+        bad_qroot = self.tmp / "bad-queue-link"
+        bad_qroot.symlink_to(real_target)
+        ok_file = self.tmp / "launch-anyway.pptx"
+        ok_file.write_bytes(b"PK\x03\x04")
+        (self.log_dir / "chromium.log").unlink(missing_ok=True)
+        (self.log_dir / "wl-copy.log").unlink(missing_ok=True)
+        r3 = subprocess.run(
+            [str(WEBAPPS / "open-file"), str(ok_file), "--", "fake-chromium", f"--user-data-dir={self.profile}"],
+            env=dict(self.env, QS_OFFICE_QUEUE_DIR=str(bad_qroot)),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertTrue((self.log_dir / "chromium.log").exists())
+        self.assertIn(str(ok_file), (self.log_dir / "wl-copy.log").read_text(encoding="utf-8"))
 
 
 def encode_native(msg: dict) -> bytes:
@@ -674,7 +728,44 @@ class OpenLinkNativeHostTests(unittest.TestCase):
         pdir = self.qroot / oq.profile_key(str(self.profile_a))
         self.assertFalse((pdir / f"{rec2['id']}.claimed").exists())
 
-        # 3. 0-byte regular file streams cleanly (meta + done, 0 chunks).
+        # 3. Symlink swapped in after enqueue must be rejected (O_NOFOLLOW / lstat).
+        sym_victim = self.tmp / "sym.pptx"
+        secret_other = self.tmp / "other.txt"
+        sym_victim.write_bytes(b"PK\x03\x04")
+        secret_other.write_bytes(b"SECRET")
+        os.environ["QS_OFFICE_QUEUE_DIR"] = str(self.qroot)
+        try:
+            _, rec_sym = oq.enqueue(str(self.profile_a), str(sym_victim))
+        finally:
+            if old is None:
+                os.environ.pop("QS_OFFICE_QUEUE_DIR", None)
+            else:
+                os.environ["QS_OFFICE_QUEUE_DIR"] = old
+        sym_victim.unlink()
+        sym_victim.symlink_to(secret_other)
+        frames_sym = self.run_host({"action": "claim_upload", "id": rec_sym["id"]}, profile=self.profile_a)
+        self.assertEqual(len(frames_sym), 1)
+        self.assertEqual(frames_sym[0][1]["type"], "error")
+        self.assertEqual(frames_sym[0][1]["reason"], "not_regular")
+
+        # 4. Small-frame BrokenPipeError (<= 8 KiB buffer) must also exit 0 with empty stderr.
+        p_small = subprocess.Popen(
+            [str(WEBAPPS / "open-link")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        assert p_small.stdin and p_small.stdout and p_small.stderr
+        p_small.stdout.close()  # close BEFORE open-link writes its tiny {"pending": false} reply
+        p_small.stdin.write(encode_native({"action": "peek_upload"}))
+        p_small.stdin.close()
+        err_small = p_small.stderr.read()
+        p_small.stderr.close()
+        self.assertEqual(p_small.wait(timeout=5), 0, err_small.decode("utf-8", "replace"))
+        self.assertEqual(err_small, b"")
+
+        # 5. 0-byte regular file streams cleanly (meta + done, 0 chunks).
         empty = self.tmp / "empty.csv"
         empty.write_bytes(b"")
         os.environ["QS_OFFICE_QUEUE_DIR"] = str(self.qroot)

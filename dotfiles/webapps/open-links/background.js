@@ -140,13 +140,18 @@ function armMainHook(nonce, timeoutMs) {
     const intercept = input => {
         restore();
         const detached = !input.isConnected;
+        const prevParent = detached ? input.parentNode : null;
+        const prevNext = detached ? input.nextSibling : null;
         if (detached && document.documentElement)
             document.documentElement.appendChild(input);
         try {
             origDispatch.call(input, new CustomEvent("qs-upload-ready-" + nonce, { bubbles: true, composed: true }));
         } finally {
-            if (detached)
+            if (detached) {
                 input.remove();
+                if (prevParent)
+                    prevParent.insertBefore(input, prevNext);
+            }
         }
     };
 
@@ -209,7 +214,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         if (msg.type === "qs:arm") {
             if (typeof msg.nonce !== "string" || !NONCE_RE.test(msg.nonce)
-                || typeof msg.timeoutMs !== "number" || msg.timeoutMs <= 0 || msg.timeoutMs > MAX_ARM_MS)
+                || typeof msg.timeoutMs !== "number" || !Number.isFinite(msg.timeoutMs)
+                || msg.timeoutMs <= 0 || msg.timeoutMs > MAX_ARM_MS)
                 return { ok: false };
             await chrome.scripting.executeScript({
                 target: { tabId: sender.tab.id },
