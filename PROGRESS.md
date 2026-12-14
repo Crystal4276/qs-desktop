@@ -10,6 +10,26 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Web apps Office : import automatique depuis « Ouvrir avec » (2026-12-14)
+
+- Ta demande : remplacer la routine manuelle (`Upload`, `Ctrl+L`, `Ctrl+V`, `Entrée`) lors d'un « Ouvrir avec → Powerpoint / Word / Excel » par un import automatique dans Microsoft 365 Online (zéro clic, zéro sélecteur GTK).
+- Spec et plan : `docs/superpowers/specs/2026-12-14-office-auto-upload-design.md` et `docs/superpowers/plans/2026-12-14-office-auto-upload.md`.
+- Constat vérifié avant implémentation (copies jetables de profils, requêtes d'upload bloquées) : `powerpoint.cloud.microsoft`, `word.cloud.microsoft` et `excel.cloud.microsoft` partagent le même mécanisme (`button[data-testid="0301"]` → `<input type="file">` ajouté à `document.body` → `dispatchEvent(new MouseEvent("click"))` → `PUT https://graph.microsoft.com/v1.0/me/drive/root:/<nom>:/content` sur `change`).
+- Implémentation (zéro nouveau paquet, zéro démon, zéro port réseau, zéro QML, aucun changement des `.desktop` ni d'`install.sh`) :
+  - `dotfiles/webapps/office_queue.py` : file FIFO privée par profil dans `$XDG_RUNTIME_DIR/qs-desktop/office-upload/` (`0700`/`0600`, écriture et prise atomiques, TTL `120 s` en attente / `300 s` pris, plafond `250 Mio`, vérification `O_NOFOLLOW` + UID + mode `0700` en écriture comme en lecture, extraction `/proc` du dernier `--user-data-dir` avec espaces et arrêt sur `--` / Chromium principal).
+  - `dotfiles/webapps/open-file` : relais Python conservant `open-file [%f] -- <commande>` ; chemin nominal silencieux (n'écrase plus le presse-papiers), repli `wl-copy` + `notify-send --` si `> 250 Mio` ou file indisponible, `execvp` garanti même sur entrée malformée.
+  - `dotfiles/webapps/open-link` : conserve le routage `{ "url": … }` et ajoute `peek_upload` (non destructif pour survivre aux redirections SSO), `claim_upload` (flux par blocs de 512 Kio sous la limite 1 Mio de Chromium, `O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC` + `fstat` + écriture brute sans bruit `BrokenPipeError`), `complete_upload` et `fallback_upload` (sans jamais accepter de chemin depuis JS).
+  - `dotfiles/webapps/open-links/` (`manifest.json`, `background.js`, `upload.js`) : permissions et script de contenu strictement limités à `{powerpoint,word,excel}.cloud.microsoft/*`, garde ponctuel `world: "MAIN"` (jeton privé en fermeture, restauration immédiate des prototypes, prise en charge des `<input>` détachés / Shadow DOM via `composedPath()`), boucle FIFO en cas d'onglets concurrents, et repli 1 clic armé 2 min + copie/notification si le bouton d'import est introuvable au bout de 15 s.
+- Documentation mise à jour : `docs/ARCHITECTURE.md` § 7.10 et `deps/README.md`.
+- Revue de code indépendante en boucle (`code-reviewer`, contexte frais, 3 passes) :
+  - **Passe 1** : 1 bloquant (deux fichiers ouverts coup sur coup pouvaient laisser le second bloqué sur `claim=none`), 9 importants (TOCTOU FIFO sans `O_NONBLOCK`, `BrokenPipeError`, regex de libellé non ancrée + `aria-label` + observer d'attributs, `notify-send --` + `wl-copy` détaché, résilience `open-file`, vérification de propriété `/tmp`, dernier `--user-data-dir` `/proc`, notification d'erreur `claim`, jeton privé + `<input>` détaché), 6 mineurs — tous reproduits en tests rouge → vert (`e862940`).
+  - **Passe 2** : 1 bloquant (vérification de propriété/non-lien manquante côté lecture `create=False`), 1 important (`OSError` sur parcours de file), 5 mineurs (dont `BrokenPipeError` sur petits blocs `<= 8 Kio` et garde `isVisibleEnabled`) — tous reproduits en tests rouge → vert (`c766e14`).
+  - **Passe 3** : **APPROVE** — 0 bloquant, 0 important, 0 mineur (2 remarques négligeables seulement).
+- Vérifié :
+  - `python3 scripts/test-office-upload.py -v` : **26/26 PASS** (file FIFO, isolation de profil, liens symboliques/`0777`, FIFO/symlink TOCTOU, `BrokenPipeError` gros et petits blocs, `PYTHONSAFEPATH=1`, et 6 tests bout en bout dans un Chromium isolé avec `--load-extension` : import 1,2 Mio fragmenté, onglets concurrents, bouton leurre `Charger plus` + `aria-label` + `<input>` détaché, redirection SSO, repli 1 clic, inactif si file vide) ;
+  - `python3 scripts/test-install.py` (**0 échec**), `python3 scripts/test-monitor.py` (**PASS**), `python3 scripts/test-browser-links.py` (**PASS**), bureau réel vivant (`scripts/desktop.sh pid`).
+- **À tester à la main** : depuis Nemo, **Ouvrir avec → Powerpoint** (puis Word et Excel) sur un fichier local et vérifier l'import automatique sans dialogue GTK ni `Ctrl+L`/`Ctrl+V` (si une instance de PowerPoint/Word/Excel était déjà ouverte avant cette mise à jour, la fermer une fois pour recharger l'extension).
+
 ## Supervision bureau : nettoyage des proxys et variables d'agents éphémères (2026-12-14)
 
 - Cause : une relance de `scripts/dev.sh` depuis un bac à sable d'agent transmettait son proxy HTTP/HTTPS local éphémère (et `ANTIGRAVITY_*`) à `qs -c desktop`, puis à toute application lancée depuis le bureau, coupant leurs connexions HTTPS dès la fermeture de la session appelante.

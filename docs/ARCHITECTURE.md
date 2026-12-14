@@ -25,8 +25,9 @@ Celle de `CLAUDE.md`, plus :
 - `dotfiles/wireplumber/` : règle dont dépend la coupure des sons pendant « ne pas déranger » (§ 4, `doNotDisturb.muteApps`).
   `scripts/stream-full-volume.lua` (+ `60-stream-full-volume.conf`) garde à 100 % le volume principal des flux de lecture,
   invisible dans Quickshell, pactl et wpctl (avertissement dans le journal de WirePlumber s'il est corrigé).
-- `dotfiles/webapps/` : extension Chromium `open-links/` et son hôte natif `open-link`, lanceurs des web apps (`applications/`),
-  manifeste de l'hôte (`qs_desktop.open_link.json`) ; développés par `install.sh` (procédure : `deps/README.md`, « Web apps ») (§ 7.10).
+- `dotfiles/webapps/` : extension Chromium `open-links/` (`background.js`, `upload.js`) et son hôte natif `open-link`, relais
+  `open-file` et file par profil `office_queue.py`, lanceurs des web apps (`applications/`), manifeste de l'hôte
+  (`qs_desktop.open_link.json`) ; développés par `install.sh` (procédure : `deps/README.md`, « Web apps ») (§ 7.10).
 - `scripts/desktop.sh` : lancé par l'autostart des deux compositeurs (§ 8.2) ; `scripts/ipc.sh` : `qs ipc call` des raccourcis vers
   l'instance de la session, désignée par son PID (`docs/DEVELOPMENT.md`).
 - Le dépôt est désigné par le lien de la config Quickshell (`~/.config/quickshell/desktop`), jamais par un chemin personnel.
@@ -576,8 +577,13 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
   la fenêtre qui reçoit le lien et son espace sont affichés.
 - Règles d'espace : Discord (deux `app_id` : `…@me-Default` et `…@me_<salon>-Default`) et WhatsApp sur l'espace 5.
 - Word, Excel, PowerPoint dans « Ouvrir avec » (`MimeType` des lanceurs, LibreOffice gardé par défaut dans `dotfiles/mime/defaults.list`) :
-  Office web ne lit pas un fichier local, le lanceur passe par `open-file %f -- chromium …`, qui copie le chemin (`wl-copy`, rappel
-  « Upload, Ctrl+L, Ctrl+V » par `notify-send`) et lance la web app sans le fichier. Le moniteur saute ce relais comme `env`.
+  le lanceur passe par `open-file %f -- chromium …`, qui met le fichier en file privée par profil (`$XDG_RUNTIME_DIR/qs-desktop/office-upload/`,
+  `0700`/`0600`, TTL `120 s`, plafond `250 Mio`, module `office_queue.py`) et lance la web app sans le fichier (le moniteur saute ce relais
+  comme `env`). L'extension `open-links` (`upload.js`, limitée aux origines `{powerpoint,word,excel}.cloud.microsoft`) interroge `open-link`
+  (qui identifie le `--user-data-dir` appelant via `/proc` sans jamais accepter de chemin depuis JS), récupère les octets par blocs de 512 Kio,
+  déclenche le bouton d'import natif (`button[data-testid="0301"]` ou repli libellé), intercepte l'ouverture du sélecteur GTK dans `world: "MAIN"`
+  puis injecte le `File` via `DataTransfer` + `change` sans toucher au presse-papiers. En cas d'échec ou de fichier > 250 Mio : repli 1 clic
+  (interception armée 2 min) + copie du chemin (`wl-copy`) et notification (`notify-send`).
 
 ### 7.11 Fond d'écran (`modules/wallpaper/`, `services/Wallpapers.qml`)
 
