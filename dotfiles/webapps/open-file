@@ -1,10 +1,47 @@
-#!/bin/sh
-# Web app Office choisie dans « Ouvrir avec » (lanceur : open-file %f -- <commande de la web app>). Office web ne lit pas un
-# fichier local : son chemin est copié pour « Upload » (Ctrl+L, Ctrl+V dans le sélecteur de fichiers) et seule la web app est
-# lancée (Chromium recevrait sinon le fichier et le téléchargerait). Sans fichier : la web app seule.
-if [ "$1" != -- ]; then
-    wl-copy -- "$1" && notify-send "${1##*/}" "Path copied: Upload, then Ctrl+L, Ctrl+V, Enter"
-    shift
-fi
-shift
-exec "$@"
+#!/usr/bin/env python3
+"""Web app Office relay: open-file [%f] -- <chromium command>.
+
+Queues the local file for the target Chromium profile so the open-links
+extension uploads it automatically once the Office web app loads, then execs
+Chromium without passing the local file argument. Falls back to wl-copy +
+notify-send if the file exceeds 250 MiB or no profile directory is specified.
+"""
+import os
+import sys
+
+import office_queue as oq
+
+
+def main(argv: list[str]) -> int:
+    if "--" not in argv:
+        return 1
+    sep = argv.index("--")
+    file_args = argv[:sep]
+    cmd = argv[sep + 1:]
+    if not cmd:
+        return 1
+
+    if file_args:
+        raw_target = file_args[0]
+        profile = oq.profile_dir_from_args(cmd)
+        if not profile:
+            name = os.path.basename(raw_target) or "Office"
+            oq.copy_and_notify(raw_target, name, "Path copied: Upload, then Ctrl+L, Ctrl+V, Enter")
+        else:
+            status, info = oq.enqueue(profile, raw_target)
+            if status == "too_large":
+                oq.copy_and_notify(
+                    info["path"],
+                    info["name"],
+                    "File exceeds 250 MiB: path copied — click Upload, then Ctrl+L, Ctrl+V, Enter",
+                )
+            elif status != "ok":
+                name = os.path.basename(raw_target) or "Office"
+                oq.copy_and_notify(None, name, f"Cannot import file: {info}")
+
+    os.execvp(cmd[0], cmd)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

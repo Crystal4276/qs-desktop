@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""Per-profile short-lived FIFO queue for automatic Office web app uploads."""
+from __future__ import annotations
+
+import hashlib
+import json
+import mimetypes
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import time
+from urllib.parse import unquote, urlparse
+
+MAX_FILE_BYTES = 250 * 1024 * 1024  # 250 MiB
+PENDING_TTL_S = 120
+CLAIMED_TTL_S = 300
+CHUNK_BYTES = 512 * 1024  # 512 KiB raw -> ~683 KiB base64 JSON (< 1 MiB native messaging limit)
+
+_ID_RE = re.compile(r"^[0-9a-f]{16,64}$")
+
+_OFFICE_MIMES = {
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".pptm": "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+    ".ppsx": "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+    ".ppsm": "application/vnd.ms-powerpoint.slideshow.macroEnabled.12",
+    ".pps": "application/vnd.ms-powerpoint",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".potx": "application/vnd.openxmlformats-officedocument.presentationml.template",
+    ".potm": "application/vnd.ms-powerpoint.template.macroEnabled.12",
+    ".pot": "application/vnd.ms-powerpoint",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".docm": "application/vnd.ms-word.document.macroEnabled.12",
+    ".doc": "application/msword",
+    ".dotx": "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+    ".dotm": "application/vnd.ms-word.template.macroEnabled.12",
+    ".dot": "application/msword",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".rtf": "application/rtf",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
+    ".xlsb": "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+    ".xls": "application/vnd.ms-excel",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".csv": "text/csv",
+}
+
+
+def max_file_bytes() -> int:
+    raw = os.environ.get("QS_OFFICE_MAX_BYTES")
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return MAX_FILE_BYTES
+
+
+def queue_root() -> Path:
+    override = os.environ.get("QS_OFFICE_QUEUE_DIR")
+    if override:
+        return Path(override)
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        return Path(runtime) / "qs-desktop/office-upload"
+    return Path(f"/tmp/qs-desktop-{os.getuid()}/office-upload")
+
+
+def profile_key(profile_dir: str) -> str:
+    canonical = os.path.realpath(profile_dir)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+
+
+def profile_dir_from_args(args: list[str]) -> str | None:
+    for i, arg in enumerate(args):
+        if arg.startswith("--user-data-dir="):
+            val = arg.split("=", 1)[1]
+            return val or None
+        if arg == "--user-data-dir" and i + 1 < len(args):
+            return args[i + 1] or None
+    return None
+
+
+def profile_dir_from_proc(start_pid: int | None = None) -> str | None:
+    override = os.environ.get("QS_OFFICE_PROFILE_DIR")
+    if override:
+        return override
+    pid = os.getppid() if start_pid is None else start_pid
+    seen: set[int] = set()
+    for _ in range(32):
+        if pid <= 1 or pid in seen:
+            return None
+        seen.add(pid)
+        try:
+            raw_cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return None
+        args = [part.decode("utf-8", "surrogateescape") for part in raw_cmd.split(b"\0") if part]
+        found = profile_dir_from_args(args)
+        if found:
+            return found
+        try:
+            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return None
+        match = re.search(r"^PPid:\s*(\d+)", status, re.M)
+        if not match:
+            return None
+        pid = int(match.group(1))
+    return None
+
+
+def valid_id(upload_id: object) -> bool:
+    return isinstance(upload_id, str) and bool(_ID_RE.match(upload_id))
+
+
+def _ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path, 0o700)
+
+
+def _profile_dir(profile_dir: str, create: bool = False) -> Path:
+    root = queue_root()
+    pdir = root / profile_key(profile_dir)
+    if create:
+        _ensure_private_dir(root)
+        _ensure_private_dir(pdir)
+    return pdir
+
+
+def _guess_mime(name: str) -> str:
+    ext = os.path.splitext(name)[1].lower()
+    if ext in _OFFICE_MIMES:
+        return _OFFICE_MIMES[ext]
+    guessed, _ = mimetypes.guess_type(name)
+    return guessed or "application/octet-stream"
+
+
+def _resolve_local_path(raw_target: str) -> str | None:
+    if raw_target.startswith("file://"):
+        parsed = urlparse(raw_target)
+        if parsed.netloc not in ("", "localhost"):
+            return None
+        return os.path.abspath(unquote(parsed.path))
+    return os.path.abspath(raw_target)
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _unlink_quiet(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def prune(qdir: Path, now: float | None = None) -> None:
+    if not qdir.is_dir():
+        return
+    ts = time.time() if now is None else now
+    for item in list(qdir.iterdir()):
+        name = item.name
+        if name.endswith(".json"):
+            rec = _read_json(item)
+            created = rec.get("created") if rec else None
+            if not isinstance(created, (int, float)) or (ts - created) > PENDING_TTL_S:
+                _unlink_quiet(item)
+        elif name.endswith(".claimed"):
+            try:
+                mtime = item.stat().st_mtime
+            except OSError:
+                continue
+            if (ts - mtime) > CLAIMED_TTL_S:
+                _unlink_quiet(item)
+        elif name.startswith(".tmp-"):
+            try:
+                mtime = item.stat().st_mtime
+            except OSError:
+                continue
+            if (ts - mtime) > PENDING_TTL_S:
+                _unlink_quiet(item)
+
+
+def enqueue(
+    profile_dir: str,
+    raw_target: str,
+    now: float | None = None,
+    max_bytes: int | None = None,
+) -> tuple[str, dict | str]:
+    ts = time.time() if now is None else now
+    limit = max_file_bytes() if max_bytes is None else max_bytes
+
+    local_path = _resolve_local_path(raw_target)
+    if not local_path:
+        return "invalid", "Unsupported file URI"
+
+    name = os.path.basename(local_path) or "document"
+    real_path = os.path.realpath(local_path)
+    try:
+        st = os.stat(real_path)
+    except OSError:
+        return "invalid", "File not found or unreadable"
+
+    if not stat.S_ISREG(st.st_mode):
+        return "invalid", "Not a regular file"
+
+    try:
+        fd = os.open(real_path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        os.close(fd)
+    except OSError:
+        return "invalid", "File is not readable"
+
+    if st.st_size > limit:
+        return "too_large", {"name": name, "path": local_path, "size": st.st_size}
+
+    pdir = _profile_dir(profile_dir, create=True)
+    prune(pdir, now=ts)
+
+    upload_id = secrets.token_hex(16)
+    record = {
+        "id": upload_id,
+        "path": real_path,
+        "display_path": local_path,
+        "name": name,
+        "mime": _guess_mime(name),
+        "size": st.st_size,
+        "created": ts,
+    }
+
+    tmp_path = pdir / f".tmp-{upload_id}"
+    final_path = pdir / f"{int(ts * 1_000_000_000):020d}-{upload_id}.json"
+    payload = json.dumps(record, ensure_ascii=False).encode("utf-8")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, final_path)
+    return "ok", record
+
+
+def peek(profile_dir: str, now: float | None = None) -> dict | None:
+    pdir = _profile_dir(profile_dir, create=False)
+    if not pdir.is_dir():
+        return None
+    ts = time.time() if now is None else now
+    prune(pdir, now=ts)
+    for item in sorted(pdir.glob("*.json")):
+        rec = _read_json(item)
+        if rec and valid_id(rec.get("id")) and isinstance(rec.get("name"), str):
+            return {"id": rec["id"], "name": rec["name"], "size": rec.get("size", 0)}
+        _unlink_quiet(item)
+    return None
+
+
+def _find_pending_file(pdir: Path, upload_id: str) -> Path | None:
+    suffix = f"-{upload_id}.json"
+    for item in sorted(pdir.glob("*.json")):
+        if item.name.endswith(suffix):
+            return item
+    return None
+
+
+def claim(
+    profile_dir: str,
+    upload_id: str,
+    now: float | None = None,
+    max_bytes: int | None = None,
+) -> dict | None:
+    if not valid_id(upload_id):
+        return None
+    pdir = _profile_dir(profile_dir, create=False)
+    if not pdir.is_dir():
+        return None
+    ts = time.time() if now is None else now
+    limit = max_file_bytes() if max_bytes is None else max_bytes
+    prune(pdir, now=ts)
+
+    pending = _find_pending_file(pdir, upload_id)
+    if pending is None:
+        return None
+
+    claimed_path = pdir / f"{upload_id}.claimed"
+    try:
+        os.replace(pending, claimed_path)
+    except FileNotFoundError:
+        return None
+    try:
+        os.utime(claimed_path, (ts, ts))
+    except OSError:
+        pass
+
+    rec = _read_json(claimed_path)
+    if not rec or not isinstance(rec.get("path"), str):
+        _unlink_quiet(claimed_path)
+        return None
+    try:
+        st = os.stat(rec["path"])
+    except OSError:
+        _unlink_quiet(claimed_path)
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        _unlink_quiet(claimed_path)
+        return None
+
+    rec["size"] = st.st_size
+    return rec
+
+
+def complete(profile_dir: str, upload_id: str) -> bool:
+    if not valid_id(upload_id):
+        return False
+    pdir = _profile_dir(profile_dir, create=False)
+    claimed_path = pdir / f"{upload_id}.claimed"
+    try:
+        claimed_path.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def take_claimed(profile_dir: str, upload_id: str, now: float | None = None) -> dict | None:
+    if not valid_id(upload_id):
+        return None
+    pdir = _profile_dir(profile_dir, create=False)
+    if not pdir.is_dir():
+        return None
+    ts = time.time() if now is None else now
+    prune(pdir, now=ts)
+
+    claimed_path = pdir / f"{upload_id}.claimed"
+    if not claimed_path.exists():
+        pending = _find_pending_file(pdir, upload_id)
+        if pending is None:
+            return None
+        try:
+            os.replace(pending, claimed_path)
+        except FileNotFoundError:
+            return None
+
+    take_path = pdir / f".take-{upload_id}-{secrets.token_hex(4)}"
+    try:
+        os.replace(claimed_path, take_path)
+    except FileNotFoundError:
+        return None
+    rec = _read_json(take_path)
+    _unlink_quiet(take_path)
+    return rec
+
+
+def copy_and_notify(path: str | None, title: str, message: str) -> None:
+    if path:
+        try:
+            subprocess.run(
+                ["wl-copy", "--", path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        subprocess.run(
+            ["notify-send", title, message],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
