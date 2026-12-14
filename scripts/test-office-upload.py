@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Tests for automatic Office web app uploads (queue, open-file, open-link, extension)."""
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -282,6 +285,242 @@ class OpenFileRelayTests(unittest.TestCase):
         notify_text = (self.log_dir / "notify.log").read_text(encoding="utf-8")
         self.assertIn("huge.pptx", notify_text)
         self.assertIn("250 MiB", notify_text)
+
+
+def encode_native(msg: dict) -> bytes:
+    body = json.dumps(msg).encode("utf-8")
+    return struct.pack("=I", len(body)) + body
+
+
+def decode_native_stream(raw: bytes) -> list[tuple[int, dict]]:
+    out = []
+    pos = 0
+    while pos + 4 <= len(raw):
+        (size,) = struct.unpack("=I", raw[pos:pos + 4])
+        pos += 4
+        chunk = raw[pos:pos + size]
+        pos += size
+        out.append((size, json.loads(chunk.decode("utf-8"))))
+    assert pos == len(raw), f"trailing bytes in native stream: {len(raw) - pos}"
+    return out
+
+
+class OpenLinkNativeHostTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="qs-open-link-")
+        self.tmp = Path(self._tmp.name)
+        self.qroot = self.tmp / "queue"
+        self.bin_dir = self.tmp / "bin"
+        self.bin_dir.mkdir()
+        self.log_dir = self.tmp / "logs"
+        self.log_dir.mkdir()
+        self.profile_a = self.tmp / "profiles/Powerpoint0904"
+        self.profile_b = self.tmp / "profiles/Word9053"
+        self.profile_a.mkdir(parents=True)
+        self.profile_b.mkdir(parents=True)
+
+        write_stub(self.bin_dir, "wl-copy", f'printf "%s\\n" "$@" >> "{self.log_dir}/wl-copy.log"\n')
+        write_stub(self.bin_dir, "notify-send", f'printf "%s\\n" "$@" >> "{self.log_dir}/notify.log"\n')
+        write_stub(self.bin_dir, "chromium", f'printf "%s\\n" "$@" > "{self.log_dir}/chromium.log"\n')
+
+        self.env = os.environ.copy()
+        self.env["PATH"] = f"{self.bin_dir}:{self.env.get('PATH', '')}"
+        self.env["QS_OFFICE_QUEUE_DIR"] = str(self.qroot)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def run_host(self, msg: dict, profile: Path | None = None, extra_env: dict | None = None) -> list[tuple[int, dict]]:
+        env = dict(self.env)
+        if profile is not None:
+            env["QS_OFFICE_PROFILE_DIR"] = str(profile)
+        else:
+            env.pop("QS_OFFICE_PROFILE_DIR", None)
+        if extra_env:
+            env.update(extra_env)
+        r = subprocess.run(
+            [str(WEBAPPS / "open-link")],
+            input=encode_native(msg),
+            capture_output=True,
+            env=env,
+            timeout=10,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        return decode_native_stream(r.stdout)
+
+    def test_open_link_url_backward_compat(self):
+        bad = self.run_host({"url": "javascript:alert(1)"})
+        self.assertEqual([m for _, m in bad], [{"ok": False}])
+        self.assertFalse((self.log_dir / "chromium.log").exists())
+
+        good = self.run_host({"url": "https://example.test/path?x=1"})
+        self.assertEqual([m for _, m in good], [{"ok": True}])
+        # Wait briefly for detached stub chromium to write its log.
+        for _ in range(20):
+            if (self.log_dir / "chromium.log").exists():
+                break
+            import time
+            time.sleep(0.05)
+        self.assertEqual(
+            (self.log_dir / "chromium.log").read_text(encoding="utf-8").splitlines(),
+            ["--", "https://example.test/path?x=1"],
+        )
+
+    def test_open_link_peek_claim_chunked_complete(self):
+        import office_queue as oq
+
+        payload = os.urandom(1_300_000)  # > 1 MiB Chromium native messaging limit
+        deck = self.tmp / "big presentation.pptx"
+        deck.write_bytes(payload)
+
+        old = os.environ.get("QS_OFFICE_QUEUE_DIR")
+        os.environ["QS_OFFICE_QUEUE_DIR"] = str(self.qroot)
+        try:
+            status, rec = oq.enqueue(str(self.profile_a), str(deck))
+        finally:
+            if old is None:
+                os.environ.pop("QS_OFFICE_QUEUE_DIR", None)
+            else:
+                os.environ["QS_OFFICE_QUEUE_DIR"] = old
+        self.assertEqual(status, "ok")
+
+        # Peek twice: non-destructive.
+        for _ in range(2):
+            frames = self.run_host({"action": "peek_upload"}, profile=self.profile_a)
+            self.assertEqual(len(frames), 1)
+            self.assertEqual(frames[0][1]["pending"], True)
+            self.assertEqual(frames[0][1]["id"], rec["id"])
+            self.assertEqual(frames[0][1]["name"], deck.name)
+
+        # Claim streams meta + chunks (each < 1 MiB JSON) + done.
+        frames = self.run_host({"action": "claim_upload", "id": rec["id"]}, profile=self.profile_a)
+        self.assertGreaterEqual(len(frames), 4)
+        for byte_len, _ in frames:
+            self.assertLess(byte_len, 1_000_000)
+        self.assertEqual(frames[0][1]["type"], "meta")
+        self.assertEqual(frames[0][1]["name"], deck.name)
+        self.assertEqual(frames[0][1]["size"], len(payload))
+        self.assertEqual(frames[-1][1]["type"], "done")
+        chunks = [base64.b64decode(m["data"]) for _, m in frames[1:-1]]
+        self.assertTrue(all(m["type"] == "chunk" for _, m in frames[1:-1]))
+        self.assertEqual(hashlib.sha256(b"".join(chunks)).hexdigest(), hashlib.sha256(payload).hexdigest())
+
+        # Second claim on same ID returns none.
+        frames2 = self.run_host({"action": "claim_upload", "id": rec["id"]}, profile=self.profile_a)
+        self.assertEqual([m for _, m in frames2], [{"type": "none"}])
+
+        # Complete removes claimed record once.
+        done1 = self.run_host({"action": "complete_upload", "id": rec["id"]}, profile=self.profile_a)
+        done2 = self.run_host({"action": "complete_upload", "id": rec["id"]}, profile=self.profile_a)
+        self.assertEqual([m for _, m in done1], [{"ok": True}])
+        self.assertEqual([m for _, m in done2], [{"ok": False}])
+
+    def test_open_link_profile_isolation_via_proc(self):
+        import office_queue as oq
+
+        deck = self.tmp / "isolated.pptx"
+        deck.write_bytes(b"PK\x03\x04iso")
+        old = os.environ.get("QS_OFFICE_QUEUE_DIR")
+        os.environ["QS_OFFICE_QUEUE_DIR"] = str(self.qroot)
+        try:
+            status, rec = oq.enqueue(str(self.profile_a), str(deck))
+        finally:
+            if old is None:
+                os.environ.pop("QS_OFFICE_QUEUE_DIR", None)
+            else:
+                os.environ["QS_OFFICE_QUEUE_DIR"] = old
+        self.assertEqual(status, "ok")
+
+        # Launch a parent Python process with --user-data-dir=<profile> in its real /proc cmdline (no env override!).
+        wrapper = (
+            "import subprocess, sys\n"
+            "r = subprocess.run([sys.argv[1]], input=sys.stdin.buffer.read(), capture_output=True)\n"
+            "sys.stdout.buffer.write(r.stdout)\n"
+            "sys.exit(r.returncode)\n"
+        )
+        env = dict(self.env)
+        env.pop("QS_OFFICE_PROFILE_DIR", None)
+
+        r_b = subprocess.run(
+            [sys.executable, "-c", wrapper, str(WEBAPPS / "open-link"), f"--user-data-dir={self.profile_b}"],
+            input=encode_native({"action": "peek_upload"}),
+            capture_output=True,
+            env=env,
+            timeout=10,
+        )
+        self.assertEqual(r_b.returncode, 0, r_b.stderr)
+        self.assertEqual([m for _, m in decode_native_stream(r_b.stdout)], [{"pending": False}])
+
+        r_a = subprocess.run(
+            [sys.executable, "-c", wrapper, str(WEBAPPS / "open-link"), f"--user-data-dir={self.profile_a}"],
+            input=encode_native({"action": "peek_upload"}),
+            capture_output=True,
+            env=env,
+            timeout=10,
+        )
+        self.assertEqual(r_a.returncode, 0, r_a.stderr)
+        frames_a = decode_native_stream(r_a.stdout)
+        self.assertEqual(frames_a[0][1]["pending"], True)
+        self.assertEqual(frames_a[0][1]["id"], rec["id"])
+
+    def test_open_link_fallback_copies_queued_path_only(self):
+        import office_queue as oq
+
+        deck = self.tmp / "fallback deck.pptx"
+        deck.write_bytes(b"PK\x03\x04fb")
+        old = os.environ.get("QS_OFFICE_QUEUE_DIR")
+        os.environ["QS_OFFICE_QUEUE_DIR"] = str(self.qroot)
+        try:
+            status, rec = oq.enqueue(str(self.profile_a), str(deck))
+        finally:
+            if old is None:
+                os.environ.pop("QS_OFFICE_QUEUE_DIR", None)
+            else:
+                os.environ["QS_OFFICE_QUEUE_DIR"] = old
+        self.assertEqual(status, "ok")
+
+        # Claim first, then fallback uses stored server record.
+        self.run_host({"action": "claim_upload", "id": rec["id"]}, profile=self.profile_a)
+        res = self.run_host({"action": "fallback_upload", "id": rec["id"]}, profile=self.profile_a)
+        self.assertEqual([m for _, m in res], [{"ok": True}])
+        self.assertEqual(
+            (self.log_dir / "wl-copy.log").read_text(encoding="utf-8").splitlines(),
+            ["--", str(deck)],
+        )
+        self.assertIn("fallback deck.pptx", (self.log_dir / "notify.log").read_text(encoding="utf-8"))
+
+        # Unknown / traversal IDs return False and never invoke wl-copy again.
+        (self.log_dir / "wl-copy.log").unlink()
+        for bad in (rec["id"], "../etc/passwd", "0" * 32):
+            res_bad = self.run_host({"action": "fallback_upload", "id": bad}, profile=self.profile_a)
+            self.assertEqual([m for _, m in res_bad], [{"ok": False}])
+        self.assertFalse((self.log_dir / "wl-copy.log").exists())
+
+    def test_open_link_rejects_file_grown_over_cap(self):
+        import office_queue as oq
+
+        deck = self.tmp / "growing.pptx"
+        deck.write_bytes(b"A" * 16)
+        old = os.environ.get("QS_OFFICE_QUEUE_DIR")
+        os.environ["QS_OFFICE_QUEUE_DIR"] = str(self.qroot)
+        try:
+            status, rec = oq.enqueue(str(self.profile_a), str(deck), max_bytes=64)
+        finally:
+            if old is None:
+                os.environ.pop("QS_OFFICE_QUEUE_DIR", None)
+            else:
+                os.environ["QS_OFFICE_QUEUE_DIR"] = old
+        self.assertEqual(status, "ok")
+
+        # File grows past cap before claim.
+        deck.write_bytes(b"B" * 128)
+        frames = self.run_host(
+            {"action": "claim_upload", "id": rec["id"]},
+            profile=self.profile_a,
+            extra_env={"QS_OFFICE_MAX_BYTES": "64"},
+        )
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][1]["type"], "error")
 
 
 if __name__ == "__main__":

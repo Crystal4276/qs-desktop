@@ -273,30 +273,30 @@ def _find_pending_file(pdir: Path, upload_id: str) -> Path | None:
     return None
 
 
-def claim(
+def claim_file(
     profile_dir: str,
     upload_id: str,
     now: float | None = None,
     max_bytes: int | None = None,
-) -> dict | None:
+) -> tuple[str, dict | str | None]:
     if not valid_id(upload_id):
-        return None
+        return "none", None
     pdir = _profile_dir(profile_dir, create=False)
     if not pdir.is_dir():
-        return None
+        return "none", None
     ts = time.time() if now is None else now
     limit = max_file_bytes() if max_bytes is None else max_bytes
     prune(pdir, now=ts)
 
     pending = _find_pending_file(pdir, upload_id)
     if pending is None:
-        return None
+        return "none", None
 
     claimed_path = pdir / f"{upload_id}.claimed"
     try:
         os.replace(pending, claimed_path)
     except FileNotFoundError:
-        return None
+        return "none", None
     try:
         os.utime(claimed_path, (ts, ts))
     except OSError:
@@ -305,18 +305,31 @@ def claim(
     rec = _read_json(claimed_path)
     if not rec or not isinstance(rec.get("path"), str):
         _unlink_quiet(claimed_path)
-        return None
+        return "error", "corrupt_entry"
     try:
         st = os.stat(rec["path"])
     except OSError:
         _unlink_quiet(claimed_path)
-        return None
-    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        return "error", "unreadable"
+    if not stat.S_ISREG(st.st_mode):
         _unlink_quiet(claimed_path)
-        return None
+        return "error", "not_regular"
+    if st.st_size > limit:
+        _unlink_quiet(claimed_path)
+        return "error", "too_large"
 
     rec["size"] = st.st_size
-    return rec
+    return "ok", rec
+
+
+def claim(
+    profile_dir: str,
+    upload_id: str,
+    now: float | None = None,
+    max_bytes: int | None = None,
+) -> dict | None:
+    status, rec = claim_file(profile_dir, upload_id, now=now, max_bytes=max_bytes)
+    return rec if status == "ok" and isinstance(rec, dict) else None
 
 
 def complete(profile_dir: str, upload_id: str) -> bool:
