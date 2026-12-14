@@ -45,10 +45,13 @@ instance() {
 }
 
 # Répertoire et environnement hérités par les applications lancées depuis le bureau : le dossier personnel, sans les jetons
-# d'activation à usage unique ni les variables d'un terminal (lancement à la main) ; réglages du processus (docs/PERFORMANCE.md).
+# d'activation à usage unique, les variables d'un terminal, ni les proxys ou variables d'agents éphémères (lancement à la main ou
+# depuis un bac à sable) ; réglages du processus (docs/PERFORMANCE.md).
 prepare() {
     cd "$HOME" || exit 1
-    unset DESKTOP_STARTUP_ID XDG_ACTIVATION_TOKEN TERM COLORTERM VTE_VERSION GNOME_TERMINAL_SCREEN GNOME_TERMINAL_SERVICE
+    unset DESKTOP_STARTUP_ID XDG_ACTIVATION_TOKEN TERM COLORTERM VTE_VERSION GNOME_TERMINAL_SCREEN GNOME_TERMINAL_SERVICE \
+        http_proxy https_proxy ftp_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY FTP_PROXY ALL_PROXY NO_PROXY \
+        CLAUDECODE "${!ANTIGRAVITY_@}" "${!CLAUDE_CODE_@}"
     # Absentes (relance depuis un TTY, docs/ROLLBACK.md) : celles que la session a données à systemd.
     local name value
     for name in XDG_CURRENT_DESKTOP WAYLAND_DISPLAY; do

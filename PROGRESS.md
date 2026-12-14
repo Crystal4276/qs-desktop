@@ -10,6 +10,12 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Supervision bureau : nettoyage des proxys et variables d'agents éphémères (2026-12-14)
+
+- Cause : une relance de `scripts/dev.sh` depuis un bac à sable d'agent transmettait son proxy HTTP/HTTPS local éphémère (et `ANTIGRAVITY_*`) à `qs -c desktop`, puis à toute application lancée depuis le bureau, coupant leurs connexions HTTPS dès la fermeture de la session appelante.
+- Correctif : `prepare()` dans `scripts/desktop.sh` retire désormais `http_proxy`, `https_proxy`, `ftp_proxy`, `all_proxy`, `no_proxy` (et variantes majuscules), `CLAUDECODE`, `ANTIGRAVITY_*` et `CLAUDE_CODE_*`, tout en conservant l'environnement de session (`WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`).
+- Vérifié : `bash -n scripts/desktop.sh`, `scripts/test-desktop-env.py` (**2/2 OK**, rouge avant correctif puis vert sur bus D-Bus privé), `scripts/test-idle-inhibit.py` (**PASS**), bureau réel vivant (`scripts/desktop.sh pid`).
+
 ## Barre : espacements batterie/luminosité et horloge (2026-12-13)
 
 - Ta demande : corriger l'écart excessif entre l'icône de batterie et l'icône suivante dans la pilule de droite (19 px mesurés contre 7–11 px entre les icônes du tray) et celui entre le glyphe de l'horloge et l'heure (24 px sur `17:31`, contre 8 px entre le calendrier et `Sun-13`).
