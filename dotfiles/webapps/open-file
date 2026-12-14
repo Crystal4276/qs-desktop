@@ -7,6 +7,7 @@ Chromium without passing the local file argument. Falls back to wl-copy +
 notify-send if the file exceeds 250 MiB, cannot be queued, or no profile
 directory is specified.
 """
+from pathlib import Path
 import os
 import sys
 
@@ -28,12 +29,18 @@ def main(argv: list[str]) -> int:
         sys.stderr.write("usage: open-file [file] -- <command...>\n")
         return 1
 
+    profile = oq.profile_dir_from_args(cmd)
+    if profile:
+        try:
+            oq.refresh_stale_service_worker(profile, Path(_HERE) / "open-links")
+        except Exception:
+            pass
+
     if file_args:
         raw_target = file_args[0]
         resolved = oq.resolve_local_path(raw_target)
         fallback_path = resolved or raw_target
         fallback_name = os.path.basename(fallback_path) or "Office"
-        profile = oq.profile_dir_from_args(cmd)
         if not profile:
             oq.copy_and_notify(
                 fallback_path if resolved else None,

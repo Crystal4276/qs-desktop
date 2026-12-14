@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import shutil
+import socket
 import stat
 import subprocess
 import time
@@ -20,6 +22,7 @@ CLAIMED_TTL_S = 300
 CHUNK_BYTES = 512 * 1024  # 512 KiB raw -> ~683 KiB base64 JSON (< 1 MiB native messaging limit)
 
 _ID_RE = re.compile(r"\A[0-9a-f]{16,64}\Z")
+_EXT_ID = "mopkhfonaekokcaeedagokokajbmahjb"
 _CHROMIUM_BINS = {"chromium", "chrome", "google-chrome", "google-chrome-stable", "chromium-browser"}
 
 _OFFICE_MIMES = {
@@ -505,6 +508,65 @@ def take_claimed(profile_dir: str, upload_id: str, now: float | None = None) -> 
     rec = _read_json(take_path)
     _unlink_quiet(take_path)
     return rec
+
+
+def _profile_has_live_lock(profile_dir: Path) -> bool:
+    lock = profile_dir / "SingletonLock"
+    try:
+        target = os.readlink(lock)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    host, sep, pid_str = target.rpartition("-")
+    if not sep or not pid_str.isdecimal() or host != socket.gethostname():
+        return True
+    try:
+        os.kill(int(pid_str), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+
+
+def refresh_stale_service_worker(profile_dir: str, ext_dir: Path) -> bool:
+    """Clear only Default/Service Worker when Chromium cached an older unpacked SW version.
+
+    Chromium's --load-extension loader updates manifest permissions on existing profiles
+    but keeps serving the old cached Service Worker script when the extension path is
+    unchanged. Removing Default/Service Worker once when the profile is idle forces a
+    clean re-registration without touching cookies, login tokens, or Preferences.
+    """
+    manifest = _read_json(ext_dir / "manifest.json")
+    expected_ver = manifest.get("version") if manifest else None
+    if not isinstance(expected_ver, str) or not expected_ver:
+        return False
+
+    pdir = Path(profile_dir)
+    if _profile_has_live_lock(pdir):
+        return False
+
+    prefs = _read_json(pdir / "Default/Preferences")
+    if not prefs:
+        return False
+    ext_cfg = prefs.get("extensions", {}).get("settings", {}).get(_EXT_ID)
+    if not isinstance(ext_cfg, dict):
+        return False
+    sw_info = ext_cfg.get("service_worker_registration_info")
+    cached_ver = sw_info.get("version") if isinstance(sw_info, dict) else None
+    if not isinstance(cached_ver, str) or cached_ver == expected_ver:
+        return False
+
+    sw_dir = pdir / "Default/Service Worker"
+    try:
+        st = os.lstat(sw_dir)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        return False
+    shutil.rmtree(sw_dir, ignore_errors=True)
+    return not sw_dir.exists()
 
 
 def copy_and_notify(path: str | None, title: str, message: str) -> None:

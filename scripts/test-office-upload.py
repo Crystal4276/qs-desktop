@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import stat
 import struct
 import subprocess
@@ -271,6 +272,58 @@ class OfficeQueueTests(unittest.TestCase):
 
         key = oq.profile_key("/tmp/nonutf8_\udcff_profile")
         self.assertEqual(len(key), 32)
+
+    def test_refresh_stale_service_worker_safety(self):
+        import office_queue as oq
+
+        prof = self.tmp / "sw_profile"
+        default_dir = prof / "Default"
+        sw_dir = default_dir / "Service Worker"
+        sw_dir.mkdir(parents=True)
+        (sw_dir / "cache.bin").write_bytes(b"old")
+        (default_dir / "Cookies").write_bytes(b"keep-me")
+        prefs = default_dir / "Preferences"
+        ext_dir = WEBAPPS / "open-links"
+        cur_ver = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))["version"]
+
+        # 1. Matching version -> no-op.
+        prefs.write_text(json.dumps({
+            "extensions": {"settings": {"mopkhfonaekokcaeedagokokajbmahjb": {
+                "service_worker_registration_info": {"version": cur_ver}
+            }}}
+        }), encoding="utf-8")
+        self.assertFalse(oq.refresh_stale_service_worker(str(prof), ext_dir))
+        self.assertTrue(sw_dir.exists())
+
+        # 2. Stale version with LIVE SingletonLock -> must NOT touch Service Worker.
+        prefs.write_text(json.dumps({
+            "extensions": {"settings": {"mopkhfonaekokcaeedagokokajbmahjb": {
+                "service_worker_registration_info": {"version": "1.0"}
+            }}}
+        }), encoding="utf-8")
+        lock = prof / "SingletonLock"
+        lock.symlink_to(f"{socket.gethostname()}-{os.getpid()}")
+        self.assertFalse(oq.refresh_stale_service_worker(str(prof), ext_dir))
+        self.assertTrue(sw_dir.exists())
+        lock.unlink()
+
+        # 3. Symlinked Service Worker dir -> refused (never follows symlink).
+        shutil.rmtree(sw_dir)
+        real_target = self.tmp / "precious"
+        real_target.mkdir()
+        (real_target / "keep.txt").write_text("safe", encoding="utf-8")
+        sw_dir.symlink_to(real_target)
+        self.assertFalse(oq.refresh_stale_service_worker(str(prof), ext_dir))
+        self.assertTrue((real_target / "keep.txt").exists())
+        sw_dir.unlink()
+
+        # 4. Stale version, idle profile -> removes ONLY Service Worker, preserves Cookies & Preferences.
+        sw_dir.mkdir()
+        (sw_dir / "cache.bin").write_bytes(b"old")
+        self.assertTrue(oq.refresh_stale_service_worker(str(prof), ext_dir))
+        self.assertFalse(sw_dir.exists())
+        self.assertEqual((default_dir / "Cookies").read_bytes(), b"keep-me")
+        self.assertTrue(prefs.exists())
 
 
 class OpenFileRelayTests(unittest.TestCase):
@@ -846,7 +899,7 @@ class ChromiumExtensionTests(unittest.TestCase):
             )
             host_wrap.chmod(0o755)
             nmh = profile / "NativeMessagingHosts"
-            nmh.mkdir(parents=True)
+            nmh.mkdir(parents=True, exist_ok=True)
             nm_manifest = json.loads((WEBAPPS / "qs_desktop.open_link.json").read_text(encoding="utf-8"))
             nm_manifest["path"] = str(host_wrap)
             (nmh / "qs_desktop.open_link.json").write_text(json.dumps(nm_manifest), encoding="utf-8")
@@ -1242,6 +1295,162 @@ class ChromiumExtensionTests(unittest.TestCase):
         self.assertFalse(res["diag"]["hook_seen"])
         self.assertEqual(res["wl_copy"], "")
         self.assertEqual(res["notify"], "")
+
+    def test_chromium_extension_upgrade_from_cached_v1_service_worker_e2e(self):
+        """Upgrading an existing profile that cached v1.0 background.js must run the new service worker."""
+        self.assertTrue(shutil.which("chromium"), "chromium must be installed for E2E test")
+        with tempfile.TemporaryDirectory(prefix="qs-ext-upgrade-") as raw_tmp:
+            tmp = Path(raw_tmp)
+            qroot = tmp / "queue"
+            profile = tmp / "profile"
+            profile.mkdir(parents=True)
+
+            # Step 1: seed profile with original v1.0 extension (service_worker: "background.js", no onMessage).
+            ext_dir = tmp / "open-links"
+            ext_dir.mkdir()
+            cur_manifest = json.loads((WEBAPPS / "open-links/manifest.json").read_text(encoding="utf-8"))
+            v1_manifest = {
+                "manifest_version": 3,
+                "name": cur_manifest["name"],
+                "version": "1.0",
+                "key": cur_manifest["key"],
+                "permissions": ["webNavigation", "nativeMessaging"],
+                "background": {"service_worker": "background.js"},
+            }
+            (ext_dir / "manifest.json").write_text(json.dumps(v1_manifest), encoding="utf-8")
+            (ext_dir / "background.js").write_text("chrome.tabs.onRemoved.addListener(() => {});\n", encoding="utf-8")
+
+            p1 = subprocess.Popen(
+                [
+                    "chromium",
+                    "--headless=new",
+                    f"--user-data-dir={profile}",
+                    f"--load-extension={ext_dir}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "about:blank",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                time.sleep(2.0)
+            finally:
+                p1.terminate()
+                try:
+                    p1.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p1.kill()
+                    p1.wait()
+
+            prefs = json.loads((profile / "Default/Preferences").read_text(encoding="utf-8", errors="replace"))
+            sw_v1 = prefs.get("extensions", {}).get("settings", {}).get(
+                "mopkhfonaekokcaeedagokokajbmahjb", {}
+            ).get("service_worker_registration_info")
+            self.assertEqual(sw_v1, {"version": "1.0"}, "Step 1 must seed cached v1.0 service worker")
+
+            # Step 2: replace extension dir in-place with current repo extension (+ 127.0.0.1 test match).
+            shutil.rmtree(ext_dir)
+            shutil.copytree(WEBAPPS / "open-links", ext_dir)
+            mpath = ext_dir / "manifest.json"
+            manifest = json.loads(mpath.read_text(encoding="utf-8"))
+            manifest["host_permissions"] = manifest.get("host_permissions", []) + ["http://127.0.0.1/*"]
+            manifest["content_scripts"][0]["matches"] = manifest["content_scripts"][0]["matches"] + ["http://127.0.0.1/*"]
+            mpath.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+            host_wrap = tmp / "open-link-wrap"
+            host_wrap.write_text(
+                f'#!/bin/sh\nexport QS_OFFICE_QUEUE_DIR="{qroot}"\nexec "{WEBAPPS / "open-link"}" "$@"\n',
+                encoding="utf-8",
+            )
+            host_wrap.chmod(0o755)
+            nmh = profile / "NativeMessagingHosts"
+            nmh.mkdir(parents=True, exist_ok=True)
+            nm_manifest = json.loads((WEBAPPS / "qs_desktop.open_link.json").read_text(encoding="utf-8"))
+            nm_manifest["path"] = str(host_wrap)
+            (nmh / "qs_desktop.open_link.json").write_text(json.dumps(nm_manifest), encoding="utf-8")
+
+            payload = b"PK\x03\x04upgraded-profile"
+            deck = tmp / "Upgraded.pptx"
+            deck.write_bytes(payload)
+            env = dict(os.environ, QS_OFFICE_QUEUE_DIR=str(qroot))
+            subprocess.run(
+                [str(WEBAPPS / "open-file"), str(deck), "--", "/bin/true", f"--user-data-dir={profile}"],
+                env=env,
+                check=True,
+            )
+
+            received = {}
+            uploaded_ev = threading.Event()
+
+            class Handler(BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args):
+                    pass
+
+                def do_GET(self):
+                    html = """<!doctype html><html><body><button data-testid="0301">Upload a file</button>
+                    <script>
+                    document.querySelector('button').addEventListener('click', () => {
+                        const inp = document.createElement('input');
+                        inp.type = 'file';
+                        inp.addEventListener('change', async () => {
+                            const f = inp.files && inp.files[0];
+                            if (!f) return;
+                            await fetch('/uploaded', { method: 'POST', headers: {'X-Filename': encodeURIComponent(f.name)}, body: f });
+                        });
+                        document.body.appendChild(inp);
+                        inp.dispatchEvent(new MouseEvent('click'));
+                    });
+                    </script></body></html>"""
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(html.encode("utf-8"))
+
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    received["bytes"] = self.rfile.read(length)
+                    received["filename"] = unquote(self.headers.get("X-Filename", ""))
+                    uploaded_ev.set()
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+
+            p2 = subprocess.Popen(
+                [
+                    "chromium",
+                    "--headless=new",
+                    f"--user-data-dir={profile}",
+                    f"--load-extension={ext_dir}",
+                    "--proxy-bypass-list=127.0.0.1",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    f"http://127.0.0.1:{port}/office",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                ok = uploaded_ev.wait(timeout=10.0)
+            finally:
+                p2.terminate()
+                try:
+                    _, err = p2.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p2.kill()
+                    _, err = p2.communicate()
+                server.shutdown()
+                server.server_close()
+
+            self.assertTrue(ok, f"Upload failed on upgraded v1.0 profile. stderr:\n{err.decode('utf-8', 'replace')[-800:]}")
+            self.assertEqual(received.get("filename"), "Upgraded.pptx")
+            self.assertEqual(received.get("bytes"), payload)
 
 
 if __name__ == "__main__":
