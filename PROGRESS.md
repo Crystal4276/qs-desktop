@@ -46,6 +46,20 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   - bureau réel (Hyprland sur `DP-8`) rechargé à chaud au même PID (`491204`) sans aucun `WARN`/`ERROR`, IPC actif (`lock isLocked`, `outputs blocks`).
 - **Validé à la main par toi (2026-12-15)** : OK.
 
+## Panneau audio : fiabilisation multiroom Snapcast et audit en 5 passes (2026-12-14)
+
+- Constat initial : la pièce locale `Bureau` apparaissait `Offline` alors que son DAC matériel était actif. Cause : `snapclient.service` déclarait `PartOf=snapserver.service` sans réciproque dans `snapserver.service`, laissant le client mort après un `stop` + `start` du serveur.
+- Revue de code indépendante en boucle (`code-reviewer`, contexte frais, **5 passes** couvrant les unités systemd utilisateur, les configs PipeWire/WirePlumber/Snapcast et le code QML) jusqu'à **APPROVE** (0 bloquant, 0 important, 0 mineur) :
+  - **Configs locales `terrier` (hors Git)** :
+    - `snapserver.service` : `Wants=snapclient.service` (conserve l'arrêt manuel de `snapclient`, relance propre sur `stop` + `start` / `restart`), suppression du chargement `pactl` à chaud ;
+    - `pipewire-pulse.conf.d/65-tcp-hardening.conf` + `pipewire-pulse-multiroom.{socket,service}` : socket Unix local dédié (`client.access = "restricted"`, non usurpable via `PULSE_PROP`), `pulse.allow-module-loading = false`, `quirks = [ block-record-stream ]`, relayé par `systemd-socket-proxyd` sur socket `FreeBind=yes` (supprime la course au démarrage à froid avec le tunnel privé) ;
+    - `wireplumber.conf.d/65-tcp-multiroom-access.conf` : filtrage sur `pipewire.access = "restricted"` masquant `Audio/Source`, `Audio/Duplex`, `Video/`, `Stream/` et tous les sinks hors `SnapcastMultiroom` ;
+    - `pipewire/client.conf.d/60-spotify-multiroom.conf` : remplacement de `node.dont-reconnect = true` par `node.linger = true` + `state.restore-props = false` sur `Snapclient` (reconnexion à chaud au retour du DAC sans jamais reboucler sur `Multiroom`).
+  - **Code Quickshell (`services/Snapcast.qml`, `modules/bar/AudioPanel.qml`)** :
+    - `AudioPanel.qml` : prédicat unifié `isSnapclientStream` (incluant `node.name === "Snapcast"`) excluant `Snapclient` de `Applications` (`appStreams`) ; minuteur de sondage maintenu actif sur perte temporaire de connexion (`2 s` / `5 s`) pour reprise automatique ; volume effectif `sinkVol × snapPercent` évitant tout saut brutal à la baisse ou au démutage (y compris `snapPercent === 0`) avec repli atomique sur le DAC et restauration `prevVol` en cas d'échec ou d'annulation RPC.
+    - `Snapcast.qml` : `setClientVolume` atomique avec file de callbacks honorée sur succès, échec, fusion `_queued`, expiration watchdog et changement d'URL (`_cancelAll(true)`) ; gestion `groupId`/`groupMuted` et `unmuteGroupFor` (mute tous les autres pairs du groupe, y compris hors ligne, et n'envoie `Group.SetMute(false)` qu'après confirmation `ok` de tous, y compris sur double-clic concurrent) ; relance `refresh()` si `rev !== _statusRev` pour ne jamais avaler un rollback concurrent ; ordre anti-réentrance dans `_sendVolume`.
+- Vérifié : `python3 scripts/test-snapcast.py` (**22/22 PASS**, 0 avertissement QML — watchdogs réellement bloqués sur `threading.Event`, double-clic groupe partagé, pair hors ligne, rollback `prevVol` sur changement d'URL, reprise automatique par minuteur, exclusion `Applications`), `python3 scripts/test-audio.py` (**PASS**), tests en direct d'usurpation `PULSE_PROP` / `load-module` / `parec` (tous refusés), bureau réel vivant au même PID (`scripts/desktop.sh pid`), et passe 5 `code-reviewer` → **APPROVE**.
+
 ## Web apps Office : import automatique depuis « Ouvrir avec » (2026-12-14)
 
 - Ta demande : remplacer la routine manuelle (`Upload`, `Ctrl+L`, `Ctrl+V`, `Entrée`) lors d'un « Ouvrir avec → Powerpoint / Word / Excel » par un import automatique dans Microsoft 365 Online (zéro clic, zéro sélecteur GTK).

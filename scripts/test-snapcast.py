@@ -26,12 +26,15 @@ class FakeSnapserver:
         self.empty_hits = 0
         self.requests = []
         self.playing = True
+        self.group_muted = False
         self.clients = [
             {"id": "room-b", "name": "Living room", "host": "host-b", "ip": "10.0.0.2", "connected": True, "percent": 55, "muted": False},
-            {"id": "room-a", "name": "Office", "host": "host-a", "ip": "127.0.0.1", "connected": True, "percent": 70, "muted": False},
+            {"id": "room-a", "name": "Office", "host": "host-a", "ip": "127.0.0.1", "connected": True, "percent": 100, "muted": False},
         ]
         self._set_done = threading.Event()
         self._status_started = threading.Event()
+        self._hang_release = threading.Event()
+        self._group_failed = threading.Event()
         parent = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -63,7 +66,23 @@ class FakeSnapserver:
                     self.end_headers()
                     return
                 if mode == "hang_status" and method == "Server.GetStatus":
-                    time.sleep(5.2)
+                    parent._hang_release.wait(timeout=15.0)
+                    try:
+                        self.send_response(504)
+                        self.end_headers()
+                    except OSError:
+                        pass
+                    return
+                if mode == "hang_set" and method == "Client.SetVolume":
+                    parent._hang_release.wait(timeout=15.0)
+                    try:
+                        self.send_response(504)
+                        self.end_headers()
+                    except OSError:
+                        pass
+                    return
+                if mode == "hang_group" and method == "Group.SetMute":
+                    parent._hang_release.wait(timeout=15.0)
                     try:
                         self.send_response(504)
                         self.end_headers()
@@ -74,7 +93,15 @@ class FakeSnapserver:
                     with parent.lock:
                         snap_clients = [dict(c) for c in parent.clients]
                         snap_playing = parent.playing
+                        snap_group_muted = parent.group_muted
                     if mode in ("race_snapback", "race_fail_during_status"):
+                        parent._status_started.set()
+                        parent._set_done.wait(timeout=3.0)
+                        time.sleep(0.08)
+                        with parent.lock:
+                            if parent.mode == mode:
+                                parent.mode = "ok"
+                    elif mode == "race_group_fail_client_ok":
                         parent._status_started.set()
                         parent._set_done.wait(timeout=3.0)
                         time.sleep(0.08)
@@ -88,7 +115,7 @@ class FakeSnapserver:
                             "server": {
                                 "groups": [{
                                     "id": "g1",
-                                    "muted": False,
+                                    "muted": snap_group_muted,
                                     "stream_id": "Spotify",
                                     "clients": [
                                         {
@@ -119,6 +146,8 @@ class FakeSnapserver:
                     else:
                         if mode == "race_snapback":
                             parent._status_started.wait(timeout=2.0)
+                        elif mode == "race_group_fail_client_ok":
+                            parent._status_started.wait(timeout=2.0)
                         p = req.get("params", {})
                         cid, vol = p.get("id"), p.get("volume", {})
                         with parent.lock:
@@ -128,8 +157,18 @@ class FakeSnapserver:
                                     c["muted"] = bool(vol.get("muted", c["muted"]))
                                     break
                         payload = {"jsonrpc": "2.0", "id": rid, "result": {"volume": vol}}
-                        if mode == "race_snapback":
+                        if mode in ("race_snapback", "race_group_fail_client_ok"):
                             parent._set_done.set()
+                elif method == "Group.SetMute":
+                    if mode in ("fail_group", "race_group_fail_client_ok"):
+                        payload = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "group denied"}}
+                        parent._group_failed.set()
+                    else:
+                        p = req.get("params", {})
+                        with parent.lock:
+                            if p.get("id") == "g1":
+                                parent.group_muted = bool(p.get("mute", False))
+                        payload = {"jsonrpc": "2.0", "id": rid, "result": {"mute": bool(p.get("mute", False))}}
                 else:
                     payload = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown"}}
                 body = json.dumps(payload).encode("utf-8")
@@ -153,8 +192,11 @@ class FakeSnapserver:
     def reset_events(self):
         self._set_done.clear()
         self._status_started.clear()
+        self._hang_release.clear()
+        self._group_failed.clear()
 
     def stop(self):
+        self._hang_release.set()
         self.httpd.shutdown()
         self.httpd.server_close()
 
@@ -283,6 +325,7 @@ ShellRoot {
                 multiroomVisible: panel.multiroomVisible,
                 localClientId: Snapcast.localClientId,
                 localSnapSink: panel.localSnapSink ? panel.localSnapSink.name : "",
+                appStreams: panel.appStreams.map(n => n.properties["application.name"] || n.name),
                 defaultSink: Audio.sink ? Audio.sink.name : "",
                 sinkVol: panel.localSnapSink?.audio ? panel.localSnapSink.audio.volume : -1,
                 sinkMuted: panel.localSnapSink?.audio ? panel.localSnapSink.audio.muted : false,
@@ -423,6 +466,12 @@ def main():
             "/dev/zero",
         ], "snapclient-pw", pw_env)
         wait_for(lambda: pw_node("Snapcast"))
+        app_pw = spawn([
+            "pw-cat", "--playback", "--raw", "--rate", "48000", "--channels", "2", "--format", "s16",
+            "-P", "{ node.name=MusicApp application.name=MusicApp target.object=SnapcastMultiroom }",
+            "/dev/zero",
+        ], "music-app-pw", pw_env)
+        wait_for(lambda: pw_node("MusicApp"))
 
         cfg = work / "sway.conf"
         cfg.write_text("xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode 1920x1080 scale 1\n")
@@ -502,6 +551,7 @@ def main():
             "2-online-sorted-and-local-bound",
             s["ids"] == ["room-b", "room-a"] and s["playing"] and s["height"] > h_hidden
             and s["localClientId"] == "room-a" and s["localSnapSink"] == "dac"
+            and "MusicApp" in s["appStreams"] and "Snapclient" not in s["appStreams"] and "Snapcast" not in s["appStreams"]
             and ui_local["local"] and abs(ui_local["sliderValue"] - 0.20) < 0.02 and ui_local["percentText"] == "20 %"
             and not ui_remote["local"] and abs(ui_remote["sliderValue"] - 0.55) < 0.02 and ui_remote["percentText"] == "55 %",
             f"state={s}, local={ui_local}, remote={ui_remote}",
@@ -608,10 +658,12 @@ def main():
             ipc("open")
             wait_for(lambda: state()["visible"], timeout=3)
 
+        srv.reset_events()
         with srv.lock:
             srv.mode = "hang_status"
         ipc("refresh")
-        wait_for(lambda: not state()["available"], timeout=6)
+        wait_for(lambda: not state()["available"], timeout=5.5)
+        srv._hang_release.set()
         with srv.lock:
             srv.mode = "ok"
             srv.clients[1]["connected"] = True
@@ -672,8 +724,10 @@ def main():
         wait_for(lambda: state()["available"] and len(state()["ids"]) == 2, timeout=3)
         check("14-empty-http-200-cap-and-recover", hits1 == hits0 + 2, f"hits={hits0}->{hits1}")
 
-        # Check 15: Local room UI <-> PipeWire hardware sink bidirectional lockstep + remote UI + overamp + timer stop
-        # Currently room-a is at 60% in Snapserver and dac is at 20% in PipeWire.
+        # Check 15: Local room UI <-> PipeWire hardware sink bidirectional lockstep + attenuation fold + group mute + timer stop
+        # Currently room-a is at 60% in Snapserver and dac is at 20% in PipeWire -> effective volume is 12% (no hidden attenuation!).
+        ui_attenuated = room_ui("room-a")
+        attenuated_shown = abs(ui_attenuated["sliderValue"] - 0.12) < 0.02 and ui_attenuated["percentText"] == "12 %"
         # Moving Office slider to 42% must set dac=0.42 AND reset Snapserver room-a to 100% (no double attenuation).
         ipc("moveRoom", "room-a", "0.42")
         wait_for(lambda: abs(state()["sinkVol"] - 0.42) < 0.02 and any(c["id"] == "room-a" and c["percent"] == 100 for c in srv.clients), timeout=3)
@@ -689,8 +743,8 @@ def main():
         wait_for(lambda: room_ui("room-a")["percentText"] == "120 %", timeout=3)
         ipc("stepRoom", "room-a", "-5")
         wait_for(lambda: room_ui("room-a")["percentText"] == "115 %", timeout=3)
-        run("wpctl", "set-volume", str(dac_node["id"]), "33%", env=pw_env)
-        wait_for(lambda: room_ui("room-a")["percentText"] == "33 %", timeout=3)
+        run("wpctl", "set-volume", str(dac_node["id"]), "50%", env=pw_env)
+        wait_for(lambda: room_ui("room-a")["percentText"] == "50 %", timeout=3)
         # Remote room UI controls still go through Snapcast JSON-RPC without touching dac.
         ipc("moveRoom", "room-b", "0.61")
         wait_for(lambda: any(c["id"] == "room-b" and c["percent"] == 61 for c in srv.clients), timeout=3)
@@ -704,19 +758,103 @@ def main():
         snap_not_muted = not next(c for c in srv.clients if c["id"] == "room-a")["muted"]
         run("wpctl", "set-mute", str(dac_node["id"]), "0", env=pw_env)
         wait_for(lambda: not state()["sinkMuted"] and not room_ui("room-a")["muted"], timeout=3)
-        # If muted AND attenuated externally in Snapcast (e.g. Snapweb), toggling ON restores both mute and 100%.
+        # Failed setClientVolume during local fold must restore DAC volume (no irreversible multiplicative decay!)
+        run("wpctl", "set-volume", str(dac_node["id"]), "50%", env=pw_env)
+        wait_for(lambda: room_ui("room-a")["percentText"] == "50 %", timeout=3)
         with srv.lock:
             srv.clients[1]["muted"] = True
             srv.clients[1]["percent"] = 40
+            srv.mode = "fail_set"
         ipc("refresh")
-        wait_for(lambda: room_ui("room-a")["muted"], timeout=3)
+        wait_for(lambda: room_ui("room-a")["muted"] and room_ui("room-a")["percentText"] == "20 %", timeout=3)
+        ipc("toggleRoom", "room-a", "true")
+        wait_for(lambda: room_ui("room-a")["muted"] and abs(state()["sinkVol"] - 0.50) < 0.02, timeout=3)
+        fold_rollback_ok = abs(state()["sinkVol"] - 0.50) < 0.02
+        with srv.lock:
+            srv.mode = "ok"
+        # Now with server OK: toggling ON folds 40% into dac (20%) with ZERO jump and sends ONE atomic Client.SetVolume RPC!
+        with srv.lock:
+            reqs_unmute0 = len(srv.requests)
         ipc("toggleRoom", "room-a", "true")
         wait_for(
             lambda: not room_ui("room-a")["muted"]
+            and abs(state()["sinkVol"] - 0.20) < 0.02
             and any(c["id"] == "room-a" and not c["muted"] and c["percent"] == 100 for c in srv.clients),
             timeout=3,
         )
-        # Switching default output back to dac must hide Multiroom, restore focus, keep dac at 33%, and stop 2s polling.
+        time.sleep(0.15)
+        with srv.lock:
+            unmute_sets = [r for r in srv.requests[reqs_unmute0:] if r.get("method") == "Client.SetVolume"]
+        # snapPercent === 0 on local unmute must fold to 0% (no jump to full DAC volume!).
+        run("wpctl", "set-volume", str(dac_node["id"]), "80%", env=pw_env)
+        wait_for(lambda: room_ui("room-a")["percentText"] == "80 %", timeout=3)
+        with srv.lock:
+            srv.clients[1]["muted"] = True
+            srv.clients[1]["percent"] = 0
+        ipc("refresh")
+        wait_for(lambda: room_ui("room-a")["muted"] and room_ui("room-a")["percentText"] == "0 %", timeout=3)
+        ipc("toggleRoom", "room-a", "true")
+        wait_for(
+            lambda: not room_ui("room-a")["muted"]
+            and abs(state()["sinkVol"]) < 0.02
+            and any(c["id"] == "room-a" and not c["muted"] and c["percent"] == 100 for c in srv.clients),
+            timeout=3,
+        )
+        zero_fold_ok = abs(state()["sinkVol"]) < 0.02 and room_ui("room-a")["percentText"] == "0 %"
+        # Moving local VolumeSlider while client.muted === true and snapPercent < 100 keeps muted === true and resets percent=100.
+        with srv.lock:
+            srv.clients[1]["muted"] = True
+            srv.clients[1]["percent"] = 50
+        ipc("refresh")
+        wait_for(lambda: room_ui("room-a")["muted"], timeout=3)
+        ipc("moveRoom", "room-a", "0.33")
+        wait_for(
+            lambda: abs(state()["sinkVol"] - 0.33) < 0.02
+            and any(c["id"] == "room-a" and c["muted"] and c["percent"] == 100 for c in srv.clients),
+            timeout=3,
+        )
+        muted_slide_ok = room_ui("room-a")["muted"] and abs(state()["sinkVol"] - 0.33) < 0.02
+        ipc("toggleRoom", "room-a", "true")
+        wait_for(lambda: not room_ui("room-a")["muted"], timeout=3)
+        # Shared group mute externally with an online AND an offline peer:
+        # (a) if muting a peer fails, Group.SetMute(false) is NEVER sent (group stays muted!);
+        # (b) when all peers succeed (including offline room-c!), Group.SetMute(false) runs AFTER all Client.SetVolume RPCs!
+        with srv.lock:
+            srv.group_muted = True
+            srv.clients.append({"id": "room-c", "name": "Bedroom", "host": "host-c", "ip": "10.0.0.5", "connected": False, "percent": 50, "muted": False})
+        ipc("refresh")
+        wait_for(lambda: room_ui("room-a")["muted"] and room_ui("room-b")["muted"] and "room-c" in state()["ids"], timeout=3)
+        with srv.lock:
+            srv.mode = "fail_set"
+            reqs_grp_fail0 = len(srv.requests)
+        ipc("toggleRoom", "room-a", "true")
+        time.sleep(0.25)
+        with srv.lock:
+            grp_sent_on_fail = any(r.get("method") == "Group.SetMute" for r in srv.requests[reqs_grp_fail0:])
+            srv.mode = "ok"
+            reqs_grp_ok0 = len(srv.requests)
+        shared_group_fail_safe = (not grp_sent_on_fail) and srv.group_muted
+        ipc("toggleRoom", "room-a", "true")
+        wait_for(
+            lambda: not srv.group_muted and not room_ui("room-a")["muted"]
+            and room_ui("room-b")["muted"]
+            and any(c["id"] == "room-b" and c["muted"] for c in srv.clients)
+            and any(c["id"] == "room-c" and c["muted"] for c in srv.clients),
+            timeout=3,
+        )
+        with srv.lock:
+            grp_seq = [r.get("method") for r in srv.requests[reqs_grp_ok0:] if r.get("method") in ("Client.SetVolume", "Group.SetMute")]
+            srv.clients = [c for c in srv.clients if c["id"] != "room-c"]
+        shared_group_ok = (
+            shared_group_fail_safe
+            and not room_ui("room-a")["muted"] and room_ui("room-b")["muted"]
+            and grp_seq[-1:] == ["Group.SetMute"] and grp_seq.count("Client.SetVolume") >= 2
+        )
+        ipc("refresh")
+        wait_for(lambda: "room-c" not in state()["ids"], timeout=3)
+        ipc("toggleRoom", "room-b", "true")
+        wait_for(lambda: not room_ui("room-b")["muted"], timeout=3)
+        # Switching default output back to dac must hide Multiroom, restore focus, keep dac at 33%, and stop polling.
         focused_before_leave = ipc("focusRoomSlider", "room-a") == "true"
         ipc("selectSink", "dac")
         wait_for(lambda: state()["defaultSink"] == "dac" and not state()["multiroomVisible"], timeout=3)
@@ -729,17 +867,18 @@ def main():
             status_after = sum(1 for r in srv.requests if r.get("method") == "Server.GetStatus")
         check(
             "15-local-room-sink-lockstep",
-            not extra_sets and snap_not_muted and focused_before_leave
+            attenuated_shown and fold_rollback_ok and len(unmute_sets) == 1
+            and zero_fold_ok and muted_slide_ok and shared_group_ok
+            and not extra_sets and snap_not_muted and focused_before_leave
             and not s_back["multiroomActive"] and not s_back["multiroomVisible"]
             and s_back["focusedIsFrame"] and abs(s_back["sinkVol"] - 0.33) < 0.02
             and status_after == status_before,
-            f"extra_sets={len(extra_sets)}, snap_not_muted={snap_not_muted}, focused={focused_before_leave}, polls={status_before}->{status_after}, s={s_back}",
+            f"attenuated={attenuated_shown}, fold_rb={fold_rollback_ok}, unmute_sets={len(unmute_sets)}, zero={zero_fold_ok}, mslide={muted_slide_ok}, sgrp={shared_group_ok}, extra_sets={len(extra_sets)}, snap_not_muted={snap_not_muted}, focused={focused_before_leave}, polls={status_before}->{status_after}, s={s_back}",
         )
 
         # Check 16: Loopback detection clears on non-loopback and matches ::1, ::ffff:127.0.0.1, and 127.0.1.1
         ipc("selectSink", "SnapcastMultiroom")
         wait_for(lambda: state()["multiroomVisible"], timeout=3)
-        loopback_ok = True
         for ip in ("::1", "::ffff:127.0.0.1", "127.0.1.1"):
             with srv.lock:
                 srv.clients[1]["ip"] = "10.0.0.99"
@@ -749,19 +888,21 @@ def main():
                 srv.clients[1]["ip"] = ip
             ipc("refresh")
             wait_for(lambda: state()["localClientId"] == "room-a", timeout=3)
-        check("16-loopback-variants-and-clear", loopback_ok, state()["localClientId"])
+        check("16-loopback-variants-and-clear", state()["localClientId"] == "room-a", state()["localClientId"])
 
         # Check 17: Remote Multiroom sink with snapcast.url (tested while snap_pw is STILL alive!):
         # (a) switches cleanly even while a hanging status request is in flight on local srv,
         # (b) does NOT falsely flag remote loopback client as localClientId / room.local,
         # (c) fails closed on non-HTTP snapcast.url (no silent fallback to local server),
         # (d) restores local rooms and localClientId when switching back to SnapcastMultiroom.
+        srv.reset_events()
         with srv.lock:
             srv.mode = "hang_status"
         ipc("refresh")
         time.sleep(0.15)
         ipc("selectSink", "MultiroomRemote")
         wait_for(lambda: state()["ids"] == ["remote-room"], timeout=3)
+        srv._hang_release.set()
         s_rem = state()
         ui_rem = room_ui("remote-room")
         ipc("moveRoom", "remote-room", "0.73")
@@ -783,23 +924,174 @@ def main():
             f"rem={s_rem}, ui={ui_rem}, bad={s_bad}, back={s_back_local}",
         )
 
-        # Check 18: Dropping Snapclient PipeWire stream while panel is open degrades cleanly (no TypeError, falls back to Snapcast RPC)
+        # Check 18: Dropping and reconnecting Snapclient PipeWire stream degrades cleanly and rebinds automatically
         os.killpg(os.getpgid(snap_pw.pid), signal.SIGTERM)
         snap_pw.wait(timeout=5)
         wait_for(lambda: state()["localSnapSink"] == "" and not room_ui("room-a")["local"], timeout=3)
         ipc("moveRoom", "room-a", "0.52")
         wait_for(lambda: any(c["id"] == "room-a" and c["percent"] == 52 for c in srv.clients), timeout=3)
-        check("18-local-sink-disconnect-fallback", not room_ui("room-a")["local"] and state()["byId"]["room-a"]["percent"] == 52)
+        disconnected_ok = not room_ui("room-a")["local"] and state()["byId"]["room-a"]["percent"] == 52
+        # Reconnect stream using only node.name=Snapcast to also verify the aligned predicate!
+        snap_pw2 = spawn([
+            "pw-cat", "--playback", "--raw", "--rate", "48000", "--channels", "2", "--format", "s16",
+            "-P", "{ node.name=Snapcast target.object=dac }",
+            "/dev/zero",
+        ], "snapclient-pw-rebind", pw_env)
+        wait_for(lambda: state()["localSnapSink"] == "dac" and room_ui("room-a")["local"], timeout=4)
+        rebound_ok = "Snapcast" not in state()["appStreams"] and room_ui("room-a")["local"]
+        check("18-local-sink-disconnect-and-rebind", disconnected_ok and rebound_ok, f"disc={disconnected_ok}, rebound={rebound_ok}")
+
+        # Check 19: Real watchdog timeout (handler blocked on Event) on Client.SetVolume & Group.SetMute + concurrent rollback race + URL switch cancel
+        srv.reset_events()
+        with srv.lock:
+            srv.mode = "hang_set"
+        ipc("setVol", "room-b", "91")
+        time.sleep(0.15)
+        optimistic_ok = state()["byId"]["room-b"]["percent"] == 91
+        wait_for(lambda: state()["byId"]["room-b"]["percent"] == 61, timeout=5.5)
+        srv._hang_release.set()
+        with srv.lock:
+            srv.mode = "ok"
+        set_wd_ok = optimistic_ok and state()["byId"]["room-b"]["percent"] == 61
+
+        # Group.SetMute watchdog timeout reconciles groupMuted back to true before handler is ever released!
+        srv.reset_events()
+        with srv.lock:
+            srv.group_muted = True
+        ipc("refresh")
+        wait_for(lambda: state()["byId"]["room-a"]["groupMuted"], timeout=3)
+        with srv.lock:
+            srv.mode = "hang_group"
+        ipc("toggleRoom", "room-a", "true")
+        time.sleep(0.15)
+        grp_opt_ok = not state()["byId"]["room-a"]["groupMuted"]
+        wait_for(lambda: state()["byId"]["room-a"]["groupMuted"], timeout=5.5)
+        srv._hang_release.set()
+        with srv.lock:
+            srv.mode = "ok"
+        grp_wd_ok = grp_opt_ok and state()["byId"]["room-a"]["groupMuted"]
+
+        # Concurrent Group.SetMute failure + Client.SetVolume success must NOT drop the rollback refresh!
+        srv.reset_events()
+        with srv.lock:
+            srv.group_muted = True
+            srv.clients[0]["muted"] = True
+            srv.clients[0]["percent"] = 61
+            srv.mode = "ok"
+        ipc("refresh")
+        wait_for(lambda: state()["byId"]["room-a"]["groupMuted"] and state()["byId"]["room-b"]["muted"], timeout=3)
+        with srv.lock:
+            srv.mode = "race_group_fail_client_ok"
+        t0 = time.monotonic()
+        ipc("toggleRoom", "room-a", "true")
+        ipc("setVol", "room-b", "45")
+        wait_for(lambda: state()["byId"]["room-a"]["groupMuted"] and state()["byId"]["room-b"]["percent"] == 45, timeout=1.5)
+        race_reconcile_ok = (time.monotonic() - t0) < 1.5
+        with srv.lock:
+            srv.group_muted = False
+            srv.clients[0]["muted"] = False
+            srv.clients[0]["percent"] = 61
+            srv.mode = "ok"
+        ipc("refresh")
+        wait_for(lambda: not state()["byId"]["room-a"]["groupMuted"] and not state()["byId"]["room-b"]["muted"], timeout=3)
+
+        # Double-clicking unmute on a shared muted group while peer Client.SetVolume is hung must NOT send Group.SetMute!
+        srv.reset_events()
+        with srv.lock:
+            srv.group_muted = True
+            srv.clients[0]["muted"] = False
+            srv.mode = "ok"
+        ipc("refresh")
+        wait_for(lambda: state()["byId"]["room-a"]["groupMuted"] and not state()["byId"]["room-b"]["muted"], timeout=3)
+        with srv.lock:
+            srv.mode = "hang_set"
+            reqs_dbl0 = len(srv.requests)
+        ipc("toggleRoom", "room-a", "true")
+        time.sleep(0.1)
+        ipc("toggleRoom", "room-a", "true")
+        time.sleep(0.25)
+        with srv.lock:
+            grp_during_hang = any(r.get("method") == "Group.SetMute" for r in srv.requests[reqs_dbl0:])
+        wait_for(lambda: not state()["byId"]["room-b"]["muted"], timeout=5.5)
+        with srv.lock:
+            grp_after_timeout = any(r.get("method") == "Group.SetMute" for r in srv.requests[reqs_dbl0:])
+            srv.group_muted = False
+            srv.mode = "ok"
+        srv._hang_release.set()
+        ipc("refresh")
+        wait_for(lambda: not state()["byId"]["room-a"]["groupMuted"], timeout=3)
+        dbl_click_safe = (not grp_during_hang) and (not grp_after_timeout)
+
+        # Switching serverUrl while local fold setClientVolume is hung must invoke onDone(false) and restore DAC prevVol!
+        run("wpctl", "set-volume", str(dac_node["id"]), "50%", env=pw_env)
+        wait_for(lambda: abs(state()["sinkVol"] - 0.50) < 0.02, timeout=3)
+        srv.reset_events()
+        with srv.lock:
+            srv.clients[1]["muted"] = True
+            srv.clients[1]["percent"] = 40
+            srv.mode = "ok"
+        ipc("refresh")
+        wait_for(lambda: room_ui("room-a")["muted"] and room_ui("room-a")["percentText"] == "20 %", timeout=3)
+        with srv.lock:
+            srv.mode = "hang_set"
+        ipc("toggleRoom", "room-a", "true")
+        wait_for(lambda: abs(state()["sinkVol"] - 0.20) < 0.02, timeout=3)
+        ipc("selectSink", "MultiroomRemote")
+        wait_for(lambda: state()["ids"] == ["remote-room"] and abs(state()["sinkVol"] - 0.50) < 0.02, timeout=3)
+        cancel_fold_rb_ok = abs(state()["sinkVol"] - 0.50) < 0.02
+        srv._hang_release.set()
+        with srv.lock:
+            srv.clients[1]["muted"] = False
+            srv.clients[1]["percent"] = 100
+            srv.mode = "ok"
+        ipc("selectSink", "SnapcastMultiroom")
+        wait_for(lambda: state()["localClientId"] == "room-a" and not state()["byId"]["room-a"]["muted"], timeout=3)
+
+        # Switching serverUrl while Group.SetMute is hung cancels cleanly without leaking into remote server
+        srv.reset_events()
+        with srv.lock:
+            srv.group_muted = True
+        ipc("refresh")
+        wait_for(lambda: state()["byId"]["room-a"]["groupMuted"], timeout=3)
+        with srv.lock:
+            srv.mode = "hang_group"
+        ipc("toggleRoom", "room-a", "true")
+        time.sleep(0.15)
+        ipc("selectSink", "MultiroomRemote")
+        wait_for(lambda: state()["ids"] == ["remote-room"], timeout=3)
+        srv._hang_release.set()
+        with srv.lock:
+            srv.group_muted = False
+            srv.mode = "ok"
+        ipc("selectSink", "SnapcastMultiroom")
+        wait_for(lambda: state()["localClientId"] == "room-a" and not state()["byId"]["room-a"]["groupMuted"], timeout=3)
+        url_cancel_ok = not state()["byId"]["room-a"]["groupMuted"]
+
+        check(
+            "19-watchdogs-and-group-races",
+            set_wd_ok and grp_wd_ok and race_reconcile_ok and dbl_click_safe and cancel_fold_rb_ok and url_cancel_ok,
+            f"set_wd={set_wd_ok}, grp_wd={grp_wd_ok}, race={race_reconcile_ok}, dbl={dbl_click_safe}, cancel_fold_rb={cancel_fold_rb_ok}, url_cancel={url_cancel_ok}",
+        )
+
+        # Check 20: Polling timer automatically recovers after Snapserver outage without manual ipc("refresh")
+        with srv.lock:
+            srv.mode = "fail_all"
+        ipc("refresh")
+        wait_for(lambda: not state()["available"], timeout=3)
+        with srv.lock:
+            srv.mode = "ok"
+        wait_for(lambda: state()["available"] and state()["multiroomVisible"], timeout=7)
+        check("20-timer-auto-recovery", state()["available"] and state()["multiroomVisible"], state())
 
         ipc("close")
         time.sleep(0.2)
         log = (work / "qs.log").read_text()
         qs_bad = [l for l in log.splitlines() if any(k in l for k in ("Snapcast", "AudioPanel", "StatusIcon", "ReferenceError", "TypeError", "Binding loop"))]
-        check("19-zero-qml-warnings", not qs_bad, qs_bad)
+        check("21-zero-qml-warnings", not qs_bad, qs_bad)
 
         if failures:
             raise SystemExit(f"{len(failures)} FAILED")
-        print("ALL 20 CHECKS PASSED!")
+        print("ALL 22 CHECKS PASSED!")
     finally:
         for p in reversed(procs):
             try:

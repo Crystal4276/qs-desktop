@@ -49,16 +49,24 @@ Panel {
     }
 
     Timer {
-        running: root.visible && root.multiroomActive && Snapcast.available
-        interval: 2000
+        running: root.visible && root.multiroomActive && Snapcast.url !== ""
+        interval: Snapcast.available ? 2000 : 5000
         repeat: true
         onTriggered: Snapcast.refresh()
     }
 
+    function isSnapclientStream(node: PwNode): bool {
+        return node.properties["application.id"] === "snapcast"
+            || node.properties["application.name"] === "Snapclient"
+            || node.name === "Snapcast";
+    }
+
+    // Flux applicatifs visibles dans « Applications » : exclut Snapclient (même hors Multiroom, pour éviter toute double atténuation).
+    readonly property var appStreams: Audio.streams.filter(n => !isSnapclientStream(n))
+
     // Sortie matérielle locale de Snapclient : la pièce locale suit directement son volume et son muet (aucune double atténuation).
     readonly property PwNode localSnapSink: {
-        const stream = Audio.streams.find(n => n.properties["application.id"] === "snapcast"
-            || n.properties["application.name"] === "Snapclient");
+        const stream = Audio.streams.find(n => isSnapclientStream(n));
         const target = stream?.properties["target.object"] || "";
         const legacy = stream?.properties["node.target"] || "";
         if (!target && !legacy)
@@ -109,8 +117,12 @@ Panel {
                 readonly property var client: Snapcast.byId[modelData] ?? null
                 readonly property bool online: client?.connected ?? false
                 readonly property bool local: modelData === Snapcast.localClientId && root.localSnapSink !== null
-                readonly property real volume: local ? (root.localSnapSink?.audio?.volume ?? 0) : (client?.percent ?? 0) / 100
-                readonly property bool muted: (client?.muted ?? false) || (local && (root.localSnapSink?.audio?.muted ?? false))
+                readonly property int snapPercent: client?.percent ?? 100
+                readonly property real volume: local
+                    ? (root.localSnapSink?.audio?.volume ?? 0) * (snapPercent / 100)
+                    : (client?.percent ?? 0) / 100
+                readonly property bool muted: (client?.muted ?? false) || (client?.groupMuted ?? false)
+                    || (local && (root.localSnapSink?.audio?.muted ?? false))
 
                 onOnlineChanged: if (!online) Qt.callLater(root.restoreFocus)
                 visible: client !== null
@@ -147,13 +159,23 @@ Panel {
                         visible: room.online
                         checked: !room.muted
                         onToggled: checked => {
+                            if (checked && room.client?.groupMuted)
+                                Snapcast.unmuteGroupFor(room.modelData);
                             if (room.local && root.localSnapSink?.audio) {
-                                root.localSnapSink.audio.muted = !checked;
-                                if (checked) {
-                                    if ((room.client?.percent ?? 100) !== 100)
-                                        Snapcast.setVolume(room.modelData, 100);
-                                    if (room.client?.muted)
-                                        Snapcast.setMuted(room.modelData, false);
+                                const sink = root.localSnapSink;
+                                const audio = sink.audio;
+                                const prevVol = audio.volume;
+                                const folded = prevVol * (room.snapPercent / 100);
+                                const needsFold = checked && room.snapPercent < 100 && Math.abs(prevVol - folded) > 1e-4;
+                                if (needsFold)
+                                    audio.volume = folded;
+                                if (audio.muted !== !checked)
+                                    audio.muted = !checked;
+                                if (checked && (room.snapPercent !== 100 || room.client?.muted)) {
+                                    Snapcast.setClientVolume(room.modelData, 100, false, ok => {
+                                        if (!ok && needsFold && sink?.audio && Math.abs(sink.audio.volume - folded) < 1e-3)
+                                            sink.audio.volume = prevVol;
+                                    });
                                 }
                             } else {
                                 Snapcast.setMuted(room.modelData, !checked);
@@ -173,9 +195,11 @@ Panel {
                         value: room.volume
                         onMoved: v => {
                             if (room.local && root.localSnapSink?.audio) {
-                                root.localSnapSink.audio.volume = v;
-                                if ((room.client?.percent ?? 100) !== 100)
-                                    Snapcast.setVolume(room.modelData, 100);
+                                const audio = root.localSnapSink.audio;
+                                if (Math.abs(audio.volume - v) > 1e-4)
+                                    audio.volume = v;
+                                if (room.snapPercent !== 100)
+                                    Snapcast.setClientVolume(room.modelData, 100, room.client?.muted ?? false, null);
                             } else {
                                 Snapcast.setVolume(room.modelData, Math.round(v * 100));
                             }
@@ -205,13 +229,13 @@ Panel {
 
     // --- Applications ---
     PanelSection {
-        visible: Audio.streams.length > 0
+        visible: root.appStreams.length > 0
         text: "Applications"
     }
 
     Repeater {
         model: ScriptModel {
-            values: Audio.streams
+            values: root.appStreams
         }
 
         ColumnLayout {
