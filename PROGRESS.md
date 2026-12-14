@@ -29,7 +29,7 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 - Vérifié :
   - `python3 scripts/test-office-upload.py -v` : **28/28 PASS** (file FIFO, isolation de profil, liens symboliques/`0777`, FIFO/symlink TOCTOU, `BrokenPipeError` gros et petits blocs, `PYTHONSAFEPATH=1`, garde `refresh_stale_service_worker` avec `SingletonLock`/liens, et 7 tests bout en bout dans un Chromium isolé avec `--load-extension` : import 1,2 Mio fragmenté, mise à niveau d'un profil ayant mis en cache `v1.0`, onglets concurrents, bouton leurre `Charger plus` + `aria-label` + `<input>` détaché, redirection SSO, repli 1 clic, inactif si file vide ; essai complémentaire 80 Mio vérifié en 1,93 s bit à bit) ;
   - `python3 scripts/test-install.py` (**0 échec**), `python3 scripts/test-monitor.py` (**PASS**), `python3 scripts/test-browser-links.py` (**PASS**), bureau réel vivant (`scripts/desktop.sh pid`).
-- **À tester à la main** : depuis Nemo, **Ouvrir avec → Powerpoint** (puis Word et Excel) sur un fichier local et vérifier l'import automatique sans dialogue GTK ni `Ctrl+L`/`Ctrl+V` (si une instance de PowerPoint/Word/Excel était déjà ouverte avant cette mise à jour, la fermer une fois pour recharger l'extension).
+- **Validé à la main par toi (2026-12-14)** : OK sur PowerPoint (fichier `.pptx` ~79 Mo depuis un partage SMB GVFS, import automatique sans dialogue GTK ni `Ctrl+L`/`Ctrl+V`). Reste à vérifier à l'occasion sur Word et Excel.
 
 ## Supervision bureau : nettoyage des proxys et variables d'agents éphémères (2026-12-14)
 
