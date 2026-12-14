@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import stat
 import subprocess
 import time
@@ -86,6 +87,38 @@ def profile_dir_from_args(args: list[str]) -> str | None:
     return None
 
 
+def profile_dir_from_cmdline(raw_cmd: bytes) -> str | None:
+    parts = [part.decode("utf-8", "surrogateescape") for part in raw_cmd.rstrip(b"\0").split(b"\0") if part]
+    if not parts:
+        return None
+    if len(parts) > 1:
+        return profile_dir_from_args(parts)
+
+    # Chromium overwrites /proc/<pid>/cmdline into a single space-joined string without quoting spaces.
+    line = parts[0]
+    match = re.search(r"(?:^|\s)--user-data-dir(?:=|\s+)", line)
+    if not match:
+        return None
+    tail = line[match.end():]
+    next_flag = re.search(r"\s+--", tail)
+    segment = tail[:next_flag.start()] if next_flag else tail
+    candidate = segment.strip()
+    if len(candidate) >= 2 and candidate[0] == candidate[-1] and candidate[0] in ("'", '"'):
+        candidate = candidate[1:-1]
+    if candidate and os.path.isdir(candidate):
+        return candidate
+    # Trim trailing positional arguments (e.g., URL) until an existing directory matches.
+    cur = candidate
+    while " " in cur:
+        cur = cur.rsplit(" ", 1)[0].rstrip()
+        if cur and os.path.isdir(cur):
+            return cur
+    try:
+        return profile_dir_from_args(shlex.split(line))
+    except ValueError:
+        return candidate or None
+
+
 def profile_dir_from_proc(start_pid: int | None = None) -> str | None:
     override = os.environ.get("QS_OFFICE_PROFILE_DIR")
     if override:
@@ -100,8 +133,7 @@ def profile_dir_from_proc(start_pid: int | None = None) -> str | None:
             raw_cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
             return None
-        args = [part.decode("utf-8", "surrogateescape") for part in raw_cmd.split(b"\0") if part]
-        found = profile_dir_from_args(args)
+        found = profile_dir_from_cmdline(raw_cmd)
         if found:
             return found
         try:

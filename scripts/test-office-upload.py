@@ -2,15 +2,20 @@
 """Tests for automatic Office web app uploads (queue, open-file, open-link, extension)."""
 import base64
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from urllib.parse import unquote
 
 REPO = Path(__file__).resolve().parent.parent
 WEBAPPS = REPO / "dotfiles/webapps"
@@ -173,6 +178,23 @@ class OfficeQueueTests(unittest.TestCase):
             "/a/b",
         )
         self.assertIsNone(oq.profile_dir_from_args(["chromium", "--app=https://x"]))
+
+    def test_profile_dir_from_cmdline_bytes_chromium_single_slot_with_spaces(self):
+        import office_queue as oq
+
+        spaced = self.tmp / "dir with space" / "Powerpoint profile"
+        spaced.mkdir(parents=True)
+        # Real Chromium single-slot space-joined cmdline (no quotes around spaces).
+        raw = f"/usr/lib/chromium/chromium --headless=new --user-data-dir={spaced} --noerrdialogs https://x\x00".encode()
+        self.assertEqual(oq.profile_dir_from_cmdline(raw), str(spaced))
+
+        # Positional URL directly after --user-data-dir without another --flag.
+        raw2 = f"/usr/lib/chromium/chromium --user-data-dir={spaced} https://powerpoint.cloud.microsoft/\x00".encode()
+        self.assertEqual(oq.profile_dir_from_cmdline(raw2), str(spaced))
+
+        # Standard NUL-separated argv.
+        raw3 = b"python3\x00wrapper.py\x00--user-data-dir=" + str(spaced).encode() + b"\x00"
+        self.assertEqual(oq.profile_dir_from_cmdline(raw3), str(spaced))
 
 
 class OpenFileRelayTests(unittest.TestCase):
@@ -521,6 +543,325 @@ class OpenLinkNativeHostTests(unittest.TestCase):
         )
         self.assertEqual(len(frames), 1)
         self.assertEqual(frames[0][1]["type"], "error")
+
+
+class ChromiumExtensionTests(unittest.TestCase):
+    EXPECTED_MATCHES = [
+        "https://powerpoint.cloud.microsoft/*",
+        "https://word.cloud.microsoft/*",
+        "https://excel.cloud.microsoft/*",
+    ]
+
+    def test_manifest_scoping(self):
+        manifest = json.loads((WEBAPPS / "open-links/manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("scripting", manifest.get("permissions", []))
+        self.assertEqual(sorted(manifest.get("host_permissions", [])), sorted(self.EXPECTED_MATCHES))
+        cs = manifest.get("content_scripts", [])
+        self.assertEqual(len(cs), 1)
+        self.assertEqual(sorted(cs[0]["matches"]), sorted(self.EXPECTED_MATCHES))
+        self.assertEqual(cs[0]["js"], ["upload.js"])
+        self.assertTrue((WEBAPPS / "open-links/upload.js").is_file())
+
+    def _run_chromium_scenario(self, url_path: str, file_bytes: bytes | None, file_name: str,
+                               shorten_timeout_ms: int | None = None,
+                               expect_upload: bool = True,
+                               extra_wait_s: float = 12.0):
+        self.assertTrue(shutil.which("chromium"), "chromium must be installed for E2E test")
+        with tempfile.TemporaryDirectory(prefix="qs-ext-e2e-") as raw_tmp:
+            tmp = Path(raw_tmp)
+            qroot = tmp / "queue"
+            profile = tmp / "profile"
+            profile.mkdir(parents=True)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            log_dir = tmp / "logs"
+            log_dir.mkdir()
+
+            write_stub(bin_dir, "wl-copy", f'printf "%s\\n" "$@" >> "{log_dir}/wl-copy.log"\n')
+            write_stub(bin_dir, "notify-send", f'printf "%s\\n" "$@" >> "{log_dir}/notify.log"\n')
+
+            # Prepare disposable copy of extension adding only 127.0.0.1 for this local test server.
+            ext_dir = tmp / "ext"
+            shutil.copytree(WEBAPPS / "open-links", ext_dir)
+            mpath = ext_dir / "manifest.json"
+            manifest = json.loads(mpath.read_text(encoding="utf-8"))
+            manifest["host_permissions"] = manifest.get("host_permissions", []) + ["http://127.0.0.1/*"]
+            manifest["content_scripts"][0]["matches"] = manifest["content_scripts"][0]["matches"] + ["http://127.0.0.1/*"]
+            mpath.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+            if shorten_timeout_ms is not None:
+                up = ext_dir / "upload.js"
+                src = up.read_text(encoding="utf-8")
+                self.assertIn("const FIND_BUTTON_TIMEOUT_MS = 15000;", src)
+                up.write_text(src.replace("const FIND_BUTTON_TIMEOUT_MS = 15000;",
+                                          f"const FIND_BUTTON_TIMEOUT_MS = {shorten_timeout_ms};"),
+                              encoding="utf-8")
+
+            # Native messaging wrapper injecting test queue dir and stub PATH, WITHOUT setting QS_OFFICE_PROFILE_DIR
+            # so open-link genuinely verifies Chromium's /proc cmdline --user-data-dir.
+            host_wrap = tmp / "open-link-wrap"
+            host_wrap.write_text(
+                "#!/bin/sh\n"
+                f'export QS_OFFICE_QUEUE_DIR="{qroot}"\n'
+                f'export PATH="{bin_dir}:$PATH"\n'
+                f'exec "{WEBAPPS / "open-link"}" "$@"\n',
+                encoding="utf-8",
+            )
+            host_wrap.chmod(0o755)
+            nmh = profile / "NativeMessagingHosts"
+            nmh.mkdir(parents=True)
+            nm_manifest = json.loads((WEBAPPS / "qs_desktop.open_link.json").read_text(encoding="utf-8"))
+            nm_manifest["path"] = str(host_wrap)
+            (nmh / "qs_desktop.open_link.json").write_text(json.dumps(nm_manifest), encoding="utf-8")
+
+            # Enqueue file via real open-file relay (with /bin/true as dummy command).
+            src_file = None
+            if file_bytes is not None:
+                src_file = tmp / file_name
+                src_file.write_bytes(file_bytes)
+                env = os.environ.copy()
+                env["QS_OFFICE_QUEUE_DIR"] = str(qroot)
+                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+                r = subprocess.run(
+                    [str(WEBAPPS / "open-file"), str(src_file), "--", "/bin/true", f"--user-data-dir={profile}"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+            received = {}
+            uploaded_ev = threading.Event()
+            visited_ev = threading.Event()
+            fallback_ready = threading.Event()
+
+            class Handler(BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args):
+                    pass
+
+                def do_GET(self):
+                    if self.path == "/office":
+                        visited_ev.set()
+                        html = """<!doctype html><html><body>
+                        <div id="root">Office mock</div>
+                        <script>
+                        const origDispatch = EventTarget.prototype.dispatchEvent;
+                        const origClick = HTMLElement.prototype.click;
+                        const origShow = HTMLInputElement.prototype.showPicker;
+                        setTimeout(() => {
+                            const btn = document.createElement('button');
+                            btn.setAttribute('data-testid', '0301');
+                            btn.textContent = 'Upload a file';
+                            btn.addEventListener('click', () => {
+                                const inp = document.createElement('input');
+                                inp.type = 'file';
+                                inp.accept = '.pptx';
+                                inp.addEventListener('change', async () => {
+                                    const f = inp.files && inp.files[0];
+                                    if (!f) return;
+                                    const restored =
+                                        EventTarget.prototype.dispatchEvent === origDispatch &&
+                                        HTMLElement.prototype.click === origClick &&
+                                        HTMLInputElement.prototype.showPicker === origShow;
+                                    await fetch('/uploaded', {
+                                        method: 'POST',
+                                        headers: {
+                                            'X-Filename': encodeURIComponent(f.name),
+                                            'X-Mime': f.type || '',
+                                            'X-Restored': String(restored),
+                                        },
+                                        body: f,
+                                    });
+                                });
+                                document.body.appendChild(inp);
+                                inp.dispatchEvent(new MouseEvent('click'));
+                            });
+                            document.body.appendChild(btn);
+                        }, 250);
+                        </script></body></html>"""
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.end_headers()
+                        self.wfile.write(html.encode("utf-8"))
+                    elif self.path == "/office-sso":
+                        # Redirects away before any Upload button renders, simulating silent SSO.
+                        html = """<!doctype html><html><body>Signing in...
+                        <script>setTimeout(() => { location.href = '/office'; }, 300);</script>
+                        </body></html>"""
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.end_headers()
+                        self.wfile.write(html.encode("utf-8"))
+                    elif self.path == "/office-renamed":
+                        visited_ev.set()
+                        html = """<!doctype html><html><body>
+                        <button id="manual-btn">Send locally</button>
+                        <script>
+                        const origDispatch = EventTarget.prototype.dispatchEvent;
+                        const origClick = HTMLElement.prototype.click;
+                        const origShow = HTMLInputElement.prototype.showPicker;
+                        document.getElementById('manual-btn').addEventListener('click', () => {
+                            const inp = document.createElement('input');
+                            inp.type = 'file';
+                            inp.addEventListener('change', async () => {
+                                const f = inp.files && inp.files[0];
+                                if (!f) return;
+                                const restored =
+                                    EventTarget.prototype.dispatchEvent === origDispatch &&
+                                    HTMLElement.prototype.click === origClick &&
+                                    HTMLInputElement.prototype.showPicker === origShow;
+                                await fetch('/uploaded', {
+                                    method: 'POST',
+                                    headers: {
+                                        'X-Filename': encodeURIComponent(f.name),
+                                        'X-Mime': f.type || '',
+                                        'X-Restored': String(restored),
+                                    },
+                                    body: f,
+                                });
+                            });
+                            document.body.appendChild(inp);
+                            inp.dispatchEvent(new MouseEvent('click'));
+                        });
+                        // Poll server until fallback notification/clipboard has fired, then simulate 1 user click.
+                        const poll = setInterval(async () => {
+                            const r = await fetch('/fallback-fired');
+                            if ((await r.text()) === 'yes') {
+                                clearInterval(poll);
+                                document.getElementById('manual-btn').click();
+                            }
+                        }, 150);
+                        </script></body></html>"""
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.end_headers()
+                        self.wfile.write(html.encode("utf-8"))
+                    elif self.path == "/fallback-fired":
+                        fired = (log_dir / "wl-copy.log").exists() and (log_dir / "notify.log").exists()
+                        if fired:
+                            fallback_ready.set()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/plain")
+                        self.end_headers()
+                        self.wfile.write(b"yes" if fired else b"no")
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+
+                def do_POST(self):
+                    if self.path == "/uploaded":
+                        length = int(self.headers.get("Content-Length", "0"))
+                        data = self.rfile.read(length)
+                        received["bytes"] = data
+                        received["filename"] = unquote(self.headers.get("X-Filename", ""))
+                        received["mime"] = self.headers.get("X-Mime", "")
+                        received["restored"] = self.headers.get("X-Restored", "")
+                        uploaded_ev.set()
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b"ok")
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+
+            chrome = subprocess.Popen(
+                [
+                    "chromium",
+                    "--headless=new",
+                    f"--user-data-dir={profile}",
+                    f"--load-extension={ext_dir}",
+                    "--proxy-bypass-list=127.0.0.1",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    f"http://127.0.0.1:{port}{url_path}",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                if expect_upload:
+                    ok = uploaded_ev.wait(timeout=extra_wait_s)
+                    # Give complete_upload a brief moment to finish unlinking .claimed.
+                    time.sleep(0.4)
+                else:
+                    visited_ev.wait(timeout=10.0)
+                    ok = uploaded_ev.wait(timeout=2.0)
+            finally:
+                chrome.terminate()
+                try:
+                    _, stderr = chrome.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    chrome.kill()
+                    _, stderr = chrome.communicate()
+                server.shutdown()
+                server.server_close()
+
+            qfiles = list(qroot.rglob("*")) if qroot.exists() else []
+            qfile_names = [p.name for p in qfiles if p.is_file()]
+            return {
+                "uploaded": ok,
+                "received": received,
+                "wl_copy": (log_dir / "wl-copy.log").read_text(encoding="utf-8") if (log_dir / "wl-copy.log").exists() else "",
+                "notify": (log_dir / "notify.log").read_text(encoding="utf-8") if (log_dir / "notify.log").exists() else "",
+                "queue_files": qfile_names,
+                "src_file": str(src_file) if src_file else "",
+                "stderr": stderr.decode("utf-8", "replace")[-1200:],
+            }
+
+    def test_chromium_extension_auto_upload_e2e(self):
+        payload = os.urandom(1_200_000)  # > 1 MiB to verify chunked end-to-end streaming in real Chromium
+        res = self._run_chromium_scenario("/office", payload, "Présentation Q4.pptx", expect_upload=True)
+        self.assertTrue(res["uploaded"], f"Auto-upload did not complete. stderr:\n{res['stderr']}")
+        self.assertEqual(res["received"]["filename"], "Présentation Q4.pptx")
+        self.assertEqual(
+            res["received"]["mime"],
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        )
+        self.assertEqual(res["received"]["restored"], "true")
+        self.assertEqual(
+            hashlib.sha256(res["received"]["bytes"]).hexdigest(),
+            hashlib.sha256(payload).hexdigest(),
+        )
+        self.assertEqual(res["wl_copy"], "")
+        self.assertEqual(res["notify"], "")
+        self.assertEqual(res["queue_files"], [])
+
+    def test_chromium_extension_survives_sso_redirect_e2e(self):
+        payload = b"PK\x03\x04sso-preserved-deck"
+        res = self._run_chromium_scenario("/office-sso", payload, "After SSO.pptx", expect_upload=True)
+        self.assertTrue(res["uploaded"], f"SSO redirect lost queued upload. stderr:\n{res['stderr']}")
+        self.assertEqual(res["received"]["filename"], "After SSO.pptx")
+        self.assertEqual(res["received"]["bytes"], payload)
+        self.assertEqual(res["queue_files"], [])
+
+    def test_chromium_extension_fallback_one_click_e2e(self):
+        payload = b"PK\x03\x04fallback-one-click"
+        res = self._run_chromium_scenario(
+            "/office-renamed",
+            payload,
+            "Fallback Deck.pptx",
+            shorten_timeout_ms=1000,
+            expect_upload=True,
+        )
+        self.assertTrue(res["uploaded"], f"1-click fallback did not inject file. stderr:\n{res['stderr']}")
+        self.assertEqual(res["received"]["filename"], "Fallback Deck.pptx")
+        self.assertEqual(res["received"]["bytes"], payload)
+        self.assertEqual(res["received"]["restored"], "true")
+        self.assertIn(res["src_file"], res["wl_copy"])
+        self.assertIn("Fallback Deck.pptx", res["notify"])
+        self.assertEqual(res["queue_files"], [])
+
+    def test_chromium_extension_noop_when_nothing_queued(self):
+        res = self._run_chromium_scenario("/office", None, "", expect_upload=False)
+        self.assertFalse(res["uploaded"])
+        self.assertEqual(res["wl_copy"], "")
+        self.assertEqual(res["notify"], "")
 
 
 if __name__ == "__main__":

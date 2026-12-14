@@ -2,6 +2,7 @@
 // (hôte natif qs_desktop.open_link, dotfiles/webapps/open-link), puis l'onglet est fermé. Restent dans la web app : les
 // fenêtres popup (connexion OAuth, window.open avec dimensions) et les liens qui ne quittent pas les domaines de l'app
 // (document Word ouvert depuis Word, page Notion en nouvel onglet).
+// Pour Word / Excel / PowerPoint Online, relaie aussi l'import automatique des fichiers mis en file par open-file.
 // Limite : l'onglet a déjà demandé la page quand il est fermé (un lien à usage unique est consommé par la web app).
 
 const HOST = "qs_desktop.open_link";
@@ -19,6 +20,18 @@ const PENDING_MS = 10000;
 
 const targets = new Map();   // nouvel onglet → promesse de son origine
 
+// Origines autorisées pour l'import Office, dérivées uniquement du manifeste.
+const ALLOWED_UPLOAD_ORIGINS = new Set(
+    (chrome.runtime.getManifest().content_scripts?.[0]?.matches ?? []).flatMap(pattern => {
+        try {
+            const u = new URL(pattern.replace(/\/\*$/, "/"));
+            return [`${u.protocol}//${u.hostname}`];
+        } catch {
+            return [];
+        }
+    })
+);
+
 function web(url) {
     return /^https?:\/\//.test(url);
 }
@@ -32,6 +45,17 @@ function sites(url) {
         return null;
     }
     return SITES.find(group => group.some(d => host === d || host.endsWith("." + d))) ?? null;
+}
+
+function isAllowedUploadSender(sender) {
+    if (!sender?.tab?.id || sender.frameId !== 0 || !sender.url)
+        return false;
+    try {
+        const u = new URL(sender.url);
+        return ALLOWED_UPLOAD_ORIGINS.has(`${u.protocol}//${u.hostname}`);
+    } catch {
+        return false;
+    }
 }
 
 // Fenêtre de l'onglet ordinaire (pas une popup), et groupe de domaines de la page qui a ouvert le lien (lue aussitôt : elle
@@ -76,3 +100,165 @@ chrome.webNavigation.onBeforeNavigate.addListener(({ tabId, frameId, url }) => {
 });
 
 chrome.tabs.onRemoved.addListener(tabId => targets.delete(tabId));
+
+// Fonctions injectées ponctuellement dans world: "MAIN" uniquement lorsqu'un fichier Office est en attente d'import.
+function armMainHook(nonce, timeoutMs) {
+    const sym = Symbol.for("qs_office_upload_hook");
+    if (window[sym]?.restore)
+        window[sym].restore();
+
+    const origDispatch = EventTarget.prototype.dispatchEvent;
+    const origClick = HTMLElement.prototype.click;
+    const origShow = HTMLInputElement.prototype.showPicker;
+    let active = true;
+
+    const restore = () => {
+        if (!active)
+            return;
+        active = false;
+        clearTimeout(timer);
+        if (EventTarget.prototype.dispatchEvent === wrappedDispatch)
+            EventTarget.prototype.dispatchEvent = origDispatch;
+        if (HTMLElement.prototype.click === wrappedClick)
+            HTMLElement.prototype.click = origClick;
+        if (origShow && HTMLInputElement.prototype.showPicker === wrappedShow)
+            HTMLInputElement.prototype.showPicker = origShow;
+        if (window[sym]?.nonce === nonce)
+            delete window[sym];
+    };
+
+    const intercept = input => {
+        restore();
+        input.setAttribute("data-qs-upload", nonce);
+        origDispatch.call(document, new CustomEvent("qs-upload-ready-" + nonce));
+    };
+
+    function wrappedDispatch(ev) {
+        if (active && this instanceof HTMLInputElement && this.type === "file" && ev && ev.type === "click") {
+            intercept(this);
+            return false;
+        }
+        return origDispatch.apply(this, arguments);
+    }
+
+    function wrappedClick() {
+        if (active && this instanceof HTMLInputElement && this.type === "file") {
+            intercept(this);
+            return;
+        }
+        return origClick.apply(this, arguments);
+    }
+
+    function wrappedShow() {
+        if (active && this.type === "file") {
+            intercept(this);
+            return;
+        }
+        return origShow.apply(this, arguments);
+    }
+
+    const timer = setTimeout(restore, timeoutMs);
+    EventTarget.prototype.dispatchEvent = wrappedDispatch;
+    HTMLElement.prototype.click = wrappedClick;
+    if (origShow)
+        HTMLInputElement.prototype.showPicker = wrappedShow;
+    window[sym] = { nonce, restore };
+}
+
+function disarmMainHook(nonce) {
+    const sym = Symbol.for("qs_office_upload_hook");
+    if (window[sym] && (!nonce || window[sym].nonce === nonce))
+        window[sym].restore();
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!msg || typeof msg.type !== "string" || !msg.type.startsWith("qs:"))
+        return;
+    if (!isAllowedUploadSender(sender)) {
+        sendResponse({ ok: false });
+        return;
+    }
+
+    (async () => {
+        if (msg.type === "qs:peek") {
+            return await chrome.runtime.sendNativeMessage(HOST, { action: "peek_upload" });
+        }
+        if (msg.type === "qs:complete") {
+            return await chrome.runtime.sendNativeMessage(HOST, { action: "complete_upload", id: msg.id });
+        }
+        if (msg.type === "qs:fallback") {
+            return await chrome.runtime.sendNativeMessage(HOST, { action: "fallback_upload", id: msg.id });
+        }
+        if (msg.type === "qs:arm") {
+            await chrome.scripting.executeScript({
+                target: { tabId: sender.tab.id },
+                world: "MAIN",
+                func: armMainHook,
+                args: [msg.nonce, msg.timeoutMs],
+            });
+            return { ok: true };
+        }
+        if (msg.type === "qs:disarm") {
+            await chrome.scripting.executeScript({
+                target: { tabId: sender.tab.id },
+                world: "MAIN",
+                func: disarmMainHook,
+                args: [msg.nonce || ""],
+            });
+            return { ok: true };
+        }
+        return { ok: false };
+    })()
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false }));
+
+    return true;
+});
+
+chrome.runtime.onConnect.addListener(port => {
+    if (port.name !== "qs-upload" || !isAllowedUploadSender(port.sender)) {
+        port.disconnect();
+        return;
+    }
+
+    let nativePort = null;
+    let closed = false;
+
+    const cleanup = () => {
+        if (closed)
+            return;
+        closed = true;
+        if (nativePort) {
+            try { nativePort.disconnect(); } catch {}
+            nativePort = null;
+        }
+        try { port.disconnect(); } catch {}
+    };
+
+    port.onDisconnect.addListener(cleanup);
+    port.onMessage.addListener(msg => {
+        if (closed || msg?.action !== "claim_upload" || nativePort)
+            return;
+        try {
+            nativePort = chrome.runtime.connectNative(HOST);
+        } catch {
+            try { port.postMessage({ type: "error", reason: "native_unavailable" }); } catch {}
+            cleanup();
+            return;
+        }
+        nativePort.onMessage.addListener(nmsg => {
+            if (closed)
+                return;
+            try { port.postMessage(nmsg); } catch { cleanup(); return; }
+            if (nmsg?.type === "done" || nmsg?.type === "none" || nmsg?.type === "error")
+                cleanup();
+        });
+        nativePort.onDisconnect.addListener(() => {
+            if (!closed) {
+                try { port.postMessage({ type: "error", reason: "native_disconnected" }); } catch {}
+                cleanup();
+            }
+        });
+        nativePort.postMessage({ action: "claim_upload", id: msg.id });
+    });
+});
