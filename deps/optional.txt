@@ -17,6 +17,8 @@ xorg-server     # serveur X des sessions X11 de l'écran de connexion (avec xorg
 python-dateutil # rendez-vous de la carte du calendrier : `agendaCommand` (python3 -m mcp_thunderbird.agenda, dépôt mcp-thunderbird cloné à part) ; absent : section masquée
 socat           # transmission au Chromium déjà lancé ; absent : lancement normal (scripts/chromium-launch.sh)
 snapcast        # (AUR) serveur/client multiroom audio (desktop hôte uniquement ; le laptop utilise le tunnel natif PipeWire de pipewire-pulse, sans snapcast) ; pas installé par install.sh, section Multiroom masquée hors sortie Multiroom
+shairport-sync  # récepteur AirPlay 2 vers SnapcastMultiroom (desktop hôte uniquement, avec avahi et nqptp) ; pas installé par install.sh, lecteur MPRIS masqué tant qu'il est Stopped
+nqptp           # démon d'horloge PTP requis par shairport-sync en AirPlay 2 (desktop hôte uniquement) ; pas installé par install.sh
 # Limites des agents de code (centre de notifications, scripts/agent-usage.py) : chaque CLI est facultatif, son agent est masqué
 # s'il manque ou n'est pas connecté. openai-codex (codex, deps/apps.txt) ; Claude Code, Antigravity (agy), Grok : installeurs
 # officiels hors dépôts (README.md pour Claude Code). Aucun paquet en plus : Python 3, bibliothèque standard.

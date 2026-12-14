@@ -46,6 +46,22 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   - bureau réel (Hyprland sur `DP-8`) rechargé à chaud au même PID (`491204`) sans aucun `WARN`/`ERROR`, IPC actif (`lock isLocked`, `outputs blocks`).
 - **Validé à la main par toi (2026-12-15)** : OK.
 
+## Multiroom : AirPlay 2 (iPhone) et correctif du tunnel PipeWire (2026-12-14)
+
+- **AirPlay 2 vers `SnapcastMultiroom` (`terrier`, configs hors Git)** :
+  - Installation des paquets officiels `shairport-sync` et `nqptp` (documentés dans `deps/optional.txt` et `deps/README.md`, non installés par `install.sh`).
+  - `shairport-sync.conf` : nom `Multiroom`, sortie PipeWire native (`48000` Hz, `S16_LE`, 2 canaux, sans rééchantillonnage) vers `SnapcastMultiroom`, annonce Avahi sur l'interface locale, port dédié, interpolation `vernier` (évite le crash `SIGSEGV` de `libsoxr` à l'arrêt rapide), courbe de volume calibrée (`volume_range_db = 40`, `volume_control_profile = "dasl_tapered"`), MPRIS/D-Bus de session actif sans FIFO `/tmp` (`metadata.enabled = "no"`, cache pochettes `0700`).
+  - Drop-ins systemd `shairport-sync.service.d/10-multiroom.conf` (attente bornée `avahi-daemon` + `nqptp`, `Wants`/`After`/`PartOf` avec `pipewire`/`snapserver`) et `/etc/systemd/system/nqptp.service.d/10-restart.conf` (`Restart=on-failure`) ; `60-spotify-multiroom.conf` épingle `AirPlayMultiroom` sur `SnapcastMultiroom` (`node.dont-fallback`, `node.dont-move`, `state.restore-props = false`).
+  - `services/Media.qml` : masque `org.mpris.MediaPlayer2.ShairportSync` tant qu'il est `Stopped` et purge `selected`/`recent` dans `onPlayersChanged`. Nouveau banc isolé `scripts/test-media.py` (bus D-Bus privé + Sway headless, **6/6 PASS**, 0 avertissement QML).
+- **Correctif de la réapparition intermittente du tunnel PipeWire distant (`terrier`, configs hors Git)** :
+  - Cause racine identifiée par analyse du trafic et du binaire `libpipewire-module-pulse-tunnel.so` (bug amont PipeWire 1.6.12) : si un flux échoue (`PA_STREAM_FAILED`) alors que le contexte reste `PA_CONTEXT_READY` (par exemple lors d'un redémarrage de `snapserver` où `SnapcastMultiroom` disparaît), `cleanup_streams()` appelle `pa_context_disconnect()` sans poser le drapeau d'arrêt, ce qui déclenche `PA_CONTEXT_TERMINATED` et réarme en boucle infinie le minuteur de reconnexion toutes les 5 s.
+  - Second bug découvert et corrigé dans `65-tcp-hardening.conf` : `pulse.rules` doit correspondre sur `pipewire.client.access = "restricted"` (et non `pipewire.access`), rendant effectifs `block-record-stream` (vérifié même avec usurpation `PULSE_PROP`) et `node.dont-fallback`/`node.dont-move`.
+  - Contournement serveur dans `pipewire-pulse-multiroom.{socket,service}` et `snapserver.service` : `BindsTo=snapserver.service` + `After=snapserver.service` (`DefaultDependencies=no`, `WantedBy=snapserver.service` sur `.socket`) et `ExecStartPre` attendant l'apparition de `SnapcastMultiroom` avant le lancement de `systemd-socket-proxyd` — tout arrêt, redémarrage ou crash (`SIGKILL`) de `snapserver` coupe immédiatement la connexion TCP (`PA_CONTEXT_FAILED`), empêchant définitivement la boucle infinie.
+- **Revue de code indépendante en boucle (`code-reviewer`, contexte frais, 4 passes)** :
+  - Passes 1–3 : `volume_range_db`/`dasl_tapered`, `ExecStartPre` borné + `nqptp` `Restart=on-failure`, purge `selected`/`recent`, TOCTOU `WAYLAND_DISPLAY` dans `test-media.py`, `BindsTo=snapserver.service` couvrant aussi `SIGKILL`, entrée `test-media.py` dans `deps/README.md`.
+  - **Passe 4 : `APPROVE`** (0 bloquant, 0 important, 0 mineur).
+- **Vérifié** : `python3 scripts/test-media.py` (**6/6 PASS**), `python3 scripts/test-snapcast.py` (**23/23 PASS**), `python3 scripts/test-audio.py` (**PASS**), `python3 scripts/test-install.py` (**0 échec**), `systemd-analyze --user verify` (0 erreur), preuves en bac à sable isolé (`block-record-stream` anti-usurpation, prévention de la boucle de reconnexion et propagation `SIGKILL` `BindsTo=`), tunnel distant stable sans déconnexion, bureau réel vivant (`scripts/desktop.sh pid`).
+
 ## Panneau audio : fiabilisation multiroom Snapcast et audit en 5 passes (2026-12-14)
 
 - Constat initial : la pièce locale `Bureau` apparaissait `Offline` alors que son DAC matériel était actif. Cause : `snapclient.service` déclarait `PartOf=snapserver.service` sans réciproque dans `snapserver.service`, laissant le client mort après un `stop` + `start` du serveur.

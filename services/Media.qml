@@ -17,7 +17,10 @@ Singleton {
     id: root
 
     // `playerctld` (paquet playerctl) n'est qu'un relais qui recopie le lecteur actif : exclu, sinon il compterait en double.
-    readonly property var players: Mpris.players.values.filter(p => p.dbusName !== "org.mpris.MediaPlayer2.playerctld")
+    // `ShairportSync` tourne en permanence en arrière-plan : masqué tant qu'il est `Stopped` (aucune session AirPlay active).
+    readonly property var players: Mpris.players.values.filter(p =>
+        p.dbusName !== "org.mpris.MediaPlayer2.playerctld"
+        && !(p.dbusName === "org.mpris.MediaPlayer2.ShairportSync" && p.playbackState === MprisPlaybackState.Stopped))
     // Lecteurs en lecture.
     readonly property var playing: players.filter(p => p.isPlaying)
     property string selected: ""   // nom D-Bus choisi à la molette
@@ -29,6 +32,12 @@ Singleton {
         ?? players.find(p => p.dbusName === preferred) ?? players[0] ?? null
     readonly property string playingName: player?.isPlaying ? player.dbusName : ""
     onPlayingNameChanged: if (playingName !== "") recent = playingName
+    onPlayersChanged: {
+        if (selected !== "" && !players.some(p => p.dbusName === selected))
+            selected = "";
+        if (recent !== "" && !players.some(p => p.dbusName === recent && p.playbackState !== MprisPlaybackState.Stopped))
+            recent = "";
+    }
 
     // Une lecture qui démarre annule le choix fait à la molette : le lecteur qui joue reprend la main. Sauf si c'est le lecteur
     // choisi qui démarre (lecture lancée depuis le module ou la carte média) : il reste suivi.
