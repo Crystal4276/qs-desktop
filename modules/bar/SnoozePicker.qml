@@ -7,8 +7,8 @@ ColumnLayout {
     id: root
 
     property int defaultMinutes: 5
-    readonly property bool editing: visible && enabled
     property int unit: 1
+    readonly property int maxMinutes: 5256000
     readonly property var presets: [
         { label: "5m", minutes: 5 },
         { label: "10m", minutes: 10 },
@@ -23,8 +23,13 @@ ColumnLayout {
     signal picked(int minutes)
     signal cancelled()
 
-    function reset(): void {
-        const m = defaultMinutes > 0 ? defaultMinutes : 5;
+    function focusInput(): void {
+        amount.focusInput();
+    }
+
+    function reset(minutes): void {
+        const raw = minutes === undefined ? defaultMinutes : minutes;
+        const m = raw > 0 ? raw : 5;
         if (m % 1440 === 0) {
             unit = 1440;
             amount.text = String(m / 1440);
@@ -40,7 +45,7 @@ ColumnLayout {
 
     function submitCustom(): void {
         const n = parseInt(amount.text, 10);
-        if (!(n >= 1)) {
+        if (!(n >= 1) || n * root.unit > root.maxMinutes) {
             amount.error = true;
             return;
         }
@@ -48,6 +53,7 @@ ColumnLayout {
     }
 
     spacing: Theme.panel.spacing
+    onUnitChanged: amount.error = false
     onVisibleChanged: if (visible) reset()
     Component.onCompleted: reset()
 
@@ -74,7 +80,7 @@ ColumnLayout {
             id: amount
             Layout.fillWidth: false
             Layout.preferredWidth: Theme.panel.switchWidth * 2
-            validator: RegularExpressionValidator { regularExpression: /\d{0,4}/ }
+            validator: RegularExpressionValidator { regularExpression: /[0-9]{0,4}/ }
             onTextChanged: error = false
             onAccepted: root.submitCustom()
             Keys.onEscapePressed: event => {
@@ -94,7 +100,10 @@ ColumnLayout {
                 required property var modelData
                 text: modelData.label
                 checked: root.unit === modelData.mult
-                onClicked: root.unit = modelData.mult
+                onClicked: {
+                    root.unit = modelData.mult;
+                    amount.error = false;
+                }
             }
         }
 

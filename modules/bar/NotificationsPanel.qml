@@ -13,18 +13,36 @@ import qs.services
 Panel {
     id: root
 
+    readonly property bool remindersExpanded: remindersLoader.item?.expanded ?? false
+
     title: "Notifications"
     hasSwitch: true
     switchChecked: !Notifs.doNotDisturb
-    holdOpen: remindersList.expanded
+    holdOpen: remindersExpanded
     onSwitchToggled: checked => Notifs.setDoNotDisturb(!checked)
+
+    // Sélecteur de report fermé ou liste déchargée : le cadre reprend le clavier (Échap, flèches), comme AppMenuPanel.qml.
+    function keepKeyboard(): void {
+        if (!visible || previewing || remindersExpanded || !frameItem)
+            return;
+        for (let a = frameItem.focusedItem; a; a = a.parent) {
+            if (a === frameItem)
+                return;
+        }
+        frameItem.forceActiveFocus();
+    }
+
+    onRemindersExpandedChanged: {
+        if (!remindersExpanded && visible && !previewing)
+            Qt.callLater(root.keepKeyboard);
+    }
 
     // Pas après un simple aperçu au survol de la cloche (Panel.qml, `wasPinned`).
     onVisibleChanged: {
         if (visible)
             historyList.contentY = historyList.originY;
         if (!visible) {
-            remindersList.closePicker();
+            remindersLoader.item?.closePicker();
             if (wasPinned)
                 Notifs.markSeen();
         }
@@ -52,17 +70,48 @@ Panel {
 
             // Commandes fixes pendant le défilement de l'historique.
             PanelCard {
-                visible: Reminders.active.length > 0
+                visible: remindersLoader.active
 
-                RemindersList {
-                    id: remindersList
+                Loader {
+                    id: remindersLoader
+                    active: root.visible && Reminders.active.length > 0
+                    visible: active
                     Layout.fillWidth: true
-                    items: Reminders.active
-                    showClose: false
-                    now: root.now
-                    maxListHeight: Math.min(Theme.panel.maxListHeight,
-                        Math.max(Theme.notification.iconSize, Math.floor(root.availableContentHeight / 3)))
-                    onOpened: root.close()
+                    Layout.preferredHeight: active ? -1 : 0
+                    source: "RemindersList.qml"
+                    onActiveChanged: if (!active) Qt.callLater(root.keepKeyboard)
+
+                    Binding {
+                        when: remindersLoader.item !== null
+                        target: remindersLoader.item
+                        property: "now"
+                        value: root.now
+                    }
+                    Binding {
+                        when: remindersLoader.item !== null
+                        target: remindersLoader.item
+                        property: "showClose"
+                        value: false
+                    }
+                    Binding {
+                        when: remindersLoader.item !== null
+                        target: remindersLoader.item
+                        property: "maxListHeight"
+                        value: Math.min(Theme.panel.maxListHeight,
+                            Math.max(Theme.notification.iconSize, Math.floor(root.availableContentHeight / 3)))
+                    }
+                    Binding {
+                        when: remindersLoader.item !== null
+                        target: remindersLoader.item
+                        property: "items"
+                        value: Reminders.active
+                    }
+                    Connections {
+                        target: remindersLoader.item
+                        function onOpened(): void {
+                            root.close();
+                        }
+                    }
                 }
             }
 

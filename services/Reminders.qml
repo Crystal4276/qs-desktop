@@ -11,12 +11,16 @@ Singleton {
     id: root
 
     readonly property var active: _active
-    readonly property var popups: _active.filter(r => !_tuckedKeys.includes(r.key))
+    readonly property var popups: _popups
     readonly property bool connected: _connected
     readonly property int defaultSnoozeMinutes: _defaultSnoozeMinutes
     readonly property int maxSnoozeMonths: _maxSnoozeMonths
     readonly property string lastError: _lastError
-    readonly property bool busyAll: Boolean(_pending.__all__)
+    readonly property bool busyAll: _busyAll
+    property int actionTimeoutMs: 35000
+
+    readonly property int _maxLineBytes: 2 * 1024 * 1024
+    readonly property var _backoffMs: [2000, 2000, 4000, 8000, 15000, 30000]
 
     readonly property string socketPath: {
         if (Quickshell.env("QS_TEST"))
@@ -31,39 +35,53 @@ Singleton {
     }
 
     property var _active: []
+    property var _popups: []
     property var _tuckedKeys: []
+    property var _tuckedSet: new Set()
     property bool _connected: false
     property int _defaultSnoozeMinutes: 5
     property int _maxSnoozeMonths: 1
     property string _lastError: ""
-    property var _pending: ({})
-    property var _inFlight: ({})
+    property var _pendingSet: new Set()
+    property bool _busyAll: false
+    property var _inFlight: new Map()
     property int _nextReqId: 0
+    property int _backoffIndex: 0
     property bool _loaded: false
     property bool _hasSnapshot: false
-    property bool _initialized: false
+    property string _lastSnapshot: ""
+    property string _rxBuf: ""
+    property bool _rxDropping: false
+    property bool _reconnectImmediately: false
     property bool _destroying: false
 
+    onSocketPathChanged: {
+        if (_loaded && !_destroying) {
+            _backoffIndex = 0;
+            connectNow();
+        }
+    }
+
     function isPending(key: string): bool {
-        return Boolean(_pending.__all__ || (key && _pending[key]));
+        return _busyAll || (typeof key === "string" && key !== "" && _pendingSet.has(key));
     }
 
     function dismiss(key: string): void {
         if (typeof key !== "string" || key === "")
             return;
-        sendAction({ op: "dismissReminder", key: key }, key);
+        sendAction({ op: "dismissReminder", key: key }, key, false);
     }
 
     function snooze(key: string, minutes: int): void {
         if (typeof key !== "string" || key === "" || !Number.isInteger(minutes) || minutes < 1)
             return;
-        sendAction({ op: "snoozeReminder", key: key, minutes: minutes }, key);
+        sendAction({ op: "snoozeReminder", key: key, minutes: minutes }, key, false);
     }
 
     function normalizeKeys(keys: var): var {
         if (keys === undefined || keys === null)
             return null;
-        if (typeof keys !== "object" || typeof keys.length !== "number")
+        if (!Array.isArray(keys))
             return [];
         const out = [];
         for (let i = 0; i < keys.length; i++) {
@@ -74,35 +92,42 @@ Singleton {
         return out;
     }
 
-    function dismissAll(keys: var): void {
+    function sendBulk(basePayload: var, keys: var): void {
+        if (_destroying || !_connected || socket.connected !== true || _busyAll)
+            return;
         const list = normalizeKeys(keys);
         if (list !== null && list.length === 0)
             return;
-        const payload = list === null ? { op: "dismissAllReminders" } : { op: "dismissAllReminders", keys: list };
-        sendAction(payload, "__all__");
+        if (list === null) {
+            enqueueAction(basePayload, "", true);
+            return;
+        }
+        for (let i = 0; i < list.length; i += 200) {
+            if (_destroying || !_connected || socket.connected !== true)
+                break;
+            enqueueAction(Object.assign({}, basePayload, { keys: list.slice(i, i + 200) }), "", true);
+        }
+    }
+
+    function dismissAll(keys: var): void {
+        sendBulk({ op: "dismissAllReminders" }, keys);
     }
 
     function snoozeAll(minutes: int, keys: var): void {
         if (!Number.isInteger(minutes) || minutes < 1)
             return;
-        const list = normalizeKeys(keys);
-        if (list !== null && list.length === 0)
-            return;
-        const payload = list === null
-            ? { op: "snoozeAllReminders", minutes: minutes }
-            : { op: "snoozeAllReminders", minutes: minutes, keys: list };
-        sendAction(payload, "__all__");
+        sendBulk({ op: "snoozeAllReminders", minutes: minutes }, keys);
     }
 
     function open(key: string): void {
-        if (typeof key !== "string" || key === "" || !_connected || _pending[key] || _pending.__all__)
+        if (_destroying || typeof key !== "string" || key === "" || !_connected || socket.connected !== true || _busyAll || _pendingSet.has(key))
             return;
         Compositor.showAppWindow("org.mozilla.Thunderbird");
-        sendAction({ op: "openReminder", key: key }, key);
+        sendAction({ op: "openReminder", key: key }, key, false);
     }
 
     function isSafeUrl(url: var): bool {
-        return typeof url === "string" && /^https?:\/\//i.test(url) && !/[\x00-\x1f\x7f]/.test(url);
+        return typeof url === "string" && /^https?:\/\/[^\s\x00-\x1f\x7f-\x9f]+$/i.test(url);
     }
 
     function openUrl(url: string): void {
@@ -112,47 +137,75 @@ Singleton {
         }
     }
 
+    function setTucked(keys: var, save: bool): void {
+        _tuckedKeys = keys;
+        const next = new Set();
+        for (let i = 0; i < keys.length; i++)
+            next.add(keys[i]);
+        _tuckedSet = next;
+        if (save && _loaded)
+            persist.tucked = JSON.stringify(_tuckedKeys);
+    }
+
+    function rebuildPopups(): void {
+        const next = [];
+        for (let i = 0; i < _active.length; i++) {
+            const r = _active[i];
+            if (!_tuckedSet.has(r.key))
+                next.push(r);
+        }
+        if (next.length === _popups.length) {
+            let same = true;
+            for (let i = 0; i < next.length; i++) {
+                if (next[i] !== _popups[i]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same)
+                return;
+        }
+        _popups = next;
+    }
+
     function tuck(key: string): void {
-        if (typeof key !== "string" || key === "" || _tuckedKeys.includes(key))
+        if (typeof key !== "string" || key === "" || _tuckedSet.has(key))
             return;
-        _tuckedKeys = [..._tuckedKeys, key];
-        saveTucked();
+        setTucked([..._tuckedKeys, key], true);
+        rebuildPopups();
     }
 
     function tuckAll(): void {
         const next = [..._tuckedKeys];
         let changed = false;
-        for (const r of _active) {
-            if (!next.includes(r.key)) {
-                next.push(r.key);
+        for (let i = 0; i < _active.length; i++) {
+            const k = _active[i].key;
+            if (!_tuckedSet.has(k)) {
+                next.push(k);
                 changed = true;
             }
         }
         if (changed) {
-            _tuckedKeys = next;
-            saveTucked();
+            setTucked(next, true);
+            rebuildPopups();
         }
     }
 
     function clearError(): void {
-        _lastError = "";
-    }
-
-    function saveTucked(): void {
-        if (_loaded)
-            persist.tucked = JSON.stringify(_tuckedKeys);
+        if (_lastError !== "")
+            _lastError = "";
     }
 
     function mergeKeys(a: var, b: var): var {
-        const seen = {};
+        const seen = new Set();
         const out = [];
         for (const list of [a, b]) {
-            if (!list || typeof list !== "object" || typeof list.length !== "number")
+            if (!Array.isArray(list))
                 continue;
             for (let i = 0; i < list.length; i++) {
                 const k = list[i];
-                if (typeof k === "string" && k !== "" && !seen[k]) {
-                    seen[k] = true;
+                if (typeof k === "string" && k !== "" && !seen.has(k)) {
+                    seen.add(k);
                     out.push(k);
                 }
             }
@@ -160,32 +213,151 @@ Singleton {
         return out;
     }
 
+    function recomputePending(): void {
+        const next = new Set();
+        let bulk = false;
+        _inFlight.forEach(entry => {
+            if (entry.isBulk)
+                bulk = true;
+            else if (entry.key !== "")
+                next.add(entry.key);
+        });
+        if (_busyAll !== bulk)
+            _busyAll = bulk;
+        let same = next.size === _pendingSet.size;
+        if (same) {
+            next.forEach(k => {
+                if (!_pendingSet.has(k))
+                    same = false;
+            });
+        }
+        if (!same)
+            _pendingSet = next;
+    }
+
+    function syncActionTimeout(): void {
+        if (_destroying || _inFlight.size === 0) {
+            if (actionTimeoutTimer.running)
+                actionTimeoutTimer.stop();
+            return;
+        }
+        let earliest = Infinity;
+        _inFlight.forEach(entry => {
+            if (entry.deadline < earliest)
+                earliest = entry.deadline;
+        });
+        actionTimeoutTimer.interval = Math.max(10, earliest - Date.now());
+        actionTimeoutTimer.restart();
+    }
+
+    function expireInFlight(): void {
+        if (_destroying || _inFlight.size === 0)
+            return;
+        const now = Date.now();
+        const expired = [];
+        _inFlight.forEach((entry, id) => {
+            if (entry.deadline <= now)
+                expired.push(id);
+        });
+        if (expired.length > 0) {
+            for (let i = 0; i < expired.length; i++)
+                _inFlight.delete(expired[i]);
+            recomputePending();
+            _lastError = "Thunderbird did not answer in time";
+        }
+        syncActionTimeout();
+    }
+
+    function scheduleReconnect(): void {
+        if (_destroying || !socketPath || _reconnectImmediately || reconnect.running)
+            return;
+        const idx = Math.min(_backoffIndex, _backoffMs.length - 1);
+        reconnect.interval = _backoffMs[idx];
+        if (_backoffIndex < _backoffMs.length - 1)
+            _backoffIndex++;
+        reconnect.start();
+    }
+
     function connectNow(): void {
-        if (_destroying || !socketPath) {
+        if (reconnect.running)
             reconnect.stop();
+        if (_destroying || !socketPath) {
+            _reconnectImmediately = false;
+            if (socket.connected)
+                socket.connected = false;
+            return;
+        }
+        if (socket.connected) {
+            _reconnectImmediately = true;
             socket.connected = false;
             return;
         }
-        reconnect.stop();
-        socket.connected = false;
+        _reconnectImmediately = false;
+        socket.path = socketPath;
         socket.connected = true;
     }
 
-    function sendAction(payload: var, scopeKey: string): void {
-        if (!_connected || !scopeKey || _pending[scopeKey] || _pending.__all__)
-            return;
+    function enqueueAction(payload: var, key: string, isBulk: bool): void {
         const id = ++_nextReqId;
-        _inFlight = Object.assign({}, _inFlight, { [id]: scopeKey });
-        _pending = Object.assign({}, _pending, { [scopeKey]: true });
-        _lastError = "";
+        _inFlight.set(id, { key: isBulk ? "" : key, isBulk: isBulk, deadline: Date.now() + actionTimeoutMs });
+        recomputePending();
+        if (_lastError !== "")
+            _lastError = "";
         socket.write(JSON.stringify(Object.assign({ id: id }, payload)) + "\n");
         socket.flush();
+        syncActionTimeout();
+    }
+
+    function sendAction(payload: var, key: string, isBulk: bool): void {
+        if (_destroying || !_connected || socket.connected !== true)
+            return;
+        if (isBulk ? _busyAll : (!key || _busyAll || _pendingSet.has(key)))
+            return;
+        enqueueAction(payload, key, isBulk);
+    }
+
+    function handleChunk(data: string): void {
+        if (_destroying || _rxDropping || !socket.connected || !data)
+            return;
+        let start = 0;
+        while (start < data.length) {
+            const nl = data.indexOf("\n", start);
+            if (nl === -1) {
+                const tail = data.slice(start);
+                if (_rxBuf.length + tail.length > _maxLineBytes) {
+                    _rxBuf = "";
+                    _rxDropping = true;
+                    socket.connected = false;
+                    return;
+                }
+                _rxBuf += tail;
+                return;
+            }
+            if (_rxBuf.length + (nl - start) > _maxLineBytes) {
+                _rxBuf = "";
+                _rxDropping = true;
+                socket.connected = false;
+                return;
+            }
+            const line = _rxBuf + data.slice(start, nl);
+            _rxBuf = "";
+            start = nl + 1;
+            handleLine(line);
+            if (_destroying || _rxDropping || !socket.connected)
+                return;
+        }
     }
 
     function handleLine(line: string): void {
         const trimmed = line.trim();
         if (!trimmed)
             return;
+        if (_hasSnapshot && trimmed === _lastSnapshot) {
+            _backoffIndex = 0;
+            if (_lastError !== "")
+                _lastError = "";
+            return;
+        }
         let msg = null;
         try {
             msg = JSON.parse(trimmed);
@@ -198,11 +370,11 @@ Singleton {
             if (!Array.isArray(msg.reminders))
                 return;
             const items = [];
-            const activeKeys = {};
+            const activeKeys = new Set();
             for (const r of msg.reminders) {
-                if (!r || typeof r.key !== "string" || r.key === "")
+                if (!r || typeof r.key !== "string" || r.key === "" || activeKeys.has(r.key))
                     continue;
-                activeKeys[r.key] = true;
+                activeKeys.add(r.key);
                 items.push({
                     key: r.key,
                     title: typeof r.title === "string" ? r.title : "",
@@ -222,30 +394,26 @@ Singleton {
                 _defaultSnoozeMinutes = msg.defaultSnoozeMinutes;
             if (Number.isInteger(msg.maxSnoozeMonths) && msg.maxSnoozeMonths >= 1)
                 _maxSnoozeMonths = msg.maxSnoozeMonths;
-            _lastError = "";
+            _backoffIndex = 0;
+            _lastSnapshot = trimmed;
+            if (_lastError !== "")
+                _lastError = "";
             _hasSnapshot = true;
             _active = items;
             if (_loaded) {
-                const kept = _tuckedKeys.filter(k => !!activeKeys[k]);
-                if (kept.length !== _tuckedKeys.length) {
-                    _tuckedKeys = kept;
-                    saveTucked();
-                }
+                const kept = _tuckedKeys.filter(k => activeKeys.has(k));
+                if (kept.length !== _tuckedKeys.length)
+                    setTucked(kept, true);
             }
+            rebuildPopups();
             return;
         }
         if (msg.kind === "reply") {
-            if (msg.id !== undefined && msg.id !== null && Object.prototype.hasOwnProperty.call(_inFlight, msg.id)) {
-                const scopeKey = _inFlight[msg.id];
-                const nextFlight = Object.assign({}, _inFlight);
-                delete nextFlight[msg.id];
-                _inFlight = nextFlight;
-                if (!Object.keys(nextFlight).some(k => nextFlight[k] === scopeKey)) {
-                    const nextPending = Object.assign({}, _pending);
-                    delete nextPending[scopeKey];
-                    _pending = nextPending;
-                }
-            }
+            if (!Number.isInteger(msg.id) || !_inFlight.has(msg.id))
+                return;
+            _inFlight.delete(msg.id);
+            syncActionTimeout();
+            recomputePending();
             if (!msg.ok)
                 _lastError = typeof msg.error === "string" && msg.error ? msg.error : "Action failed";
         }
@@ -253,32 +421,65 @@ Singleton {
 
     Socket {
         id: socket
-        path: root.socketPath
         connected: false
         parser: SplitParser {
-            onRead: line => root.handleLine(line)
-        }
-        onPathChanged: {
-            if (root._initialized)
-                root.connectNow();
+            // Délimiteur vide sous Quickshell 0.3.2 pour borner une ligne sans '\n' ;
+            // repose sur le JSON ASCII de bridge.py (`ensure_ascii=True`), chaque bloc étant décodé UTF-8 séparément.
+            splitMarker: ""
+            onRead: data => root.handleChunk(data)
         }
         onConnectedChanged: {
-            root._connected = socket.connected === true;
-            if (socket.connected) {
-                reconnect.stop();
+            if (root._destroying)
+                return;
+            const nowConnected = socket.connected === true;
+            root._rxBuf = "";
+            root._rxDropping = false;
+            if (nowConnected) {
+                if (socket.path !== root.socketPath) {
+                    root._reconnectImmediately = root.socketPath !== "";
+                    socket.connected = false;
+                    return;
+                }
+                if (!root._connected)
+                    root._connected = true;
+                if (reconnect.running)
+                    reconnect.stop();
                 socket.write(JSON.stringify({ op: "subscribeReminders" }) + "\n");
                 socket.flush();
-            } else {
-                root._active = [];
-                root._pending = ({});
-                root._inFlight = ({});
-                if (root.socketPath !== "" && !root._destroying)
-                    reconnect.restart();
+                return;
             }
+            if (root._connected)
+                root._connected = false;
+            root._hasSnapshot = false;
+            root._lastSnapshot = "";
+            if (root._lastError !== "")
+                root._lastError = "";
+            if (root._active.length > 0) {
+                root._active = [];
+                root.rebuildPopups();
+            }
+            if (root._inFlight.size > 0)
+                root._inFlight.clear();
+            if (actionTimeoutTimer.running)
+                actionTimeoutTimer.stop();
+            if (root._pendingSet.size > 0)
+                root._pendingSet = new Set();
+            if (root._busyAll)
+                root._busyAll = false;
+            const immediate = root._reconnectImmediately;
+            root._reconnectImmediately = false;
+            if (immediate && root.socketPath !== "")
+                Qt.callLater(root.connectNow);
+            else if (root.socketPath !== "")
+                root.scheduleReconnect();
         }
         onError: {
-            if (!socket.connected && root.socketPath !== "" && !root._destroying)
-                reconnect.restart();
+            if (root._destroying || socket.connected === true || root.socketPath === "")
+                return;
+            root._rxBuf = "";
+            root._rxDropping = false;
+            if (!root._reconnectImmediately)
+                root.scheduleReconnect();
         }
     }
 
@@ -288,28 +489,27 @@ Singleton {
         onTriggered: root.connectNow()
     }
 
+    Timer {
+        id: actionTimeoutTimer
+        onTriggered: root.expireInFlight()
+    }
+
     PersistentProperties {
         id: persist
         reloadableId: "reminders"
         property string tucked: "[]"
-        property bool ready: false
 
         onLoaded: {
             let parsed = [];
             try {
                 parsed = JSON.parse(tucked);
             } catch (e) {}
-            let merged = root.mergeKeys(parsed, root._tuckedKeys);
-            if (root._hasSnapshot) {
-                const activeKeys = {};
-                for (const r of root._active)
-                    activeKeys[r.key] = true;
-                merged = merged.filter(k => !!activeKeys[k]);
-            }
-            root._tuckedKeys = merged;
+            const merged = root.mergeKeys(parsed, root._tuckedKeys);
             root._loaded = true;
-            ready = true;
-            root.saveTucked();
+            root.setTucked(merged, true);
+            root.rebuildPopups();
+            root._backoffIndex = 0;
+            root.connectNow();
         }
     }
 
@@ -331,14 +531,10 @@ Singleton {
         }
     }
 
-    Component.onCompleted: {
-        _initialized = true;
-        connectNow();
-    }
-
     Component.onDestruction: {
         _destroying = true;
         reconnect.stop();
+        actionTimeoutTimer.stop();
         socket.connected = false;
     }
 }
