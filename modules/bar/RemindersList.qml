@@ -1,0 +1,339 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic as Controls
+import Quickshell
+import qs.config
+import qs.services
+
+// Liste groupée des rappels calendrier Thunderbird (partagée entre popup et panneau de la cloche).
+ColumnLayout {
+    id: root
+
+    property var items: []
+    property bool showClose: false
+    property real maxListHeight: Theme.panel.maxListHeight
+    property real now: 0
+    property string openPicker: ""
+    readonly property bool expanded: openPicker !== ""
+    readonly property bool editing: expanded
+
+    property real localNow: Date.now()
+    readonly property real clock: now > 0 ? now : localNow
+
+    signal closeRequested()
+    signal opened()
+
+    function closePicker(): void {
+        openPicker = "";
+    }
+
+    function parseDate(s: string, allDay: bool): var {
+        if (!s)
+            return null;
+        const d = new Date(allDay && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s + "T00:00" : s);
+        return isNaN(d.getTime()) ? null : d;
+    }
+
+    function dayDiff(d: date, nowMs: real): int {
+        const nowDate = new Date(nowMs);
+        const todayMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+        const targetMs = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        return Math.round((targetMs - todayMs) / 86400000);
+    }
+
+    function dayLabel(d: date, nowMs: real): string {
+        const diff = dayDiff(d, nowMs);
+        if (diff === 0)
+            return "Today";
+        if (diff === 1)
+            return "Tomorrow";
+        if (diff === -1)
+            return "Yesterday";
+        return Qt.formatDate(d, "d MMM");
+    }
+
+    function relativeLabel(d: date, nowMs: real): string {
+        const diffMin = Math.round((d.getTime() - nowMs) / 60000);
+        if (diffMin === 0)
+            return "now";
+        if (diffMin > 0 && diffMin < 60)
+            return `in ${diffMin} min`;
+        if (diffMin >= 60 && (dayDiff(d, nowMs) === 0 || diffMin < 12 * 60)) {
+            const h = Math.floor(diffMin / 60);
+            const m = diffMin % 60;
+            return m > 0 ? `in ${h}h ${m}m` : `in ${h}h`;
+        }
+        if (diffMin < 0 && diffMin > -60)
+            return `${-diffMin} min ago`;
+        return dayLabel(d, nowMs);
+    }
+
+    function formatSchedule(item: var, nowMs: real): string {
+        if (!item)
+            return "";
+        if (item.allDay) {
+            const s = parseDate(item.start || item.alarmTime, true);
+            if (!s)
+                return "";
+            const day = dayLabel(s, nowMs);
+            return item.isTodo ? `Due ${day} · All day` : `All day · ${day}`;
+        }
+        const start = parseDate(item.start, false);
+        const end = parseDate(item.end, false);
+        const alarm = parseDate(item.alarmTime, false);
+        const ref = start || end || alarm;
+        if (!ref)
+            return "";
+        const hasRange = Boolean(start && end && end.getTime() > start.getTime());
+        const timeStr = hasRange ? `${Qt.formatTime(start, "HH:mm")}–${Qt.formatTime(end, "HH:mm")}` : Qt.formatTime(ref, "HH:mm");
+        const rel = relativeLabel(ref, nowMs);
+        return `${item.isTodo && !hasRange ? "Due " : ""}${timeStr} · ${rel}`;
+    }
+
+    spacing: Theme.panel.spacing
+
+    onItemsChanged: {
+        if (openPicker === "")
+            return;
+        if (openPicker === "__all__") {
+            if (items.length <= 1 || !items.some(r => r.canSnooze))
+                openPicker = "";
+        } else if (!items.some(r => r.key === openPicker && r.canSnooze)) {
+            openPicker = "";
+        }
+    }
+
+    Timer {
+        running: root.visible && (QsWindow.window?.visible ?? true) && root.now <= 0
+        interval: 30000
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: root.localNow = Date.now()
+    }
+
+    TextMetrics {
+        id: titleMetrics
+        text: "Ay"
+        font.family: Theme.font.text
+        font.pixelSize: Theme.panel.smallFontSize
+        font.bold: true
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Theme.panel.spacing
+
+        PanelSection {
+            text: root.items.length > 1 ? `Reminders · ${root.items.length}` : "Reminders"
+            color: Theme.panel.title
+            font.bold: true
+        }
+
+        GlyphButton {
+            visible: root.showClose
+            size: Theme.panel.iconSize
+            glyphSize: Theme.panel.smallFontSize
+            glyph: Theme.icon.close
+            glyphColor: Theme.panel.secondaryText
+            glyphHoverColor: Theme.panel.text
+            hoverColor: Theme.panel.buttonHover
+            onClicked: root.closeRequested()
+        }
+    }
+
+    Flickable {
+        id: listFlick
+        Layout.fillWidth: true
+        Layout.preferredHeight: Math.min(rows.implicitHeight, root.maxListHeight)
+        contentHeight: rows.implicitHeight
+        clip: true
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+
+        Controls.ScrollBar.vertical: Controls.ScrollBar {
+            id: scrollbar
+            visible: listFlick.contentHeight > listFlick.height && listFlick.height > 0
+            policy: Controls.ScrollBar.AlwaysOn
+            implicitWidth: Theme.notificationCentre.scrollbarWidth
+            padding: Theme.notificationCentre.scrollbarInset
+            minimumSize: Math.min(1, Theme.notificationCentre.scrollbarMinLength / Math.max(1, availableHeight))
+            hoverEnabled: true
+            background: null
+            contentItem: Rectangle {
+                radius: width / 2
+                color: scrollbar.hovered || scrollbar.pressed
+                    ? Theme.notificationCentre.scrollbarHover : Theme.notificationCentre.scrollbar
+            }
+        }
+
+        ColumnLayout {
+            id: rows
+            width: listFlick.width - (scrollbar.visible ? Theme.notificationCentre.scrollbarWidth : 0)
+            spacing: Theme.panel.spacing
+
+            Repeater {
+                model: ScriptModel {
+                    values: root.items
+                    objectProp: "key"
+                }
+
+                RowLayout {
+                    id: row
+
+                    required property var modelData
+                    readonly property var r: modelData
+                    readonly property bool rowBusy: Reminders.isPending(r?.key ?? "")
+
+                    Layout.fillWidth: true
+                    spacing: Theme.calendar.spacing
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: Math.max(0, Math.floor((titleMetrics.height - Theme.calendar.eventDot) / 2))
+                        implicitWidth: Theme.calendar.eventDot
+                        implicitHeight: Theme.calendar.eventDot
+                        radius: Theme.calendar.eventDot / 2
+                        color: Theme.calendar.calendars[Math.max(0, row.r.calendar) % Theme.calendar.calendars.length]
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Math.floor(Theme.panel.spacing / 2)
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: row.r.title
+                            textFormat: Text.PlainText
+                            font.family: Theme.font.text
+                            font.pixelSize: Theme.panel.smallFontSize
+                            font.bold: true
+                            color: Theme.panel.text
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.formatSchedule(row.r, root.clock)
+                            textFormat: Text.PlainText
+                            font.family: Theme.font.text
+                            font.pixelSize: Theme.panel.smallFontSize
+                            font.features: { "tnum": 1 }
+                            color: Theme.panel.secondaryText
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            visible: row.r.location !== ""
+                            Layout.fillWidth: true
+                            text: row.r.location
+                            textFormat: Text.PlainText
+                            font.family: Theme.font.text
+                            font.pixelSize: Theme.panel.smallFontSize
+                            color: row.r.locationUrl !== "" ? Theme.panel.accent : Theme.panel.secondaryText
+                            elide: Text.ElideRight
+
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: row.r.locationUrl !== ""
+                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onClicked: Reminders.openUrl(row.r.locationUrl)
+                            }
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.topMargin: Math.floor(Theme.panel.spacing / 2)
+                            spacing: Theme.panel.spacing
+
+                            PanelButton {
+                                text: "Snooze"
+                                enabled: row.r.canSnooze && !row.rowBusy
+                                checked: root.openPicker === row.r.key
+                                onClicked: root.openPicker = (root.openPicker === row.r.key ? "" : row.r.key)
+                            }
+
+                            PanelButton {
+                                text: "Dismiss"
+                                enabled: !row.rowBusy
+                                onClicked: Reminders.dismiss(row.r.key)
+                            }
+
+                            PanelButton {
+                                text: "Details"
+                                enabled: !row.rowBusy
+                                onClicked: {
+                                    Reminders.open(row.r.key);
+                                    root.opened();
+                                }
+                            }
+                        }
+
+                        SnoozePicker {
+                            Layout.fillWidth: true
+                            Layout.topMargin: Math.floor(Theme.panel.spacing / 2)
+                            visible: root.openPicker === row.r.key
+                            enabled: row.r.canSnooze && !row.rowBusy
+                            defaultMinutes: Reminders.defaultSnoozeMinutes
+                            onPicked: minutes => Reminders.snooze(row.r.key, minutes)
+                            onCancelled: root.closePicker()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    PanelSection {
+        visible: root.items.some(r => !r.canSnooze)
+        text: "Read-only calendar · snooze unavailable"
+        wrapMode: Text.WordWrap
+    }
+
+    Rectangle {
+        visible: root.items.length > 1
+        Layout.fillWidth: true
+        implicitHeight: Theme.panel.border
+        color: Theme.panel.borderColor
+    }
+
+    RowLayout {
+        visible: root.items.length > 1
+        Layout.fillWidth: true
+        spacing: Theme.panel.spacing
+
+        PanelButton {
+            text: "Snooze all"
+            enabled: root.items.some(r => r.canSnooze) && !Reminders.busyAll
+            checked: root.openPicker === "__all__"
+            onClicked: root.openPicker = (root.openPicker === "__all__" ? "" : "__all__")
+        }
+
+        PanelButton {
+            text: "Dismiss all"
+            enabled: !Reminders.busyAll
+            onClicked: Reminders.dismissAll(root.items.map(r => r.key))
+        }
+    }
+
+    SnoozePicker {
+        Layout.fillWidth: true
+        visible: root.items.length > 1 && root.openPicker === "__all__"
+        enabled: root.items.some(r => r.canSnooze) && !Reminders.busyAll
+        defaultMinutes: Reminders.defaultSnoozeMinutes
+        onPicked: minutes => Reminders.snoozeAll(minutes, root.items.map(r => r.key))
+        onCancelled: root.closePicker()
+    }
+
+    Text {
+        visible: Reminders.lastError !== ""
+        Layout.fillWidth: true
+        text: Reminders.lastError
+        textFormat: Text.PlainText
+        color: Theme.panel.warning
+        font.family: Theme.font.text
+        font.pixelSize: Theme.panel.smallFontSize
+        wrapMode: Text.WordWrap
+    }
+}

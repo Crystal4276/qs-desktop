@@ -16,14 +16,18 @@ Panel {
     title: "Notifications"
     hasSwitch: true
     switchChecked: !Notifs.doNotDisturb
+    holdOpen: remindersList.expanded
     onSwitchToggled: checked => Notifs.setDoNotDisturb(!checked)
 
     // Pas après un simple aperçu au survol de la cloche (Panel.qml, `wasPinned`).
     onVisibleChanged: {
         if (visible)
             historyList.contentY = historyList.originY;
-        if (!visible && wasPinned)
-            Notifs.markSeen();
+        if (!visible) {
+            remindersList.closePicker();
+            if (wasPinned)
+                Notifs.markSeen();
+        }
     }
 
     // Heure relative des lignes : rafraîchie toutes les 30 s, panneau ouvert.
@@ -47,6 +51,21 @@ Panel {
             spacing: Theme.panel.spacing
 
             // Commandes fixes pendant le défilement de l'historique.
+            PanelCard {
+                visible: Reminders.active.length > 0
+
+                RemindersList {
+                    id: remindersList
+                    Layout.fillWidth: true
+                    items: Reminders.active
+                    showClose: false
+                    now: root.now
+                    maxListHeight: Math.min(Theme.panel.maxListHeight,
+                        Math.max(Theme.notification.iconSize, Math.floor(root.availableContentHeight / 3)))
+                    onOpened: root.close()
+                }
+            }
+
             MediaCard {}
 
             AgentUsageCard {
@@ -78,7 +97,8 @@ Panel {
             id: historyList
             visible: Notifs.history.length > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(contentHeight, Math.max(0,
+            Layout.preferredHeight: Math.min(contentHeight, Math.max(
+                Reminders.active.length > 0 ? Math.floor(Theme.panel.maxListHeight / 2) : 0,
                 root.availableContentHeight - controls.implicitHeight - Theme.panel.spacing))
             contentHeight: list.implicitHeight
             clip: true

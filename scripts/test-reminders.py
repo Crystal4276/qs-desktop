@@ -95,6 +95,324 @@ ShellRoot {
 }
 """
 
+UI_SHELL_QML = """import QtQuick
+import QtTest
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+import qs.config
+import qs.services
+import qs.modules.bar
+import qs.modules.notifications
+
+ShellRoot {
+    readonly property var background: [Settings, Reminders, Notifs]
+
+    PanelWindow {
+        id: bar
+        anchors { top: true; left: true; right: true }
+        implicitHeight: Theme.bar.exclusiveZone
+        exclusiveZone: height
+
+        TrayButton {
+            id: bellButton
+            x: 600
+            y: 10
+            icon: Notifs.doNotDisturb ? "notification-disabled"
+                : (Notifs.unseen || Reminders.active.length > 0) ? "notification-active" : "notification-inactive"
+            panel: panel
+            panelButtons: Qt.LeftButton
+            onOtherPressed: Notifs.setDoNotDisturb(!Notifs.doNotDisturb)
+        }
+    }
+
+    NotificationPopups {
+        id: popups
+    }
+
+    NotificationsPanel {
+        id: panel
+    }
+
+    TestCase {
+        id: events
+        parent: popups.contentItem
+        when: false
+    }
+
+    function isVisible(node: var, stopAt: var): bool {
+        for (let cur = node; cur; cur = cur.parent) {
+            if (cur.visible === false)
+                return false;
+            if (cur === stopAt)
+                break;
+        }
+        return true;
+    }
+
+    function walk(node: var, stopAt: var, pred: var, out: var): void {
+        if (!node)
+            return;
+        if (pred(node))
+            out.push(node);
+        const kids = node.children || [];
+        for (let i = 0; i < kids.length; i++)
+            walk(kids[i], stopAt, pred, out);
+    }
+
+    function findVisible(rootItem: var, pred: var): var {
+        const out = [];
+        walk(rootItem, rootItem, n => isVisible(n, rootItem) && pred(n), out);
+        return out;
+    }
+
+    function typeName(n: var): string {
+        return String(n);
+    }
+
+    function findRemindersList(rootItem: var): var {
+        return findVisible(rootItem, n => typeName(n).startsWith("RemindersList"))[0] ?? null;
+    }
+
+    function findAnyRemindersList(rootItem: var): var {
+        const out = [];
+        walk(rootItem, rootItem, n => typeName(n).startsWith("RemindersList"), out);
+        return out[0] ?? null;
+    }
+
+    function findReminderPopup(): var {
+        return findVisible(popups.contentItem, n => n.border !== undefined && n.border.color == Theme.notification.frameCritical)[0] ?? null;
+    }
+
+    function findButtons(rootItem: var, label: string): var {
+        return findVisible(rootItem, n => typeName(n).startsWith("PanelButton") && n.text === label);
+    }
+
+    function findTexts(rootItem: var): var {
+        return findVisible(rootItem, n => (n instanceof Text) && !(n.parent instanceof PanelButton));
+    }
+
+    function findField(rootItem: var): var {
+        return findVisible(rootItem, n => typeName(n).startsWith("PanelField"))[0] ?? null;
+    }
+
+    function findCloseButton(rootItem: var): var {
+        return findVisible(rootItem, n => typeName(n).startsWith("GlyphButton") && n.glyph === Theme.icon.close)[0] ?? null;
+    }
+
+    function surfaceRoot(which: string): var {
+        return which === "panel" ? panel.frameItem : popups.contentItem;
+    }
+
+    function kbMode(): string {
+        const k = popups.WlrLayershell.keyboardFocus;
+        if (k === WlrKeyboardFocus.OnDemand)
+            return "OnDemand";
+        if (k === WlrKeyboardFocus.Exclusive)
+            return "Exclusive";
+        return "None";
+    }
+
+    IpcHandler {
+        target: "reminder-test"
+
+        function setLocked(on: bool): void {
+            Session.lockActive = on;
+        }
+
+        function setDnd(on: bool): void {
+            Notifs.setDoNotDisturb(on);
+        }
+
+        function setMedia(on: bool): void {
+            Media.player = on ? {
+                trackTitle: "Example track",
+                trackArtist: "Artist",
+                trackAlbum: "Album",
+                isPlaying: false,
+                canGoPrevious: false,
+                canTogglePlaying: false,
+                canGoNext: false,
+                canSeek: false,
+                position: 0
+            } : null;
+        }
+
+        function fillHistory(n: int): void {
+            Notifs.clearHistory();
+            for (let i = 0; i < n; i++) {
+                Notifs.archive({
+                    summary: "Message " + i,
+                    appName: "Test",
+                    body: "A notification body line to measure scroll height.",
+                    icon: "dialog-information",
+                    timestamp: Date.now()
+                }, false);
+            }
+        }
+
+        function clearHistory(): void {
+            Notifs.clearHistory();
+        }
+
+        function openPanel(): void {
+            if (!panel.visible)
+                panel.toggle(bellButton, Qt.LeftButton);
+        }
+
+        function closePanel(): void {
+            panel.close();
+        }
+
+        function tuck(key: string): void {
+            Reminders.tuck(key);
+        }
+
+        function clickButton(which: string, label: string, idx: int): bool {
+            const rootItem = surfaceRoot(which);
+            const btns = findButtons(rootItem, label);
+            if (idx < 0 || idx >= btns.length)
+                return false;
+            events.parent = rootItem;
+            events.mouseClick(btns[idx]);
+            return true;
+        }
+
+        function clickClosePopup(): bool {
+            const btn = findCloseButton(popups.contentItem);
+            if (!btn)
+                return false;
+            events.parent = popups.contentItem;
+            events.mouseClick(btn);
+            return true;
+        }
+
+        function clickLocation(which: string, substring: string): bool {
+            const rootItem = surfaceRoot(which);
+            const items = findTexts(rootItem).filter(t => t.text.indexOf(substring) !== -1);
+            if (items.length === 0)
+                return false;
+            events.parent = rootItem;
+            events.mouseClick(items[0]);
+            return true;
+        }
+
+        function setCustomAmount(which: string, val: string): bool {
+            const rootItem = surfaceRoot(which);
+            const field = findField(rootItem);
+            if (!field)
+                return false;
+            field.text = val;
+            return true;
+        }
+
+        function pressEscapeInField(which: string): bool {
+            const rootItem = surfaceRoot(which);
+            const field = findField(rootItem);
+            if (!field)
+                return false;
+            events.parent = rootItem;
+            field.focusInput();
+            events.keyClick(Qt.Key_Escape);
+            return true;
+        }
+
+        function rightClickPopup(): bool {
+            const rp = findReminderPopup();
+            if (!rp)
+                return false;
+            events.parent = popups.contentItem;
+            events.mouseClick(rp, 20, 20, Qt.RightButton);
+            return true;
+        }
+
+        function middleClickPopup(): bool {
+            const rp = findReminderPopup();
+            if (!rp)
+                return false;
+            events.parent = popups.contentItem;
+            events.mouseClick(rp, 20, 20, Qt.MiddleButton);
+            return true;
+        }
+
+        function shot(which: string, path: string): bool {
+            const target = which === "panel" ? panel.frameItem : findReminderPopup();
+            if (!target)
+                return false;
+            target.grabToImage(r => r.saveToFile(path));
+            return true;
+        }
+
+        function uiState(): string {
+            const popupList = findRemindersList(popups.contentItem);
+            const panelList = findRemindersList(panel.frameItem);
+            const anyPanelList = findAnyRemindersList(panel.frameItem);
+            const popupField = findField(popups.contentItem);
+            const panelField = findField(panel.frameItem);
+            const popupTexts = findTexts(popups.contentItem).map(t => ({
+                text: t.text,
+                plain: t.textFormat === Text.PlainText,
+                color: String(t.color)
+            }));
+            const panelTexts = panel.visible ? findTexts(panel.frameItem).map(t => ({
+                text: t.text,
+                plain: t.textFormat === Text.PlainText,
+                color: String(t.color)
+            })) : [];
+            const popupButtons = findVisible(popups.contentItem, n => typeName(n).startsWith("PanelButton")).map(b => ({
+                text: b.text,
+                enabled: b.enabled,
+                checked: b.checked
+            }));
+            const panelButtons = panel.visible ? findVisible(panel.frameItem, n => typeName(n).startsWith("PanelButton")).map(b => ({
+                text: b.text,
+                enabled: b.enabled,
+                checked: b.checked
+            })) : [];
+            const scroller = panel.frameItem ? panel.frameItem.children[0] : null;
+            const historyFlick = panel.testList ?? null;
+            return JSON.stringify({
+                screenHeight: bar.screen ? bar.screen.height : 0,
+                bellIcon: bellButton.icon,
+                dnd: Notifs.doNotDisturb,
+                notifsPopups: Notifs.popups.length,
+                notifsHistory: Notifs.history.length,
+                popupsVisible: popups.visible,
+                reminderPopupVisible: findReminderPopup() !== null,
+                keyboardFocus: kbMode(),
+                popupOpenPicker: popupList ? popupList.openPicker : "",
+                popupItemCount: popupList ? popupList.items.length : 0,
+                popupEditing: popupList ? popupList.editing : false,
+                popupFieldError: popupField ? popupField.error : false,
+                popupFieldText: popupField ? popupField.text : "",
+                popupTexts: popupTexts,
+                popupButtons: popupButtons,
+                panelVisible: panel.visible,
+                panelHoldOpen: panel.holdOpen,
+                panelCardVisible: panelList !== null,
+                panelOpenPicker: anyPanelList ? anyPanelList.openPicker : "",
+                panelItemCount: panelList ? panelList.items.length : 0,
+                panelListWidth: panelList ? panelList.width : 0,
+                panelPickerWidth: (function() {
+                    const p = findVisible(panel.frameItem, n => typeName(n).startsWith("SnoozePicker"))[0] ?? null;
+                    return p ? p.width : 0;
+                })(),
+                panelFieldError: panelField ? panelField.error : false,
+                panelTexts: panelTexts,
+                panelButtons: panelButtons,
+                historyHeight: historyFlick ? historyFlick.height : 0,
+                maxListHeight: Theme.panel.maxListHeight,
+                outerContentHeight: scroller ? scroller.contentHeight : 0,
+                outerHeight: scroller ? scroller.height : 0,
+                remindersCount: Reminders.active.length,
+                remindersPopupCount: Reminders.popups.length,
+                lastError: Reminders.lastError
+            });
+        }
+    }
+}
+"""
+
 
 class FakeReminderServer:
     """Thread-safe fake mcp-thunderbird Unix socket server."""
@@ -254,7 +572,28 @@ def wait_for(predicate, description='condition', timeout=15):
     raise AssertionError(f'Timed out waiting for {description}' + (f': {last_err}' if last_err else ''))
 
 
-def start_bench(work: Path):
+def copy_repo(dest: Path) -> None:
+    shutil.copytree(
+        REPO,
+        dest,
+        ignore=shutil.ignore_patterns('.git', '.shots', '.agents', '.codex', '.aws', '.superpowers', '__pycache__', 'qs-grub-horizon-kit.zip'),
+    )
+
+
+def stub_services(root: Path) -> None:
+    (root / 'services/Session.qml').write_text(
+        'pragma Singleton\nimport QtQuick\n'
+        'QtObject { property bool lockActive: false; property bool locked: false; signal lockRequested() }\n'
+    )
+    (root / 'services/Media.qml').write_text(
+        'pragma Singleton\nimport QtQuick\n'
+        'QtObject { property var player: null; property real length: 0; property real position: 0; '
+        'function refreshPosition() {} function previous() {} function togglePlaying() {} '
+        'function next() {} function seek(p) {} function step(s) {} }\n'
+    )
+
+
+def start_bench(work: Path, width: int = 1280, height: int = 800):
     runtime = work / 'r'
     runtime.mkdir(mode=0o700, exist_ok=True)
     bindir = work / 'bin'
@@ -302,7 +641,7 @@ def start_bench(work: Path):
         env.pop(key, None)
 
     config = work / 'sway.conf'
-    config.write_text('xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode 1280x800\n')
+    config.write_text(f'xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode {width}x{height}\n')
     sway = subprocess.Popen(
         ['sway', '-c', str(config)],
         env=env,
@@ -319,17 +658,22 @@ def start_bench(work: Path):
     return sway, env, runtime, xdg_log
 
 
-def start_qs(root: Path, env: dict, log_path: Path):
+def start_qs(root: Path, env: dict, log_path: Path, expected_target: str = 'reminder-test'):
+    bus_file = log_path.parent / f'{log_path.stem}.bus'
     bus_proc = subprocess.Popen(
-        ['dbus-run-session', '--', 'sh', '-c', 'exec qs -p "$1"', 'sh', str(root)],
+        ['dbus-run-session', '--', 'sh', '-c', 'printf "%s" "$DBUS_SESSION_BUS_ADDRESS" > "$1"; exec qs -p "$2"', 'sh', str(bus_file), str(root)],
         env=env,
         stdout=log_path.open('w'),
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
     pid = wait_for(lambda: run('pgrep', '-P', str(bus_proc.pid), 'qs'), 'qs child pid')
-    wait_for(lambda: 'target reminder-test' in run('qs', 'ipc', '--pid', pid, 'show', env=env), 'reminder-test IPC')
+    wait_for(lambda: f'target {expected_target}' in run('qs', 'ipc', '--pid', pid, 'show', env=env), f'{expected_target} IPC')
     wait_for(lambda: 'target reminders' in run('qs', 'ipc', '--pid', pid, 'show', env=env), 'reminders IPC')
+    wait_for(lambda: bus_file.exists() and bus_file.read_text().strip(), 'private D-Bus address')
+    env['DBUS_SESSION_BUS_ADDRESS'] = bus_file.read_text().strip()
+    if env['DBUS_SESSION_BUS_ADDRESS'] == os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+        raise RuntimeError('Refusing to use inherited session D-Bus')
     return bus_proc, pid
 
 
@@ -351,19 +695,39 @@ def stop_proc_group(proc):
             proc.wait(timeout=5)
 
 
-def make_reminder(key, title='Point projet', can_snooze=True, location='Room 101', location_url=''):
+def make_reminder(
+    key,
+    title='Point projet',
+    can_snooze=True,
+    location='Room 101',
+    location_url='',
+    calendar=0,
+    start_offset_min=15,
+    duration_min=30,
+    all_day=False,
+    is_todo=False,
+):
+    now_s = time.time()
+    start_dt = time.gmtime(now_s + start_offset_min * 60)
+    end_dt = time.gmtime(now_s + (start_offset_min + duration_min) * 60)
+    if all_day:
+        l_start = time.strftime('%Y-%m-%d', time.localtime(now_s + start_offset_min * 60))
+        l_end = time.strftime('%Y-%m-%d', time.localtime(now_s + (start_offset_min + 1440) * 60))
+    else:
+        l_start = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', start_dt)
+        l_end = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', end_dt)
     return {
         'key': key,
         'title': title,
-        'start': '2026-12-15T14:30:00.000Z',
-        'end': '2026-12-15T15:00:00.000Z',
-        'alarmTime': '2026-12-15T14:15:00.000Z',
-        'allDay': False,
-        'isTodo': False,
+        'start': l_start,
+        'end': l_end,
+        'alarmTime': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(now_s)),
+        'allDay': all_day,
+        'isTodo': is_todo,
         'location': location,
         'locationUrl': location_url,
-        'calendar': 0,
-        'calendarName': 'Work',
+        'calendar': calendar,
+        'calendarName': 'Work' if calendar == 0 else 'Personal',
         'canSnooze': can_snooze,
     }
 
@@ -375,12 +739,10 @@ def assert_clean_log(log_path: Path) -> None:
 
 
 def test_service_only(work: Path) -> None:
-    root = work / 'shell'
-    shutil.copytree(
-        REPO,
-        root,
-        ignore=shutil.ignore_patterns('.git', '.shots', '.agents', '.codex', '.aws', '.superpowers', '__pycache__', 'qs-grub-horizon-kit.zip'),
-    )
+    sub = work / 'svc'
+    sub.mkdir(exist_ok=True)
+    root = sub / 'shell'
+    copy_repo(root)
     (root / 'shell.qml').write_text(SERVICE_SHELL_QML)
     hostname = Path('/proc/sys/kernel/hostname').read_text().strip()
     host_file = root / 'hosts' / f'{hostname}.json'
@@ -393,28 +755,28 @@ def test_service_only(work: Path) -> None:
     decoy = None
     server = None
     try:
-        sway, base_env, runtime, xdg_log = start_bench(work)
+        sway, base_env, runtime, xdg_log = start_bench(sub)
 
         # 1. QS_TEST=1 with QS_REMINDERS_SOCKET unset must NEVER touch $XDG_RUNTIME_DIR/mcp-thunderbird.sock.
         decoy = FakeReminderServer(runtime / 'mcp-thunderbird.sock', mode='v012')
         decoy.start()
-        qs_proc, pid = start_qs(root, base_env, work / 'qs-decoy.log')
+        qs_proc, pid = start_qs(root, dict(base_env), sub / 'qs-decoy.log')
         got_sock = run('qs', 'ipc', '--pid', pid, 'call', 'reminder-test', 'settingsSocket', env=base_env)
         assert got_sock == 'mcp-thunderbird.sock', repr(got_sock)
         time.sleep(0.5)
         st = json.loads(run('qs', 'ipc', '--pid', pid, 'call', 'reminders', 'state', env=base_env))
         assert st == {'connected': False, 'count': 0, 'popupCount': 0, 'tuckedCount': 0, 'lastError': ''}, st
         assert decoy.connections == 0, f'Decoy socket received {decoy.connections} connections under QS_TEST=1'
-        assert_clean_log(work / 'qs-decoy.log')
+        assert_clean_log(sub / 'qs-decoy.log')
         stop_proc_group(qs_proc)
         qs_proc = None
         decoy.stop()
         decoy = None
 
         # 2. Start BEFORE QS_REMINDERS_SOCKET exists, then bind socket -> auto-reconnect within 4s.
-        sock_path = work / 'reminders.sock'
+        sock_path = sub / 'reminders.sock'
         env = dict(base_env, QS_REMINDERS_SOCKET=str(sock_path))
-        qs_proc, pid = start_qs(root, env, work / 'qs.log')
+        qs_proc, pid = start_qs(root, env, sub / 'qs.log')
 
         def ipc(method, *args):
             return run('qs', 'ipc', '--pid', pid, 'call', 'reminder-test', method, *map(str, args), env=env)
@@ -452,7 +814,7 @@ def test_service_only(work: Path) -> None:
         server.push_json({'kind': 'reminders', 'reminders': 'invalid'})
         time.sleep(0.2)
         assert rstate()['count'] == 2
-        assert_clean_log(work / 'qs.log')
+        assert_clean_log(sub / 'qs.log')
 
         # 4. tuckAll() -> count 2, popupCount 0, tuckedCount 2, zero dismiss/snooze sent.
         frames_before = len(server.frames)
@@ -462,12 +824,12 @@ def test_service_only(work: Path) -> None:
         assert len(server.frames) == frames_before
 
         # Real hot-reload -> old socket closes cleanly, new generation reconnects, tuckedKeys persists.
-        loaded_count = (work / 'qs.log').read_text().count('Configuration Loaded')
+        loaded_count = (sub / 'qs.log').read_text().count('Configuration Loaded')
         prev_subs = server.subscriptions
         prev_disc = server.disconnects
         qml = root / 'shell.qml'
         qml.write_text(qml.read_text() + '\n// reload\n')
-        wait_for(lambda: (work / 'qs.log').read_text().count('Configuration Loaded') > loaded_count, 'hot-reload')
+        wait_for(lambda: (sub / 'qs.log').read_text().count('Configuration Loaded') > loaded_count, 'hot-reload')
         wait_for(lambda: 'target reminder-test' in run('qs', 'ipc', '--pid', pid, 'show', env=env), 'IPC after reload')
         wait_for(lambda: server.disconnects > prev_disc, 'old socket release on reload')
         wait_for(lambda: server.subscriptions > prev_subs and svc()['connected'], 'reconnect after reload', timeout=4.5)
@@ -511,12 +873,11 @@ def test_service_only(work: Path) -> None:
         assert ipc('isPending', 'k2') == 'false'
         assert rstate()['tuckedCount'] == 1, 'tuckedCount must survive disconnect'
 
-        # Wait for one legacy 0.11.0 handshake rejecting subscribeReminders cleanly.
         wait_for(lambda: server.connections > prev_conns, 'legacy 0.11.0 reconnect attempt', timeout=4.5)
         time.sleep(0.2)
         assert rstate()['lastError'] == ''
         assert not svc()['connected']
-        assert_clean_log(work / 'qs.log')
+        assert_clean_log(sub / 'qs.log')
 
         # Switch back to v012 and wait for automatic reconnect.
         server.set_mode('v012')
@@ -543,7 +904,6 @@ def test_service_only(work: Path) -> None:
         server.push_json({'kind': 'reminders', 'reminders': [make_reminder('k2'), make_reminder('k3')]})
         wait_for(lambda: rstate()['lastError'] == '', 'next snapshot clears lastError')
 
-        # clearError()
         frame_idx = len(server.frames)
         ipc('dismiss', 'k2')
         wait_for(lambda: len(server.frames) > frame_idx, 'second dismiss sent')
@@ -613,44 +973,32 @@ def test_service_only(work: Path) -> None:
         server.push_json({'kind': 'reply', 'id': req['id'], 'ok': True, 'opened': True})
         wait_for(lambda: ipc('isPending', 'k3') == 'false', 'open reply cleared')
 
-        assert_clean_log(work / 'qs.log')
+        assert_clean_log(sub / 'qs.log')
         stop_proc_group(qs_proc)
         qs_proc = None
 
-        # 9. Full shell.qml cold startup + hot-reload verifies Reminders loads in background cleanly.
-        full_root = work / 'shell-full'
-        shutil.copytree(
-            REPO,
-            full_root,
-            ignore=shutil.ignore_patterns('.git', '.shots', '.agents', '.codex', '.aws', '.superpowers', '__pycache__', 'qs-grub-horizon-kit.zip'),
-        )
-        (full_root / 'services/Session.qml').write_text(
-            'pragma Singleton\nimport QtQuick\n'
-            'QtObject { property bool lockActive: false; property bool locked: false; signal lockRequested() }'
-        )
-        (full_root / 'services/Media.qml').write_text('pragma Singleton\nimport QtQuick\nQtObject { property var player: null; property real length: 0; property real position: 0; function refreshPosition() {} }')
+        # 9. Full shell.qml cold startup + hot-reload verifies Reminders & UI load cleanly with 0 warnings.
+        full_root = sub / 'shell-full'
+        copy_repo(full_root)
+        stub_services(full_root)
         prev_subs = server.subscriptions
-        qs_proc = subprocess.Popen(
-            ['dbus-run-session', '--', 'sh', '-c', 'exec qs -p "$1"', 'sh', str(full_root)],
-            env=env,
-            stdout=(work / 'qs-full.log').open('w'),
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-        full_pid = wait_for(lambda: run('pgrep', '-P', str(qs_proc.pid), 'qs'), 'full shell qs child pid')
-        wait_for(lambda: 'target reminders' in run('qs', 'ipc', '--pid', full_pid, 'show', env=env), 'full shell reminders IPC')
+        qs_proc, full_pid = start_qs(full_root, env, sub / 'qs-full.log', expected_target='reminders')
         wait_for(lambda: server.subscriptions > prev_subs, 'full shell connected to reminders socket', timeout=4.5)
         full_st = json.loads(run('qs', 'ipc', '--pid', full_pid, 'call', 'reminders', 'state', env=env))
         assert full_st['connected'] is True and full_st['lastError'] == '', full_st
-        loaded_full = (work / 'qs-full.log').read_text().count('Configuration Loaded')
+        server.push_json(snap1)
+        wait_for(lambda: json.loads(run('qs', 'ipc', '--pid', full_pid, 'call', 'reminders', 'state', env=env))['popupCount'] == 2, 'full shell displays 2 reminders')
+        loaded_full = (sub / 'qs-full.log').read_text().count('Configuration Loaded')
         full_qml = full_root / 'shell.qml'
         full_qml.write_text(full_qml.read_text() + '\n// full reload\n')
-        wait_for(lambda: (work / 'qs-full.log').read_text().count('Configuration Loaded') > loaded_full, 'full shell hot-reload')
+        wait_for(lambda: (sub / 'qs-full.log').read_text().count('Configuration Loaded') > loaded_full, 'full shell hot-reload')
         wait_for(lambda: 'target reminders' in run('qs', 'ipc', '--pid', full_pid, 'show', env=env), 'full shell IPC after reload')
+        server.push_json(snap1)
+        wait_for(lambda: json.loads(run('qs', 'ipc', '--pid', full_pid, 'call', 'reminders', 'state', env=env))['popupCount'] == 2, 'full shell restores 2 reminders after reload')
         time.sleep(0.25)
-        full_log = (work / 'qs-full.log').read_text()
+        full_log = (sub / 'qs-full.log').read_text()
         full_bad = re.findall(
-            r'^.*(?:Failed to load|TypeError|ReferenceError|[Bb]inding loop|(?:WARN scene:|ERROR).*(?:Reminders|Settings|shell\.qml)).*$',
+            r'^.*(?:Failed to load|TypeError|ReferenceError|[Bb]inding loop|(?:WARN scene:|ERROR).*(?:Reminders|SnoozePicker|NotificationPopups|NotificationsPanel|Tray|Settings|shell\.qml)).*$',
             full_log,
             re.M,
         )
@@ -666,22 +1014,332 @@ def test_service_only(work: Path) -> None:
         stop_proc_group(sway)
 
 
+def test_ui_interactions(work: Path, shots: Path | None) -> None:
+    sub = work / 'ui'
+    sub.mkdir(exist_ok=True)
+    root = sub / 'shell'
+    copy_repo(root)
+    stub_services(root)
+    (root / 'shell.qml').write_text(UI_SHELL_QML)
+    npanel = root / 'modules/bar/NotificationsPanel.qml'
+    npanel.write_text(
+        npanel.read_text().replace('    id: root', '    id: root\n    readonly property alias testList: historyList', 1)
+    )
+
+    sway = None
+    qs_proc = None
+    server = None
+    try:
+        sway, base_env, _runtime, xdg_log = start_bench(sub, width=1280, height=800)
+        sock_path = sub / 'reminders.sock'
+        env = dict(base_env, QS_REMINDERS_SOCKET=str(sock_path))
+        server = FakeReminderServer(sock_path, mode='v012')
+        server.start()
+        qs_proc, pid = start_qs(root, env, sub / 'qs-ui.log')
+        wait_for(lambda: server.subscriptions >= 1, 'UI bench connected to reminder server', timeout=5)
+
+        def ipc(method, *args):
+            return run('qs', 'ipc', '--pid', pid, 'call', 'reminder-test', method, *map(str, args), env=env)
+
+        def ui():
+            return json.loads(ipc('uiState'))
+
+        # Verify isolated session D-Bus ownership for native notification coexistence tests.
+        owner = run(
+            '/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.DBus',
+            '--object-path', '/org/freedesktop/DBus', '--method', 'org.freedesktop.DBus.GetConnectionUnixProcessID',
+            'org.freedesktop.Notifications', env=env,
+        )
+        if not re.search(rf'uint32 {pid}\b', owner):
+            raise RuntimeError(f'Notification server is not isolated Quickshell ({pid}): {owner}')
+
+        # 1. Snapshot with k1 (writable + https link) and k2 (read-only + HTML/JS injection).
+        r1 = make_reminder(
+            'k1', title='Team sync', can_snooze=True,
+            location='Join https://meet.example/abc.', location_url='https://meet.example/abc',
+            calendar=0, start_offset_min=15, duration_min=30,
+        )
+        r2 = make_reminder(
+            'k2', title='<b>Injected</b>', can_snooze=False,
+            location='javascript:alert(1)', location_url='',
+            calendar=1, start_offset_min=45, duration_min=0, is_todo=True,
+        )
+        server.push_json({
+            'kind': 'reminders',
+            'defaultSnoozeMinutes': 10,
+            'maxSnoozeMonths': 1,
+            'reminders': [r1, r2],
+        })
+        wait_for(lambda: ui()['reminderPopupVisible'] and ui()['bellIcon'] == 'notification-active', 'popup & bell active')
+
+        # Open NotificationsPanel and inspect both popup and panel card.
+        ipc('openPanel')
+        wait_for(lambda: ui()['panelVisible'] and ui()['panelCardVisible'], 'panel reminders card visible')
+        st = ui()
+        assert st['keyboardFocus'] == 'None', st
+        assert st['panelHoldOpen'] is False, st
+        assert any(b['text'] == 'Snooze all' for b in st['popupButtons']), st['popupButtons']
+        assert any(b['text'] == 'Dismiss all' for b in st['popupButtons']), st['popupButtons']
+        assert any(b['text'] == 'Snooze all' for b in st['panelButtons']), st['panelButtons']
+        assert any(b['text'] == 'Dismiss all' for b in st['panelButtons']), st['panelButtons']
+        assert any('Read-only calendar' in t['text'] for t in st['popupTexts']), st['popupTexts']
+        assert any('Read-only calendar' in t['text'] for t in st['panelTexts']), st['panelTexts']
+
+        k2_texts = [t for t in st['popupTexts'] if t['text'] == '<b>Injected</b>']
+        assert k2_texts and k2_texts[0]['plain'], st['popupTexts']
+        snooze_btns = [b for b in st['popupButtons'] if b['text'] == 'Snooze']
+        dismiss_btns = [b for b in st['popupButtons'] if b['text'] == 'Dismiss']
+        assert len(snooze_btns) == 2 and snooze_btns[0]['enabled'] is True and snooze_btns[1]['enabled'] is False, snooze_btns
+        assert len(dismiss_btns) == 2 and dismiss_btns[0]['enabled'] is True and dismiss_btns[1]['enabled'] is True, dismiss_btns
+
+        # Location click safety: https opens xdg-open; javascript: does NOT.
+        assert ipc('clickLocation', 'popup', 'https://meet.example/abc') == 'true'
+        assert ipc('clickLocation', 'popup', 'javascript:alert(1)') == 'true'
+        wait_for(lambda: xdg_log.exists() and len(xdg_log.read_text().splitlines()) >= 1, 'https xdg-open')
+        time.sleep(0.15)
+        urls = [json.loads(line)['argv'] for line in xdg_log.read_text().splitlines()]
+        assert urls == [['https://meet.example/abc']], urls
+
+        # Capture screenshots: reminders-panel.png (with MediaCard + history) and reminders-popup.png.
+        if shots is not None:
+            shots.mkdir(parents=True, exist_ok=True)
+            ipc('setMedia', 'true')
+            ipc('fillHistory', '3')
+            time.sleep(0.2)
+            panel_shot = shots / 'reminders-panel.png'
+            if panel_shot.exists():
+                panel_shot.unlink()
+            assert ipc('shot', 'panel', str(panel_shot)) == 'true'
+            wait_for(lambda: panel_shot.exists() and panel_shot.stat().st_size > 0, 'reminders-panel.png')
+            ipc('setMedia', 'false')
+            ipc('clearHistory')
+
+        ipc('closePanel')
+        wait_for(lambda: not ui()['panelVisible'], 'panel closed')
+
+        if shots is not None:
+            popup_shot = shots / 'reminders-popup.png'
+            if popup_shot.exists():
+                popup_shot.unlink()
+            assert ipc('shot', 'popup', str(popup_shot)) == 'true'
+            wait_for(lambda: popup_shot.exists() and popup_shot.stat().st_size > 0, 'reminders-popup.png')
+
+        # 2. DND: popup remains visible (breaks through DND), bell icon becomes notification-disabled.
+        ipc('setDnd', 'true')
+        wait_for(lambda: ui()['dnd'] and ui()['bellIcon'] == 'notification-disabled', 'DND enabled')
+        st = ui()
+        assert st['popupsVisible'] and st['reminderPopupVisible'], st
+        ipc('setDnd', 'false')
+        wait_for(lambda: not ui()['dnd'] and ui()['bellIcon'] == 'notification-active', 'DND disabled')
+
+        # 3. keyboardFocus transitions + SnoozePicker open/Escape/reset + invalid & valid custom snooze + error + remote dismiss.
+        assert ipc('clickButton', 'popup', 'Snooze', '0') == 'true'
+        wait_for(lambda: ui()['popupOpenPicker'] == 'k1' and ui()['keyboardFocus'] == 'OnDemand', 'picker open -> OnDemand')
+
+        if shots is not None:
+            snooze_shot = shots / 'reminders-popup-snooze.png'
+            if snooze_shot.exists():
+                snooze_shot.unlink()
+            assert ipc('shot', 'popup', str(snooze_shot)) == 'true'
+            wait_for(lambda: snooze_shot.exists() and snooze_shot.stat().st_size > 0, 'reminders-popup-snooze.png')
+
+        ipc('setLocked', 'true')
+        wait_for(lambda: ui()['keyboardFocus'] == 'None', 'lockActive -> keyboardFocus None')
+        ipc('setLocked', 'false')
+        wait_for(lambda: ui()['keyboardFocus'] == 'OnDemand', 'unlock -> keyboardFocus OnDemand')
+
+        # Invalid custom snooze ("0" and "") -> field.error === true and zero snoozeReminder sent.
+        frames_before = len(server.frames)
+        assert ipc('setCustomAmount', 'popup', '0') == 'true'
+        assert ipc('clickButton', 'popup', 'OK', '0') == 'true'
+        wait_for(lambda: ui()['popupFieldError'] is True, '0 -> field.error')
+        assert ipc('setCustomAmount', 'popup', '') == 'true'
+        assert ipc('clickButton', 'popup', 'OK', '0') == 'true'
+        wait_for(lambda: ui()['popupFieldError'] is True, 'empty -> field.error')
+        time.sleep(0.15)
+        assert len(server.frames) == frames_before, 'Invalid snooze must send nothing'
+
+        # Escape inside PanelField closes picker; reopening resets text and clears error.
+        assert ipc('pressEscapeInField', 'popup') == 'true'
+        wait_for(lambda: ui()['popupOpenPicker'] == '' and ui()['keyboardFocus'] == 'None', 'Escape closes picker')
+        assert ipc('clickButton', 'popup', 'Snooze', '0') == 'true'
+        wait_for(lambda: ui()['popupOpenPicker'] == 'k1', 'reopen picker')
+        st = ui()
+        assert st['popupFieldError'] is False and st['popupFieldText'] == '10', st
+
+        # Valid custom snooze: "2" + "h" + "OK" -> minutes: 120.
+        frame_idx = len(server.frames)
+        assert ipc('setCustomAmount', 'popup', '2') == 'true'
+        assert ipc('clickButton', 'popup', 'h', '0') == 'true'
+        assert ipc('clickButton', 'popup', 'OK', '0') == 'true'
+        wait_for(lambda: len(server.frames) > frame_idx, 'custom snooze sent')
+        req = server.frames[frame_idx]
+        assert req['op'] == 'snoozeReminder' and req['key'] == 'k1' and req['minutes'] == 120, req
+        server.push_json({'kind': 'reply', 'id': req['id'], 'ok': True, 'snoozed': True, 'minutes': 120})
+        wait_for(lambda: any(b['text'] == '15m' and b['enabled'] for b in ui()['popupButtons']), 'picker re-enabled after reply')
+
+        # Preset snooze "15m" -> minutes: 15, then error reply -> inline PlainText error banner.
+        frame_idx = len(server.frames)
+        assert ipc('clickButton', 'popup', '15m', '0') == 'true'
+        wait_for(lambda: len(server.frames) > frame_idx, 'preset 15m sent')
+        req = server.frames[frame_idx]
+        assert req['op'] == 'snoozeReminder' and req['key'] == 'k1' and req['minutes'] == 15, req
+        server.push_json({'kind': 'reply', 'id': req['id'], 'ok': False, 'error': 'Exceeds 1 month'})
+        wait_for(lambda: ui()['lastError'] == 'Exceeds 1 month', 'error reply stored')
+        err_texts = [t for t in ui()['popupTexts'] if 'Exceeds 1 month' in t['text']]
+        assert err_texts and err_texts[0]['plain'], ui()['popupTexts']
+
+        # Remote dismissal while SnoozePicker is open on k1 -> openPicker === "" and keyboardFocus === None.
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 10, 'maxSnoozeMonths': 1, 'reminders': [r2]})
+        wait_for(lambda: ui()['popupOpenPicker'] == '' and ui()['keyboardFocus'] == 'None', 'remote dismissal clears openPicker')
+
+        # 4. Tuck via close button (zero dismiss) + scoped Dismiss all / Snooze all + Details closes panel.
+        frames_before = len(server.frames)
+        assert ipc('clickClosePopup') == 'true'
+        wait_for(lambda: ui()['remindersPopupCount'] == 0 and not ui()['reminderPopupVisible'], 'close button tucks popup')
+        assert ui()['remindersCount'] == 1
+        assert len(server.frames) == frames_before, 'close button must not send dismiss'
+
+        r1b = make_reminder('k1', title='First', can_snooze=True)
+        r2b = make_reminder('k2', title='Second', can_snooze=True)
+        r3b = make_reminder('k3', title='Third', can_snooze=True, all_day=True, start_offset_min=1440)
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': []})
+        wait_for(lambda: ui()['remindersCount'] == 0, 'cleared before bulk test')
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': [r1b, r2b, r3b]})
+        wait_for(lambda: ui()['remindersPopupCount'] == 3, '3 untucked reminders')
+        assert any('All day' in t['text'] and 'Tomorrow' in t['text'] for t in ui()['popupTexts']), ui()['popupTexts']
+
+        # Tuck k1 -> popup shows [k2, k3], bell card shows [k1, k2, k3].
+        ipc('tuck', 'k1')
+        wait_for(lambda: ui()['popupItemCount'] == 2, 'popup has 2 items after tucking k1')
+        frame_idx = len(server.frames)
+        assert ipc('clickButton', 'popup', 'Dismiss all', '0') == 'true'
+        wait_for(lambda: len(server.frames) > frame_idx, 'scoped Dismiss all sent from popup')
+        req = server.frames[frame_idx]
+        assert req['op'] == 'dismissAllReminders' and req['keys'] == ['k2', 'k3'], req
+        server.push_json({'kind': 'reply', 'id': req['id'], 'ok': True, 'dismissed': 2})
+        wait_for(lambda: any(b['text'] == 'Dismiss all' and b['enabled'] for b in ui()['popupButtons']), 'popup bulk reply cleared')
+
+        # Bell card Snooze all (10m) -> sends snoozeAllReminders with keys [k1, k2, k3].
+        ipc('openPanel')
+        wait_for(lambda: ui()['panelVisible'] and ui()['panelItemCount'] == 3, 'panel shows all 3 reminders')
+        assert ipc('clickButton', 'panel', 'Snooze all', '0') == 'true'
+        wait_for(lambda: ui()['panelOpenPicker'] == '__all__' and ui()['panelHoldOpen'] is True, 'panel Snooze all picker open')
+        st_picker = ui()
+        assert 0 < st_picker['panelPickerWidth'] <= st_picker['panelListWidth'], st_picker
+        frame_idx = len(server.frames)
+        assert ipc('clickButton', 'panel', '10m', '0') == 'true'
+        wait_for(lambda: len(server.frames) > frame_idx, 'panel Snooze all 10m sent')
+        req = server.frames[frame_idx]
+        assert req['op'] == 'snoozeAllReminders' and req['minutes'] == 10 and req['keys'] == ['k1', 'k2', 'k3'], req
+        server.push_json({'kind': 'reply', 'id': req['id'], 'ok': True, 'snoozed': 3, 'minutes': 10})
+        wait_for(lambda: any(b['text'] == 'Snooze all' and b['enabled'] for b in ui()['panelButtons']), 'panel bulk reply cleared')
+
+        # Details click in bell panel -> sends openReminder and closes NotificationsPanel.
+        frame_idx = len(server.frames)
+        assert ipc('clickButton', 'panel', 'Details', '0') == 'true'
+        wait_for(lambda: len(server.frames) > frame_idx and not ui()['panelVisible'], 'Details sent openReminder and closed panel')
+        assert server.frames[frame_idx]['op'] == 'openReminder' and server.frames[frame_idx]['key'] == 'k1'
+        assert ui()['panelOpenPicker'] == '', 'closing panel must reset openPicker'
+        server.push_json({'kind': 'reply', 'id': server.frames[frame_idx]['id'], 'ok': True, 'opened': True})
+
+        # 5. Right-click reminder popup while normal D-Bus notification is also shown -> closes normal popup & tucks reminders only.
+        run(
+            '/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.Notifications',
+            '--object-path', '/org/freedesktop/Notifications', '--method', 'org.freedesktop.Notifications.Notify',
+            'CalendarTest', '0', 'dialog-information', 'Normal popup', 'Body text', '[]', '{}', '10000',
+            env=env,
+        )
+        wait_for(lambda: ui()['notifsPopups'] == 1 and ui()['remindersPopupCount'] == 2, 'both normal and reminder popups visible')
+        frames_before = len(server.frames)
+        assert ipc('rightClickPopup') == 'true'
+        wait_for(lambda: ui()['notifsPopups'] == 0 and ui()['remindersPopupCount'] == 0, 'right-click closed normal popup & tucked reminders')
+        assert ui()['remindersCount'] == 3
+        assert len(server.frames) == frames_before, 'right-click must send zero dismiss'
+
+        # 6. Hot-reload persistence on UI shell (strip QtTest singleton before reload).
+        r4 = make_reminder('k4', title='Reloaded reminder', can_snooze=True)
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': [r4]})
+        wait_for(lambda: ui()['remindersPopupCount'] == 1, 'r4 untucked')
+        ipc('tuck', 'k4')
+        wait_for(lambda: ui()['remindersPopupCount'] == 0 and ui()['remindersCount'] == 1, 'k4 tucked before reload')
+
+        ui_qml = root / 'shell.qml'
+        ui_text = ui_qml.read_text()
+        ui_text = ui_text.replace('import QtTest\n', '')
+        ui_text = re.sub(r'\n\s*TestCase\s*\{[^}]*\}', '', ui_text)
+        ui_text = re.sub(r'events\.[A-Za-z0-9_]+\([^)]*\);', '', ui_text)
+        loaded_ui = (sub / 'qs-ui.log').read_text().count('Configuration Loaded')
+        prev_subs = server.subscriptions
+        ui_qml.write_text(ui_text + '\n// ui reload\n')
+        wait_for(lambda: (sub / 'qs-ui.log').read_text().count('Configuration Loaded') > loaded_ui, 'UI hot-reload')
+        wait_for(lambda: 'target reminder-test' in run('qs', 'ipc', '--pid', pid, 'show', env=env), 'UI IPC after reload')
+        wait_for(lambda: server.subscriptions > prev_subs, 'UI reconnect after reload', timeout=5)
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': [r4]})
+        wait_for(lambda: ui()['remindersCount'] == 1, 'r4 restored after UI reload')
+        st = ui()
+        assert st['remindersPopupCount'] == 0 and st['bellIcon'] == 'notification-active', st
+
+        assert_clean_log(sub / 'qs-ui.log')
+        stop_proc_group(qs_proc)
+        qs_proc = None
+        stop_proc_group(sway)
+        sway = None
+
+        # 7. Short screen (1280x720): 6 reminders + MediaCard + Snooze all picker open + 20 history items.
+        (root / 'shell.qml').write_text(UI_SHELL_QML)
+        sub720 = work / 'ui720'
+        sub720.mkdir(exist_ok=True)
+        sway, env720, _rt720, _xdg720 = start_bench(sub720, width=1280, height=720)
+        env720 = dict(env720, QS_REMINDERS_SOCKET=str(sock_path))
+        prev_subs = server.subscriptions
+        qs_proc, pid = start_qs(root, env720, sub720 / 'qs-720-clean.log')
+        wait_for(lambda: server.subscriptions > prev_subs, '720p clean shell connected', timeout=5)
+
+        def ipc720(method, *args):
+            return run('qs', 'ipc', '--pid', pid, 'call', 'reminder-test', method, *map(str, args), env=env720)
+
+        def ui720():
+            return json.loads(ipc720('uiState'))
+
+        many = [make_reminder(f'm{i}', title=f'Meeting {i}', calendar=i % 3, start_offset_min=10 * i) for i in range(6)]
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': many})
+        wait_for(lambda: ui720()['remindersCount'] == 6, '6 reminders on 720p')
+        ipc720('setMedia', 'true')
+        ipc720('fillHistory', '20')
+        ipc720('openPanel')
+        wait_for(lambda: ui720()['panelVisible'] and ui720()['notifsHistory'] == 20, '720p panel open with 20 history items')
+        assert ipc720('clickButton', 'panel', 'Snooze all', '0') == 'true'
+        wait_for(lambda: ui720()['panelOpenPicker'] == '__all__', '720p Snooze all picker open')
+        st720 = ui720()
+        assert st720['screenHeight'] == 720, st720
+        assert st720['historyHeight'] >= st720['maxListHeight'] / 2, st720
+        assert st720['outerContentHeight'] > st720['outerHeight'], st720
+
+        assert_clean_log(sub720 / 'qs-720-clean.log')
+        print('PASS UI suite: popup & bell card, PlainText & URL safety, DND breakthrough, keyboardFocus, SnoozePicker validation/reset/error, remote dismiss, tuck/scoped bulk, Details, right-click coexistence, reload persistence, 720p scroll, 0 warnings')
+    finally:
+        if server is not None:
+            server.stop()
+        stop_proc_group(qs_proc)
+        stop_proc_group(sway)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--service-only', action='store_true', help='Run only service-level contract tests')
+    parser.add_argument('--shots', type=Path, help='Save UI verification screenshots to directory')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qsr-', dir='/tmp') as tmp:
         work = Path(tmp)
         try:
             test_service_only(work)
             if not args.service_only:
-                raise AssertionError('Full UI suite not implemented yet (Task 4)')
+                test_ui_interactions(work, args.shots)
         except Exception:
-            for name in ('qs-decoy.log', 'qs.log', 'qs-full.log', 'sway.log'):
-                log = work / name
-                if log.exists():
-                    print(f'=== {name} ===')
-                    print(log.read_text()[-15000:])
+            for log in sorted(work.rglob('*.log')):
+                print(f'=== {log.relative_to(work)} ===')
+                print(log.read_text()[-15000:])
             raise
 
 

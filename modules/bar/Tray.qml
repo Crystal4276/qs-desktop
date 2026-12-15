@@ -165,7 +165,8 @@ Item {
         // « ne pas déranger » (ta demande du 2026-10-27).
         TrayButton {
             id: notificationsButton
-            icon: Notifs.doNotDisturb ? "notification-disabled" : Notifs.unseen ? "notification-active" : "notification-inactive"
+            icon: Notifs.doNotDisturb ? "notification-disabled"
+                : (Notifs.unseen || Reminders.active.length > 0) ? "notification-active" : "notification-inactive"
             panel: notificationsPanel
             panelButtons: Qt.LeftButton
             onOtherPressed: Notifs.setDoNotDisturb(!Notifs.doNotDisturb)
