@@ -181,8 +181,20 @@ ColumnLayout {
                     id: row
 
                     required property var modelData
-                    readonly property var r: modelData
-                    readonly property bool rowBusy: Reminders.isPending(r?.key ?? "")
+                    readonly property var r: modelData ?? ({
+                        key: "",
+                        title: "",
+                        start: "",
+                        end: "",
+                        alarmTime: "",
+                        allDay: false,
+                        isTodo: false,
+                        location: "",
+                        locationUrl: "",
+                        calendar: 0,
+                        canSnooze: false
+                    })
+                    readonly property bool rowBusy: Reminders.isPending(r.key)
 
                     Layout.fillWidth: true
                     spacing: Theme.calendar.spacing
@@ -250,8 +262,8 @@ ColumnLayout {
                             PanelButton {
                                 text: "Snooze"
                                 enabled: row.r.canSnooze && !row.rowBusy
-                                checked: root.openPicker === row.r.key
-                                onClicked: root.openPicker = (root.openPicker === row.r.key ? "" : row.r.key)
+                                checked: row.r.key !== "" && root.openPicker === row.r.key
+                                onClicked: if (row.r.key !== "") root.openPicker = (root.openPicker === row.r.key ? "" : row.r.key)
                             }
 
                             PanelButton {
@@ -273,7 +285,7 @@ ColumnLayout {
                         SnoozePicker {
                             Layout.fillWidth: true
                             Layout.topMargin: Math.floor(Theme.panel.spacing / 2)
-                            visible: root.openPicker === row.r.key
+                            visible: row.r.key !== "" && root.openPicker === row.r.key
                             enabled: row.r.canSnooze && !row.rowBusy
                             defaultMinutes: Reminders.defaultSnoozeMinutes
                             onPicked: minutes => Reminders.snooze(row.r.key, minutes)
