@@ -74,7 +74,7 @@ ColumnLayout {
             id: amount
             Layout.fillWidth: false
             Layout.preferredWidth: Theme.panel.switchWidth * 2
-            validator: IntValidator { bottom: 1; top: 9999 }
+            validator: RegularExpressionValidator { regularExpression: /\d{0,4}/ }
             onTextChanged: error = false
             onAccepted: root.submitCustom()
             Keys.onEscapePressed: event => {

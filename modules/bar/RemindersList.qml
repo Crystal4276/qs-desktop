@@ -150,6 +150,12 @@ ColumnLayout {
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
 
+        function clampPosition(): void {
+            contentY = Math.max(originY, Math.min(contentY, originY + Math.max(0, contentHeight - height)));
+        }
+        onContentHeightChanged: Qt.callLater(clampPosition)
+        onHeightChanged: Qt.callLater(clampPosition)
+
         Controls.ScrollBar.vertical: Controls.ScrollBar {
             id: scrollbar
             visible: listFlick.contentHeight > listFlick.height && listFlick.height > 0

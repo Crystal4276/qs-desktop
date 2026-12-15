@@ -101,8 +101,12 @@ Singleton {
         sendAction({ op: "openReminder", key: key }, key);
     }
 
+    function isSafeUrl(url: var): bool {
+        return typeof url === "string" && /^https?:\/\//i.test(url) && !/[\x00-\x1f\x7f]/.test(url);
+    }
+
     function openUrl(url: string): void {
-        if (typeof url === "string" && /^https?:\/\//i.test(url) && !/[\r\n\0]/.test(url)) {
+        if (isSafeUrl(url)) {
             Compositor.focusNextActivation();
             Launch.exec(["xdg-open", url]);
         }
@@ -208,7 +212,7 @@ Singleton {
                     allDay: Boolean(r.allDay),
                     isTodo: Boolean(r.isTodo),
                     location: typeof r.location === "string" ? r.location : "",
-                    locationUrl: typeof r.locationUrl === "string" ? r.locationUrl : "",
+                    locationUrl: isSafeUrl(r.locationUrl) ? r.locationUrl : "",
                     calendar: Number.isInteger(r.calendar) ? r.calendar : -1,
                     calendarName: typeof r.calendarName === "string" ? r.calendarName : "",
                     canSnooze: r.canSnooze === undefined ? true : Boolean(r.canSnooze)

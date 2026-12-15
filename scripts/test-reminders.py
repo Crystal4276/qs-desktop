@@ -196,6 +196,13 @@ ShellRoot {
         return findVisible(rootItem, n => typeName(n).startsWith("PanelField"))[0] ?? null;
     }
 
+    function findListFlick(rootItem: var): var {
+        const rl = findRemindersList(rootItem);
+        if (!rl)
+            return null;
+        return findVisible(rl, n => n.contentY !== undefined && n.boundsBehavior !== undefined)[0] ?? null;
+    }
+
     function findCloseButton(rootItem: var): var {
         return findVisible(rootItem, n => typeName(n).startsWith("GlyphButton") && n.glyph === Theme.icon.close)[0] ?? null;
     }
@@ -317,6 +324,38 @@ ShellRoot {
             return true;
         }
 
+        function pressReturnInField(which: string): bool {
+            const rootItem = surfaceRoot(which);
+            const field = findField(rootItem);
+            if (!field)
+                return false;
+            events.parent = rootItem;
+            field.focusInput();
+            events.keyClick(Qt.Key_Return);
+            return true;
+        }
+
+        function typeInField(which: string, text: string): bool {
+            const rootItem = surfaceRoot(which);
+            const field = findField(rootItem);
+            if (!field)
+                return false;
+            events.parent = rootItem;
+            field.focusInput();
+            field.text = "";
+            for (let i = 0; i < text.length; i++)
+                events.keyClick(text[i]);
+            return true;
+        }
+
+        function scrollRemindersList(which: string, y: real): bool {
+            const flick = findListFlick(surfaceRoot(which));
+            if (!flick)
+                return false;
+            flick.contentY = y;
+            return true;
+        }
+
         function rightClickPopup(): bool {
             const rp = findReminderPopup();
             if (!rp)
@@ -347,18 +386,21 @@ ShellRoot {
             const popupList = findRemindersList(popups.contentItem);
             const panelList = findRemindersList(panel.frameItem);
             const anyPanelList = findAnyRemindersList(panel.frameItem);
+            const popupListFlick = findListFlick(popups.contentItem);
+            const panelListFlick = findListFlick(panel.frameItem);
             const popupField = findField(popups.contentItem);
             const panelField = findField(panel.frameItem);
-            const popupTexts = findTexts(popups.contentItem).map(t => ({
-                text: t.text,
-                plain: t.textFormat === Text.PlainText,
-                color: String(t.color)
-            }));
-            const panelTexts = panel.visible ? findTexts(panel.frameItem).map(t => ({
-                text: t.text,
-                plain: t.textFormat === Text.PlainText,
-                color: String(t.color)
-            })) : [];
+            const mapText = t => {
+                const ma = t.children.length > 0 && t.children[0].cursorShape !== undefined ? t.children[0] : null;
+                return {
+                    text: t.text,
+                    plain: t.textFormat === Text.PlainText,
+                    color: String(t.color),
+                    clickable: ma ? (ma.enabled && ma.cursorShape === Qt.PointingHandCursor) : false
+                };
+            };
+            const popupTexts = findTexts(popups.contentItem).map(mapText);
+            const panelTexts = panel.visible ? findTexts(panel.frameItem).map(mapText) : [];
             const popupButtons = findVisible(popups.contentItem, n => typeName(n).startsWith("PanelButton")).map(b => ({
                 text: b.text,
                 enabled: b.enabled,
@@ -400,6 +442,21 @@ ShellRoot {
                 panelFieldError: panelField ? panelField.error : false,
                 panelTexts: panelTexts,
                 panelButtons: panelButtons,
+                panelListFlick: panelListFlick ? {
+                    contentY: panelListFlick.contentY,
+                    contentHeight: panelListFlick.contentHeight,
+                    height: panelListFlick.height,
+                    originY: panelListFlick.originY
+                } : null,
+                popupListFlick: popupListFlick ? {
+                    contentY: popupListFlick.contentY,
+                    contentHeight: popupListFlick.contentHeight,
+                    height: popupListFlick.height,
+                    originY: popupListFlick.originY
+                } : null,
+                accentColor: String(Theme.panel.accent),
+                secondaryTextColor: String(Theme.panel.secondaryText),
+                activeLocationUrls: Reminders.active.map(r => ({ key: r.key, locationUrl: r.locationUrl })),
                 historyHeight: historyFlick ? historyFlick.height : 0,
                 maxListHeight: Theme.panel.maxListHeight,
                 outerContentHeight: scroller ? scroller.contentHeight : 0,
@@ -912,7 +969,7 @@ def test_service_only(work: Path) -> None:
         ipc('clearError')
         assert rstate()['lastError'] == ''
 
-        # 7. openUrl validation -> http/https opens xdg-open stub; javascript:/file: do NOT.
+        # 7. openUrl validation & snapshot locationUrl sanitization -> http/https opens xdg-open stub; javascript:/file: do NOT.
         ipc('openUrl', 'https://meet.example/abc')
         ipc('openUrl', 'javascript:alert(1)')
         ipc('openUrl', 'file:///etc/passwd')
@@ -920,6 +977,20 @@ def test_service_only(work: Path) -> None:
         time.sleep(0.2)
         opened_urls = [json.loads(line)['argv'] for line in xdg_log.read_text().splitlines()]
         assert opened_urls == [['https://meet.example/abc']], opened_urls
+
+        server.push_json({
+            'kind': 'reminders',
+            'reminders': [
+                make_reminder('k2', location='https://meet.example/ok', location_url='https://meet.example/ok'),
+                make_reminder('k3', location='javascript:alert(1)', location_url='javascript:alert(1)'),
+            ],
+        })
+        wait_for(lambda: any(r['key'] == 'k3' for r in svc()['active']), 'sanitization snapshot ingested')
+        by_key = {r['key']: r for r in svc()['active']}
+        assert by_key['k2']['locationUrl'] == 'https://meet.example/ok', by_key
+        assert by_key['k3']['locationUrl'] == '', f'unsafe locationUrl not sanitized: {by_key["k3"]}'
+        server.push_json({'kind': 'reminders', 'reminders': [make_reminder('k2'), make_reminder('k3')]})
+        wait_for(lambda: all(r['locationUrl'] == '' for r in svc()['active']), 'restored clean snapshot')
 
         # 8. open(), tuck(key), dismissAll/snoozeAll with explicit vs empty vs omitted keys.
         frame_idx = len(server.frames)
@@ -1061,7 +1132,7 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         )
         r2 = make_reminder(
             'k2', title='<b>Injected</b>', can_snooze=False,
-            location='javascript:alert(1)', location_url='',
+            location='javascript:alert(1)', location_url='javascript:alert(1)',
             calendar=1, start_offset_min=45, duration_min=0, is_todo=True,
         )
         server.push_json({
@@ -1092,7 +1163,13 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         assert len(snooze_btns) == 2 and snooze_btns[0]['enabled'] is True and snooze_btns[1]['enabled'] is False, snooze_btns
         assert len(dismiss_btns) == 2 and dismiss_btns[0]['enabled'] is True and dismiss_btns[1]['enabled'] is True, dismiss_btns
 
-        # Location click safety: https opens xdg-open; javascript: does NOT.
+        # Location click safety & sanitization: https styled accent+clickable & opens xdg-open; javascript: sanitized to "" and NOT styled clickable.
+        loc_urls = {r['key']: r['locationUrl'] for r in st['activeLocationUrls']}
+        assert loc_urls == {'k1': 'https://meet.example/abc', 'k2': ''}, loc_urls
+        https_loc = [t for t in st['popupTexts'] if t['text'] == 'Join https://meet.example/abc.']
+        js_loc = [t for t in st['popupTexts'] if t['text'] == 'javascript:alert(1)']
+        assert https_loc and https_loc[0]['color'] == st['accentColor'] and https_loc[0]['clickable'] is True, https_loc
+        assert js_loc and js_loc[0]['color'] == st['secondaryTextColor'] and js_loc[0]['clickable'] is False, js_loc
         assert ipc('clickLocation', 'popup', 'https://meet.example/abc') == 'true'
         assert ipc('clickLocation', 'popup', 'javascript:alert(1)') == 'true'
         wait_for(lambda: xdg_log.exists() and len(xdg_log.read_text().splitlines()) >= 1, 'https xdg-open')
@@ -1148,14 +1225,27 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         ipc('setLocked', 'false')
         wait_for(lambda: ui()['keyboardFocus'] == 'OnDemand', 'unlock -> keyboardFocus OnDemand')
 
-        # Invalid custom snooze ("0" and "") -> field.error === true and zero snoozeReminder sent.
+        # Invalid custom snooze ("0" and "") via Return/Enter and OK -> field.error === true and zero snoozeReminder sent; validator caps to 4 digits and rejects non-digits.
         frames_before = len(server.frames)
         assert ipc('setCustomAmount', 'popup', '0') == 'true'
+        assert ipc('pressReturnInField', 'popup') == 'true'
+        wait_for(lambda: ui()['popupFieldError'] is True, 'Return on 0 -> field.error')
+        assert ipc('setCustomAmount', 'popup', '1') == 'true'
+        wait_for(lambda: ui()['popupFieldError'] is False, 'text change clears error')
+        assert ipc('setCustomAmount', 'popup', '') == 'true'
+        assert ipc('pressReturnInField', 'popup') == 'true'
+        wait_for(lambda: ui()['popupFieldError'] is True, 'Return on empty -> field.error')
+        assert ipc('setCustomAmount', 'popup', '0') == 'true'
         assert ipc('clickButton', 'popup', 'OK', '0') == 'true'
-        wait_for(lambda: ui()['popupFieldError'] is True, '0 -> field.error')
+        wait_for(lambda: ui()['popupFieldError'] is True, 'OK on 0 -> field.error')
         assert ipc('setCustomAmount', 'popup', '') == 'true'
         assert ipc('clickButton', 'popup', 'OK', '0') == 'true'
-        wait_for(lambda: ui()['popupFieldError'] is True, 'empty -> field.error')
+        wait_for(lambda: ui()['popupFieldError'] is True, 'OK on empty -> field.error')
+        assert ipc('typeInField', 'popup', '12345') == 'true'
+        wait_for(lambda: ui()['popupFieldText'] == '1234', '12345 capped to 4 digits')
+        assert ipc('typeInField', 'popup', 'abc') == 'true'
+        time.sleep(0.1)
+        assert ui()['popupFieldText'] == '', f'abc must be rejected by validator: {ui()["popupFieldText"]}'
         time.sleep(0.15)
         assert len(server.frames) == frames_before, 'Invalid snooze must send nothing'
 
@@ -1315,6 +1405,36 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         assert st720['screenHeight'] == 720, st720
         assert st720['historyHeight'] >= st720['maxListHeight'] / 2, st720
         assert st720['outerContentHeight'] > st720['outerHeight'], st720
+
+        # 8. listFlick scroll clamping: scroll down in a long list, then shrink by closing per-item picker and dismissing items -> contentY clamps back to <= max(0, contentHeight - height) / 0.
+        assert ipc720('clickButton', 'panel', 'Snooze', '0') == 'true'
+        wait_for(lambda: ui720()['panelOpenPicker'] == 'm0', '720p per-item Snooze picker open on m0')
+        flick_open = ui720()['panelListFlick']
+        assert flick_open and flick_open['contentHeight'] > flick_open['height'], flick_open
+        scroll_target = flick_open['contentHeight'] - flick_open['height']
+        assert ipc720('scrollRemindersList', 'panel', str(scroll_target)) == 'true'
+        wait_for(lambda: ui720()['panelListFlick']['contentY'] > 0, 'listFlick scrolled down')
+        assert ipc720('pressEscapeInField', 'panel') == 'true'
+        wait_for(lambda: ui720()['panelOpenPicker'] == '', '720p picker closed')
+        wait_for(
+            lambda: (lambda f: f is not None and f['contentY'] <= max(0.0, f['contentHeight'] - f['height']) + 0.5)(ui720()['panelListFlick']),
+            'contentY clamped after closing picker',
+        )
+
+        # Scroll down again in the 6-item list, then shrink to 2 items (still scrollable) and to 1 item -> contentY clamps to <= max(0, contentHeight - height) and 0.
+        flick_6 = ui720()['panelListFlick']
+        assert flick_6['contentHeight'] > flick_6['height'], flick_6
+        assert ipc720('scrollRemindersList', 'panel', str(flick_6['contentHeight'] - flick_6['height'])) == 'true'
+        wait_for(lambda: ui720()['panelListFlick']['contentY'] > 0, 'listFlick scrolled down before dismiss')
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': many[:2]})
+        wait_for(lambda: ui720()['panelItemCount'] == 2, 'list shrunk to 2 reminders')
+        wait_for(
+            lambda: (lambda f: f is not None and f['contentY'] <= max(0.0, f['contentHeight'] - f['height']) + 0.5)(ui720()['panelListFlick']),
+            'contentY clamped after shrinking to 2 reminders',
+        )
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': [many[0]]})
+        wait_for(lambda: ui720()['panelItemCount'] == 1, 'list shrunk to 1 reminder')
+        wait_for(lambda: ui720()['panelListFlick']['contentY'] == 0, 'contentY clamped to 0 after dismissing items')
 
         assert_clean_log(sub720 / 'qs-720-clean.log')
         print('PASS UI suite: popup & bell card, PlainText & URL safety, DND breakthrough, keyboardFocus, SnoozePicker validation/reset/error, remote dismiss, tuck/scoped bulk, Details, right-click coexistence, reload persistence, 720p scroll, 0 warnings')
