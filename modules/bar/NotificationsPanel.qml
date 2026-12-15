@@ -88,6 +88,14 @@ Panel {
                     Layout.preferredHeight: active ? -1 : 0
                     source: "RemindersList.qml"
                     onActiveChanged: if (!active) Qt.callLater(root.keepKeyboard)
+                    Keys.onEscapePressed: event => {
+                        if (item?.expanded) {
+                            item.closePicker();
+                            event.accepted = true;
+                        } else {
+                            event.accepted = false;
+                        }
+                    }
 
                     Binding {
                         when: remindersLoader.item !== null

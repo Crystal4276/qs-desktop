@@ -355,7 +355,7 @@ Singleton {
                 socket.connected = false;
                 return;
             }
-            const segment = (start === 0 && nl === data.length) ? data : data.slice(start, nl);
+            const segment = data.slice(start, nl);
             let line = segment;
             if (_rxParts.length > 0) {
                 _rxParts.push(segment);

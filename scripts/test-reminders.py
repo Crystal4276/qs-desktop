@@ -2023,6 +2023,20 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': [r1b, r2b, r3b]})
         wait_for(lambda: ui()['lastError'] == '', 'cleared lastError after bulk focus test')
 
+        # R3-C-M1: Disabling focused Dismiss all while picker is open -> Escape closes picker, not panel.
+        assert ipc('clickButton', 'panel', 'Snooze', '0') == 'true'
+        wait_for(lambda: ui()['panelOpenPicker'] == 'k1', 'k1 picker open for bulk-disable Escape test')
+        assert ipc('focusButton', 'panel', 'Dismiss all', '0') == 'true'
+        wait_for(lambda: ui()['panelFocusedInside'] is True and 'PanelButton' in ui()['panelFocusedType'], 'focused Dismiss all button')
+        frame_idx = len(server.frames)
+        assert ipc('clickButton', 'panel', 'Dismiss all', '0') == 'true'
+        wait_for(lambda: len(server.frames) > frame_idx and any(b['text'] == 'Dismiss all' and not b['enabled'] for b in ui()['panelButtons']), 'Dismiss all in-flight and disabled')
+        ipc('pressEscape', 'panel')
+        wait_for(lambda: ui()['panelOpenPicker'] == '', '1st Escape closed picker while focused Dismiss all disabled')
+        assert ui()['panelVisible'] is True, f'panel must stay open when closing picker (focusedType={ui()["panelFocusedType"]})'
+        server.push_json({'kind': 'reply', 'id': server.frames[frame_idx]['id'], 'ok': True})
+        wait_for(lambda: any(b['text'] == 'Dismiss all' and b['enabled'] for b in ui()['panelButtons']), 'Dismiss all re-enabled after ok reply')
+
         # R2-C-M2: Remote removal of a focused non-last row (picker closed) -> focus recovers, Escape closes panel.
         assert ipc('focusButton', 'panel', 'Dismiss', '0') == 'true'
         wait_for(lambda: ui()['panelFocusedInside'] is True and 'PanelButton' in ui()['panelFocusedType'], 'focused k1 Dismiss button')
