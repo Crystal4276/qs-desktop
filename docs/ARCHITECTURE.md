@@ -229,6 +229,8 @@ de ce desktop n'en est pas une), rétroéclairage (`/sys/class/backlight`), GPU 
 - `updateCommand` : absente → `paru`, sinon `yay`, sinon `sudo pacman -Syu`.
 - `agendaCommand` : commande shell qui imprime les prochains rendez-vous en JSON (§ 7.17) ; absente : pas de rendez-vous. Ici et sur le
   laptop : `PYTHONPATH=$HOME/mcp-thunderbird exec python3 -m mcp_thunderbird.agenda` (dépôt `mcp-thunderbird` cloné à part).
+- `remindersSocket` : chemin du socket Unix des rappels calendrier de Thunderbird (relatif à `$XDG_RUNTIME_DIR` ou absolu ;
+  `"mcp-thunderbird.sock"` sur `terrier` et `corelabs-laptop`, vide : désactivé) (§ 7.2).
 - `nightLight` : horaire de départ `{ "schedule": true, "from": "20:00", "to": "06:00" }`, ensuite réglé depuis le panneau (état local),
   comme `doNotDisturb` ; `"temperature": 3239` (kelvins), aussi valeur de départ, ensuite réglée au curseur du panneau (1700 à 4700 K).
 - `doNotDisturb` : horaire de départ `{ "schedule": true, "from": "21:00", "to": "07:00" }`, ensuite réglé depuis le panneau (état local).
@@ -269,6 +271,7 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Bluez` | Bluetooth | `Quickshell.Bluetooth` ; `bluetoothctl` (appairage) |
 | `Disks` | disques amovibles | `busctl`, `gdbus monitor`, `udisksctl` |
 | `Notifs` | serveur de notifications | `Quickshell.Services.Notifications` |
+| `Reminders` | rappels calendrier Thunderbird en direct (instantanés, replis gardés au rechargement, actions *Snooze* / *Dismiss* / *Details* / lien) (§ 7.2) | socket Unix `Settings.remindersSocket` (`Quickshell.Io.Socket` + `SplitParser`), `mcp-thunderbird` |
 | `FileOps` | fin et questions des copies de Nemo, notifiées | `ToplevelManager` (titres des fenêtres de Nemo), `notify-send`, `gettext` (traduction de Nemo), fichiers ouverts en écriture par Nemo (`/proc`, dossier d'arrivée) |
 | `Updates` | mises à jour en attente | `checkupdates` |
 | `AgentUsage` | limites 5 h / semaine des agents de code (relève 10 s après le démarrage, puis centre de notifications ouvert ou en aperçu seulement ; jeton expiré : dès que son fichier change, `FileView`) | `scripts/agent-usage.py` : `codex app-server`, `agy -p /usage`, API d'usage de Claude Code et de Grok (jeton lu, jamais réécrit) |
@@ -356,6 +359,13 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `ag
 - Historique et « ne pas déranger » conservés au rechargement (`PersistentProperties`), pas au redémarrage.
 - IPC `notifications` : `close`, `closeAll`, `historyPop`, `count` ; `notificationCentre toggle` ouvre ou ferme le centre (cloche de
   l'écran focalisé, `BarState.toggleFromShortcut`).
+- **Rappels calendrier Thunderbird** :
+  - `services/Reminders.qml` (`shell.qml`, actif dès le démarrage) : s'abonne à `Settings.remindersSocket` (`subscribeReminders`, reconnexion 2 s) aux rappels `DISPLAY` de `mcp-thunderbird`, garde les replis au rechargement à chaud (`PersistentProperties`, nettoyés dès le premier instantané actif), filtre `locationUrl` (`http(s)://` sans caractère de contrôle à la réception et dans `openUrl`), et expose `dismiss`, `snooze`, `dismissAll`, `snoozeAll`, `open` (`Compositor.showAppWindow("org.mozilla.Thunderbird")`) et `tuck` / `tuckAll`.
+  - `modules/bar/SnoozePicker.qml` et `modules/bar/RemindersList.qml` : vue partagée avec pastille de couleur du calendrier (`Theme.calendar.calendars`), horaire en chiffres tabulaires et délai relatif (rafraîchi toutes les 30 s), lieu cliquable (`Text.PlainText`), *Snooze* / *Dismiss* / *Details*, *Snooze all* / *Dismiss all* si plusieurs rappels, et sélecteur de report (`5m`–`1d` ou saisie libre validée par `RegularExpressionValidator` `/\d{0,4}/` avec `Entrée` / `Échap`).
+  - `modules/notifications/NotificationPopups.qml` : popup groupé critique (`Theme.notification`) au-dessus des `NotificationCard` normales (hauteur bornée à `min(Theme.notification.maxHeight, max(Theme.notification.iconSize, floor(écran * 0.6)))`), **perce le mode « ne pas déranger »**, bascule `WlrLayershell.keyboardFocus` sur `WlrKeyboardFocus.OnDemand` pendant la saisie d'un report (`!Session.lockActive && popupReminders.editing`), et se replie par `×` ou clic milieu (`tuckAll()`) ou clic droit (`Notifs.closeAll()` + `tuckAll()`).
+  - `modules/bar/NotificationsPanel.qml` : `PanelCard` (masquée si vide) au-dessus de `MediaCard` affichant tous les rappels actifs (repliés compris), `holdOpen: remindersList.expanded`, liste plafonnée à `min(Theme.panel.maxListHeight, max(Theme.notification.iconSize, floor(availableContentHeight / 3)))` et plancher de l'historique à `floor(Theme.panel.maxListHeight / 2)` quand des rappels sont actifs (avec `clampPosition()` sur la liste).
+  - `Tray.qml` : la cloche passe à `notification-active` tant que `Reminders.active.length > 0` (sauf en « ne pas déranger », où `notification-disabled` reste prioritaire).
+  - IPC `reminders` : `state` (JSON `connected`, `count`, `popupCount`, `tuckedCount`, `lastError`) et `tuckAll`.
 
 ### 7.3 Lanceur (`modules/launcher/`)
 

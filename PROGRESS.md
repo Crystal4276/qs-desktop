@@ -10,6 +10,24 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Rappels calendrier Thunderbird dans les notifications (2026-12-15)
+
+- Ta demande : remplacer la fenêtre de rappels Thunderbird (`calendar-alarm-dialog.xhtml`, qui s'ouvrait en tuile plein cadre) par un popup groupé critique et une carte active dans le centre de notifications de `qs-desktop`, avec parité des actions Thunderbird (*Snooze* préréglé ou libre, *Dismiss*, *Details*, lien cliquable, *Snooze all* / *Dismiss all*), percée du mode « ne pas déranger » et repli local persistant au rechargement à chaud.
+- Spec et plan : `docs/superpowers/specs/2026-12-15-calendar-reminders-design.md` et `docs/superpowers/plans/2026-12-15-calendar-reminders.md`.
+- Commits : `d3480f0` (service + config machine), `218c9be` (popup groupé + carte de la cloche + point d'icône), `4286316` (garde `modelData` null), `eb10ba9` (recalage `clampPosition()`, validation `locationUrl`, validation `RegularExpressionValidator` + `Entrée`).
+- Fichiers :
+  - `config/Settings.qml`, `hosts/terrier.json`, `hosts/corelabs-laptop.json`, `shell.qml`, `services/Reminders.qml` : option `remindersSocket` (`"mcp-thunderbird.sock"`), singleton abonné dès le démarrage via `Quickshell.Io.Socket` + `SplitParser`, persistance des replis (`PersistentProperties`), `IpcHandler` `reminders` (`state`, `tuckAll`), filtrage `isSafeUrl` sur `locationUrl`.
+  - `modules/bar/SnoozePicker.qml`, `modules/bar/RemindersList.qml`, `modules/notifications/NotificationPopups.qml`, `modules/bar/NotificationsPanel.qml`, `modules/bar/Tray.qml` : popup critique groupé (`WlrKeyboardFocus.OnDemand` pendant la saisie du report, clic milieu/droit pour replier), carte active au-dessus de `MediaCard` avec `holdOpen` pendant l'édition et plancher d'historique, point bleu sur la cloche hors « ne pas déranger » ; **0 nouveau jeton dans `Theme.qml`**.
+  - `docs/ARCHITECTURE.md` (§ 4, § 6, § 7.2) et `docs/THEME.md` (§ 4).
+- Revues indépendantes : revues par tâche + revue finale de la branche complète + vague de correctifs (7/7 constats traités, 0 bloquant/important ouvert).
+- Vérifié (bancs Sway isolés sur `eb10ba9`) :
+  - `python3 scripts/test-reminders.py` : **PASS** (suites service + UI complètes : isolation leurre, reconnexion, compat `0.11.0`, lignes malformées, repli et rechargement à chaud, déconnexion en vol, réponse d'erreur, `openUrl`, actions groupées, démarrage/rechargement complet, popup et carte de cloche, `Text.PlainText` et sûreté des URLs, percée NPD, `keyboardFocus`, validation/reset/erreur `SnoozePicker`, acquit distant, *Details*, cohabitation clic droit, défilement 720p, **0 avertissement QML**).
+  - `python3 scripts/test-notifications.py` : **PASS** (`PASS sway scale 1: geometry, wheel/drag, expansion, keyboard to last row/Escape, 105 native notifications on verified private bus, cap/eviction/clear, reload, preview/seen`).
+  - Captures inspectées visuellement : `.shots/reminders-popup.png`, `.shots/reminders-popup-snooze.png`, `.shots/reminders-panel.png`.
+- Vérifications manuelles différées :
+  - Bureau réel (`PID 491204`) verrouillé pendant l'exécution (`Quickshell.watchFiles` suspendu par `LockScreen.qml`) : vérifier au déverrouillage le rechargement à chaud puis `qs ipc --pid 491204 call reminders state`.
+  - Après confirmation utilisateur et redémarrage de Thunderbird avec l'extension `0.12.0` (`mcp-thunderbird/bin/restart-thunderbird --install-extension`) : vérifier sur un événement test à 1–2 min (son, pas de fenêtre Thunderbird, popup + cloche, percée NPD, repli `×` conservé après synchro Owl de 2 min, *Snooze* préréglé/libre, *Details*, *Dismiss*, fenêtre de repli après arrêt de `qs` > 5 s).
+
 ## Calendrier : rendez-vous du jour au-dessus et prochains à partir de demain (2026-12-15)
 
 - Ta demande : déplacer les rendez-vous d'aujourd'hui (en cours et à venir uniquement) au-dessus du mois avec l'en-tête `Today`, garder en dessous les trois prochains événements à partir de demain, et remplacer `Tomorrow` par le jour abrégé (plus court, au même format `ddd d` que les jours suivants).

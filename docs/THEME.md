@@ -132,6 +132,8 @@ gras et offre en `subtext0`, puis deux jauges de même largeur (fenêtre en `sub
 `peach` dès 80 %, `red` dès 95 % (proposés, à valider). Problème : phrase d'aide en `Theme.panel.warning` ; limites gardées après
 une relève ratée : opacité `disabledOpacity`, « checked » et l'heure de la dernière relève réussie (même format) à côté de l'offre.
 
+Rappels calendrier Thunderbird (`NotificationPopups.qml`, `RemindersList.qml`, `SnoozePicker.qml`, 2026-12-15) : **aucun nouveau jeton dans `Theme.qml`**. Le popup groupé réutilise `Theme.notification` (fond `background`, cadre critique `frameCritical` en `peach`, largeur `width + 3 * border`, marges `paddingV` et `Theme.panel.padding`, rayon `radius`), la carte du centre de notifications une `PanelCard` et les contrôles partagés (`PanelSection`, `PanelButton`, `PanelField`, `GlyphButton`), les pastilles de calendrier `Theme.calendar.eventDot` / `.calendars`, et l'ascenseur `Theme.notificationCentre`.
+
 ## 5. Lanceur
 
 `Theme.launcher` : couleurs Rofi (`rofiBg`, `rofiFg`, `rofiSel`, prompt `rofiImg`), Inter 20 pt, sélection `green`, cadre de rayon 20 px sous
