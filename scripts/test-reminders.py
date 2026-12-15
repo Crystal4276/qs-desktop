@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Service and UI tests for Thunderbird calendar reminders on isolated Sway benches."""
 import argparse
+import importlib
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -59,6 +61,8 @@ ShellRoot {
                 maxSnoozeMonths: Reminders.maxSnoozeMonths,
                 lastError: Reminders.lastError,
                 busyAll: Reminders.busyAll,
+                bulkQueueLength: Reminders._bulkQueue.length,
+                inFlightCount: Reminders._inFlight.size,
                 backoffIndex: Reminders._backoffIndex,
                 reconnectInterval: Reminders.testReconnectInterval,
                 reconnectRunning: Reminders.testReconnectRunning,
@@ -436,6 +440,10 @@ ShellRoot {
             return true;
         }
 
+        function dropPanelFocus(): void {
+            panel.contentItem.forceActiveFocus();
+        }
+
         function pressReturnInField(which: string): bool {
             const rootItem = surfaceRoot(which);
             const field = findField(rootItem);
@@ -560,6 +568,7 @@ ShellRoot {
                 popupFieldError: popupField ? popupField.error : false,
                 popupFieldText: popupField ? popupField.text : "",
                 popupFieldFocus: popupField ? popupField.inputItem.focus : false,
+                popupFieldActiveFocus: popupField ? popupField.inputItem.activeFocus : false,
                 popupTexts: popupTexts,
                 popupButtons: popupButtons,
                 panelVisible: panel.visible,
@@ -570,7 +579,10 @@ ShellRoot {
                 panelExpanded: anyPanelList ? anyPanelList.expanded : false,
                 panelFocusedInside: isInside(panelFocused, panel.frameItem),
                 panelFocusedIsFrame: panelFocused === panel.frameItem,
+                panelFocusedType: panelFocused ? String(panelFocused) : "",
+                panelKeyboardActive: panel.keyboardActive,
                 panelFieldFocus: panelField ? panelField.inputItem.focus : false,
+                panelFieldActiveFocus: panelField ? panelField.inputItem.activeFocus : false,
                 panelItemCount: panelList ? panelList.items.length : 0,
                 panelListWidth: panelList ? panelList.width : 0,
                 panelPickerWidth: (function() {
@@ -879,6 +891,45 @@ def start_qs(root: Path, env: dict, log_path: Path, expected_target: str = 'remi
     return bus_proc, pid
 
 
+def attach_virtual_keyboard(work: Path, runtime: Path, env: dict):
+    """Attach a virtual Wayland keyboard so headless Sway emits wl_keyboard.enter (Window.active)."""
+    from pywayland.client import Display
+
+    protocols = work / 'protocols'
+    protocols.mkdir(exist_ok=True)
+    run(
+        sys.executable, '-m', 'pywayland.scanner',
+        '-i', '/usr/share/wayland/wayland.xml',
+        str(REPO / 'scripts/tests/charging/virtual-keyboard-unstable-v1.xml'),
+        '-o', str(protocols),
+    )
+    sys.path.insert(0, str(work))
+    importlib.invalidate_caches()
+    wl_seat_cls = importlib.import_module('protocols.wayland').WlSeat
+    mgr_cls = importlib.import_module('protocols.virtual_keyboard_unstable_v1').ZwpVirtualKeyboardManagerV1
+    display = Display(str(runtime / env['WAYLAND_DISPLAY']))
+    display.connect()
+    registry = display.get_registry()
+    objects = {}
+
+    def global_added(reg, name, interface, version):
+        if interface == wl_seat_cls.name:
+            objects['seat'] = reg.bind(name, wl_seat_cls, min(version, 7))
+        elif interface == mgr_cls.name:
+            objects['manager'] = reg.bind(name, mgr_cls, 1)
+
+    registry.dispatcher['global'] = global_added
+    display.roundtrip()
+    keyboard = objects['manager'].create_virtual_keyboard(objects['seat'])
+    keymap = run('xkbcli', 'compile-keymap').encode() + b'\0'
+    with tempfile.TemporaryFile() as mapping:
+        mapping.write(keymap)
+        mapping.flush()
+        keyboard.keymap(1, mapping.fileno(), len(keymap))
+        display.roundtrip()
+    return display, keyboard
+
+
 def stop_proc_group(proc):
     if proc is None:
         return
@@ -948,6 +999,7 @@ def test_service_only(work: Path) -> None:
     (root / 'shell.qml').write_text(SERVICE_SHELL_QML)
     rem_qml = root / 'services/Reminders.qml'
     rem_text = rem_qml.read_text()
+    rem_before = rem_text
     rem_text = rem_text.replace(
         '    property int actionTimeoutMs: 35000',
         '    property int actionTimeoutMs: 35000\n'
@@ -957,6 +1009,8 @@ def test_service_only(work: Path) -> None:
         '    readonly property bool testActionTimeoutRunning: actionTimeoutTimer.running',
         1,
     )
+    assert rem_text != rem_before, 'failed to inject Reminders.qml test properties'
+    rem_before = rem_text
     rem_text = rem_text.replace(
         '        if (Quickshell.env("QS_TEST"))',
         '        if (testSocketOverride !== "")\n'
@@ -964,6 +1018,7 @@ def test_service_only(work: Path) -> None:
         '        if (Quickshell.env("QS_TEST"))',
         1,
     )
+    assert rem_text != rem_before, 'failed to inject Reminders.qml testSocketOverride hook'
     rem_qml.write_text(rem_text)
     hostname = Path('/proc/sys/kernel/hostname').read_text().strip()
     host_file = root / 'hosts' / f'{hostname}.json'
@@ -1164,6 +1219,22 @@ def test_service_only(work: Path) -> None:
         server.push_json({'kind': 'reminders', 'reminders': [make_reminder('k2'), make_reminder('k3')]})
         wait_for(lambda: rstate()['count'] == 2, 'snapshot after switching back to server1')
 
+        # 5d. Switch socketPath to "" while connected (__empty__) and back to a live path after onLoaded (R2-C-N6).
+        prev_s1_disc = server.disconnects
+        prev_s1_conns = server.connections
+        ipc('setSocketOverride', '__empty__')
+        wait_for(lambda: server.disconnects > prev_s1_disc and not svc()['connected'], 'disconnected on empty socketPath', timeout=3)
+        st_empty = svc()
+        assert st_empty['socketPath'] == '' and st_empty['reconnectRunning'] is False and len(st_empty['active']) == 0, st_empty
+        time.sleep(0.2)
+        assert server.connections == prev_s1_conns, 'empty socketPath must not reconnect'
+        prev_s1_subs = server.subscriptions
+        ipc('setSocketOverride', '')
+        wait_for(lambda: server.subscriptions > prev_s1_subs and svc()['connected'], 'reconnected from empty socketPath', timeout=3)
+        assert svc()['backoffIndex'] == 0, svc()
+        server.push_json({'kind': 'reminders', 'reminders': [make_reminder('k2'), make_reminder('k3')]})
+        wait_for(lambda: rstate()['count'] == 2, 'snapshot after reconnecting from empty socketPath')
+
         # 6. Error reply sets lastError; next snapshot clears lastError; snooze >= 1 passes through, < 1 blocked.
         frame_idx = len(server.frames)
         ipc('snooze', 'k2', '0')
@@ -1331,38 +1402,134 @@ def test_service_only(work: Path) -> None:
         ipc('setActionTimeout', '35000')
         ipc('clearError')
 
-        # 8d. Bulk chunking > 200 keys into [200, 5] for dismissAll and snoozeAll (C-M9).
+        # 8d. Sequential bulk chunking > 200 keys into [200, 5] for dismissAll and snoozeAll (C-M9, R2-C-M1).
         many_keys = ','.join(f'b{i}' for i in range(205))
         frame_idx = len(server.frames)
+        ipc('resetCounters')
         ipc('dismissAllCsv', many_keys)
-        wait_for(lambda: len(server.frames) >= frame_idx + 2, '2 chunked dismissAll frames')
-        f0, f1 = server.frames[frame_idx], server.frames[frame_idx + 1]
+        wait_for(lambda: len(server.frames) >= frame_idx + 1, '1st chunked dismissAll frame')
+        time.sleep(0.15)
+        assert len(server.frames) == frame_idx + 1, '2nd bulk chunk must wait for 1st reply'
+        f0 = server.frames[frame_idx]
         assert f0['op'] == 'dismissAllReminders' and len(f0['keys']) == 200, len(f0.get('keys', []))
-        assert f1['op'] == 'dismissAllReminders' and len(f1['keys']) == 5, len(f1.get('keys', []))
-        assert svc()['busyAll'] is True
+        st_b0 = svc()
+        assert st_b0['busyAll'] is True and st_b0['bulkQueueLength'] == 1, st_b0
         server.push_json({'kind': 'reply', 'id': f0['id'], 'ok': True})
-        time.sleep(0.1)
-        assert svc()['busyAll'] is True, 'busyAll must remain true until all chunk replies return'
+        wait_for(lambda: len(server.frames) >= frame_idx + 2, '2nd chunked dismissAll frame after 1st reply')
+        f1 = server.frames[frame_idx + 1]
+        assert f1['op'] == 'dismissAllReminders' and len(f1['keys']) == 5, len(f1.get('keys', []))
+        st_b1 = svc()
+        assert st_b1['busyAll'] is True and st_b1['bulkQueueLength'] == 0 and st_b1['busyAllChangedCount'] == 1, st_b1
         server.push_json({'kind': 'reply', 'id': f1['id'], 'ok': True})
         wait_for(lambda: not svc()['busyAll'], 'busyAll cleared after second chunk reply')
 
         frame_idx = len(server.frames)
         ipc('snoozeAllCsv', '15', many_keys)
-        wait_for(lambda: len(server.frames) >= frame_idx + 2, '2 chunked snoozeAll frames')
-        s0, s1 = server.frames[frame_idx], server.frames[frame_idx + 1]
+        wait_for(lambda: len(server.frames) >= frame_idx + 1, '1st chunked snoozeAll frame')
+        time.sleep(0.15)
+        assert len(server.frames) == frame_idx + 1, '2nd snoozeAll chunk must wait for 1st reply'
+        s0 = server.frames[frame_idx]
         assert s0['op'] == 'snoozeAllReminders' and s0['minutes'] == 15 and len(s0['keys']) == 200
-        assert s1['op'] == 'snoozeAllReminders' and s1['minutes'] == 15 and len(s1['keys']) == 5
         server.push_json({'kind': 'reply', 'id': s0['id'], 'ok': True})
+        wait_for(lambda: len(server.frames) >= frame_idx + 2, '2nd chunked snoozeAll frame after 1st reply')
+        s1 = server.frames[frame_idx + 1]
+        assert s1['op'] == 'snoozeAllReminders' and s1['minutes'] == 15 and len(s1['keys']) == 5
         server.push_json({'kind': 'reply', 'id': s1['id'], 'ok': True})
         wait_for(lambda: not svc()['busyAll'], 'snoozeAll chunk replies cleared')
 
-        # 8e. Chunked ASCII-escaped UTF-8 JSON + oversized lines (> 2 MiB) without and with newline (C-M7).
+        # 8d-ii. 1,805 keys (10 sequential batches) complete with max_concurrent_in_flight == 1.
+        big_keys = ','.join(f'g{i}' for i in range(1805))
+        base_idx = len(server.frames)
+        ipc('resetCounters')
+        ipc('dismissAllCsv', big_keys)
+        max_concurrent = 0
+        batch_sizes = []
+        for batch in range(10):
+            wait_for(lambda b=batch: len(server.frames) >= base_idx + b + 1, f'bulk batch {batch + 1}/10')
+            in_flight = len(server.frames) - (base_idx + batch)
+            if in_flight > max_concurrent:
+                max_concurrent = in_flight
+            req = server.frames[base_idx + batch]
+            batch_sizes.append(len(req['keys']))
+            assert svc()['busyAll'] is True, f'busyAll dropped during batch {batch + 1}'
+            server.push_json({'kind': 'reply', 'id': req['id'], 'ok': True})
+        wait_for(lambda: not svc()['busyAll'], '1805-key sequential bulk completed')
+        assert max_concurrent == 1, f'expected max_concurrent == 1, got {max_concurrent}'
+        assert batch_sizes == [200] * 9 + [5], batch_sizes
+        assert svc()['busyAllChangedCount'] == 2 and svc()['bulkQueueLength'] == 0, svc()
+        assert len(server.frames) == base_idx + 10
+
+        # 8d-iii. Partial failure & intermediate snapshot error retention across 3 batches (405 keys).
+        three_keys = ','.join(f'p{i}' for i in range(405))
+        frame_idx = len(server.frames)
+        ipc('dismiss', 'solo')
+        wait_for(lambda: len(server.frames) >= frame_idx + 1, 'solo action sent before bulk')
+        solo_req = server.frames[frame_idx]
+        ipc('snoozeAllCsv', '15', three_keys)
+        wait_for(lambda: len(server.frames) >= frame_idx + 2, '1st of 3 bulk chunks sent')
+        p0 = server.frames[frame_idx + 1]
+        server.push_json({'kind': 'reply', 'id': solo_req['id'], 'ok': False, 'error': 'Solo failed'})
+        wait_for(lambda: rstate()['lastError'] == 'Solo failed', 'solo error recorded while bulk active')
+        server.push_json({'kind': 'reply', 'id': p0['id'], 'ok': True})
+        wait_for(lambda: len(server.frames) >= frame_idx + 3, '2nd of 3 bulk chunks sent')
+        p1 = server.frames[frame_idx + 2]
+        assert rstate()['lastError'] == 'Solo failed', 'queued chunk dispatch must not clear lastError'
+        mid_snap = {'kind': 'reminders', 'reminders': [make_reminder('after1', 'After batch 1')]}
+        server.push_json(mid_snap)
+        wait_for(lambda: any(r['key'] == 'after1' for r in svc()['active']), 'intermediate snapshot ingested')
+        server.push_json(mid_snap)
+        time.sleep(0.1)
+        assert rstate()['lastError'] == 'Solo failed', 'intermediate snapshot while busyAll must not clear lastError'
+        server.push_json({'kind': 'reply', 'id': p1['id'], 'ok': False, 'error': 'Cannot snooze longer than 1 month'})
+        wait_for(lambda: not svc()['busyAll'], 'bulk stopped on chunk 2 error')
+        time.sleep(0.15)
+        assert len(server.frames) == frame_idx + 3, 'chunk 3 must be cancelled after chunk 2 error'
+        assert svc()['bulkQueueLength'] == 0, svc()
+        assert rstate()['lastError'] == 'Cannot snooze longer than 1 month', rstate()
+        server.push_json({'kind': 'reminders', 'reminders': [make_reminder('after2', 'After bulk')]})
+        wait_for(lambda: rstate()['lastError'] == '', 'snapshot when !busyAll still clears lastError')
+
+        # 8d-iv. Bulk timeout cancels remaining queued chunks; disconnect clears queued chunks.
+        ipc('setActionTimeout', '200')
+        frame_idx = len(server.frames)
+        ipc('dismissAllCsv', many_keys)
+        wait_for(lambda: len(server.frames) >= frame_idx + 1 and svc()['bulkQueueLength'] == 1, 'bulk timeout batch 1 sent')
+        wait_for(lambda: not svc()['busyAll'], 'bulk batch 1 timed out', timeout=3)
+        time.sleep(0.15)
+        assert len(server.frames) == frame_idx + 1 and svc()['bulkQueueLength'] == 0, svc()
+        assert rstate()['lastError'] == 'Thunderbird did not answer in time', rstate()
+        ipc('setActionTimeout', '35000')
+        ipc('clearError')
+
+        frame_idx = len(server.frames)
+        prev_subs = server.subscriptions
+        ipc('dismissAllCsv', many_keys)
+        wait_for(lambda: len(server.frames) >= frame_idx + 1 and svc()['bulkQueueLength'] == 1, 'bulk disconnect batch 1 sent')
+        server.close_client()
+        wait_for(lambda: not svc()['connected'], 'disconnected during queued bulk')
+        assert svc()['bulkQueueLength'] == 0 and not svc()['busyAll'], svc()
+        wait_for(lambda: server.subscriptions > prev_subs and svc()['connected'], 'reconnected after queued bulk disconnect', timeout=4.5)
+
+        # 8e. Chunked ASCII-escaped UTF-8 JSON, 200-fragment assembly, + oversized lines (> 2 MiB) (C-M7, R2-C-M3).
         utf8_frame = json.dumps({'kind': 'reminders', 'reminders': [make_reminder('u1', title='Réunion — 日本語')]}, ensure_ascii=True).encode('ascii') + b'\n'
         esc_pos = utf8_frame.index(b'\\u00e9')
         server.push_raw(utf8_frame[:esc_pos + 2])
         time.sleep(0.05)
         server.push_raw(utf8_frame[esc_pos + 2:])
         wait_for(lambda: any(r['title'] == 'Réunion — 日本語' for r in svc()['active']), 'split ASCII-escaped UTF-8 decoded')
+
+        frag_body = json.dumps(
+            {'kind': 'reminders', 'reminders': [make_reminder('frag1', title='Fragmented ' + ('A' * 350))]},
+            ensure_ascii=True,
+        ).encode('ascii')
+        assert len(frag_body) >= 400
+        step = max(1, len(frag_body) // 200)
+        parts = [frag_body[i:i + step] for i in range(0, len(frag_body), step)]
+        assert len(parts) >= 200
+        for part in parts:
+            server.push_raw(part)
+        server.push_raw(b'\n')
+        wait_for(lambda: any(r['key'] == 'frag1' and r['title'] == 'Fragmented ' + ('A' * 350) for r in svc()['active']), '200-fragment line assembled')
 
         # Oversized line WITHOUT newline -> disconnects cleanly, then reconnects.
         def send_oversized(payload: bytes) -> None:
@@ -1386,6 +1553,22 @@ def test_service_only(work: Path) -> None:
         send_oversized(b'y' * (2 * 1024 * 1024 + 1) + b'\n')
         wait_for(lambda: server.disconnects > prev_disc and not svc()['connected'], 'disconnect on oversized terminated line', timeout=5)
         wait_for(lambda: server.subscriptions > prev_subs and svc()['connected'], 'reconnect after oversized terminated line', timeout=5)
+
+        # Oversized fragmented line: stay connected at 2 MiB - 16, drop cleanly on +17 bytes, plus start > 0 oversized tail.
+        prev_disc = server.disconnects
+        prev_subs = server.subscriptions
+        send_oversized(b'q' * (2 * 1024 * 1024 - 16))
+        time.sleep(0.15)
+        assert svc()['connected'] is True, '2 MiB - 16 buffered fragments must remain connected'
+        send_oversized(b'q' * 17)
+        wait_for(lambda: server.disconnects > prev_disc and not svc()['connected'], 'disconnect on oversized fragmented line', timeout=5)
+        wait_for(lambda: server.subscriptions > prev_subs and svc()['connected'], 'reconnect after oversized fragmented line', timeout=5)
+
+        prev_disc = server.disconnects
+        prev_subs = server.subscriptions
+        send_oversized(b'{"kind":"reminders","reminders":[{"key":"pre","title":"Pre"}]}\n' + b'w' * (2 * 1024 * 1024 + 1))
+        wait_for(lambda: server.disconnects > prev_disc and not svc()['connected'], 'disconnect on oversized tail after newline', timeout=5)
+        wait_for(lambda: server.subscriptions > prev_subs and svc()['connected'], 'reconnect after oversized tail', timeout=5)
         server.push_json({'kind': 'reminders', 'reminders': []})
         wait_for(lambda: svc()['backoffIndex'] == 0, 'backoff reset after valid snapshot')
 
@@ -1462,8 +1645,11 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
     sway = None
     qs_proc = None
     server = None
+    kb_display = None
+    _kb_handle = None
     try:
-        sway, base_env, _runtime, xdg_log = start_bench(sub, width=1280, height=800)
+        sway, base_env, runtime, xdg_log = start_bench(sub, width=1280, height=800)
+        kb_display, _kb_handle = attach_virtual_keyboard(sub, runtime, base_env)
         sock_path = sub / 'reminders.sock'
         env = dict(base_env, QS_REMINDERS_SOCKET=str(sock_path))
         server = FakeReminderServer(sock_path, mode='v012')
@@ -1681,10 +1867,12 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         wait_for(lambda: len(server.frames) > frame_idx, 'preset 15m sent')
         req = server.frames[frame_idx]
         assert req['op'] == 'snoozeReminder' and req['key'] == 'k1' and req['minutes'] == 15, req
+        wait_for(lambda: any(b['text'] == '15m' and not b['enabled'] for b in ui()['popupButtons']) and ui()['popupFieldActiveFocus'] is False, 'popup picker disabled and field activeFocus dropped')
         server.push_json({'kind': 'reply', 'id': req['id'], 'ok': False, 'error': 'Exceeds 1 month'})
         wait_for(lambda: ui()['lastError'] == 'Exceeds 1 month', 'error reply stored')
+        wait_for(lambda: ui()['popupFieldFocus'] is True, 'popup SnoozePicker input refocused after failed snooze')
         err_texts = [t for t in ui()['popupTexts'] if 'Exceeds 1 month' in t['text']]
-        assert err_texts and err_texts[0]['plain'] and err_texts[0]['wrapMode'] == ui()['wrapModeWrap'], ui()['popupTexts']
+        assert err_texts and err_texts[0]['plain'] and err_texts[0]['wrapMode'] == ui()['wrapModeWrap'] and err_texts[0]['maxLines'] == 4, ui()['popupTexts']
 
         # C-M9: Snooze all with mixed writable/read-only excludes read-only key (k2).
         assert ipc('clickButton', 'popup', 'Snooze all', '0') == 'true'
@@ -1767,22 +1955,125 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         ipc('pressEscape', 'panel')
         wait_for(lambda: not ui()['panelVisible'], '2nd Escape closed NotificationsPanel')
 
-        # C-M3 & C-M12: Literal "__all__" and prototype keys in UI + multiline location collapsed to 1 line.
+        # R2-C-M2: Escape closes NotificationsPanel when SnoozePicker is closed.
+        ipc('openPanel')
+        wait_for(lambda: ui()['panelVisible'] and ui()['panelCardVisible'] and ui()['panelKeyboardActive'], 'panel open with keyboard focus for closed-picker Escape')
+        ipc('pressEscape', 'panel')
+        wait_for(lambda: not ui()['panelVisible'], 'Escape closed panel when SnoozePicker is closed')
+
+        # R2-C-M2: Escape during in-flight snooze (SnoozePicker disabled) and when focus escapes frameItem while expanded.
+        ipc('openPanel')
+        wait_for(lambda: ui()['panelVisible'] and ui()['panelCardVisible'] and ui()['panelKeyboardActive'], 'panel open with keyboard focus for R2-C-M2')
+        assert ipc('clickButton', 'panel', 'Snooze', '0') == 'true'
+        wait_for(lambda: ui()['panelOpenPicker'] == 'k1' and ui()['panelFieldActiveFocus'] is True, 'panel k1 picker active-focused before in-flight')
+        ipc('dropPanelFocus')
+        wait_for(lambda: ui()['panelFocusedInside'] is True and 'RemindersList' in ui()['panelFocusedType'], 'keepKeyboard routes escaped focus to RemindersList while expanded')
+        assert ipc('pressEscape', 'panel') is not None
+        wait_for(lambda: ui()['panelOpenPicker'] == '' and ui()['panelVisible'] is True, 'Escape after escaped focus closes picker only')
+        assert ipc('clickButton', 'panel', 'Snooze', '0') == 'true'
+        wait_for(lambda: ui()['panelOpenPicker'] == 'k1' and ui()['panelFieldActiveFocus'] is True, 'panel k1 picker reopened before in-flight')
+        frame_idx = len(server.frames)
+        assert ipc('clickButton', 'panel', '15m', '0') == 'true'
+        wait_for(lambda: len(server.frames) > frame_idx, 'panel in-flight 15m sent')
+        inflight_req = server.frames[frame_idx]
+        wait_for(lambda: any(b['text'] == '15m' and not b['enabled'] for b in ui()['panelButtons']) and ui()['panelFieldActiveFocus'] is False, 'panel picker disabled and field activeFocus dropped while in flight')
+        wait_for(lambda: ui()['panelFocusedInside'] is True, 'focus recovered inside panel while picker disabled')
+        ipc('pressEscape', 'panel')
+        wait_for(lambda: ui()['panelOpenPicker'] == '' and ui()['panelExpanded'] is False, '1st Escape closed disabled picker during in-flight snooze')
+        assert ui()['panelVisible'] is True, '1st Escape during in-flight snooze must not close panel'
+        wait_for(lambda: ui()['panelFocusedInside'] is True, 'focus still inside panel after closing disabled picker')
+        ipc('pressEscape', 'panel')
+        wait_for(lambda: not ui()['panelVisible'], '2nd Escape closed panel after in-flight picker close')
+        server.push_json({'kind': 'reply', 'id': inflight_req['id'], 'ok': True})
+        time.sleep(0.1)
+
+        # R2-C-M2: Escape after failed row snooze reply (input refocused on enabled false -> true).
+        ipc('openPanel')
+        wait_for(lambda: ui()['panelVisible'] and ui()['panelCardVisible'] and ui()['panelKeyboardActive'], 'panel open for failed row snooze')
+        assert ipc('clickButton', 'panel', 'Snooze', '0') == 'true'
+        wait_for(lambda: ui()['panelOpenPicker'] == 'k1', 'panel k1 picker open for error test')
+        frame_idx = len(server.frames)
+        assert ipc('clickButton', 'panel', '15m', '0') == 'true'
+        wait_for(lambda: len(server.frames) > frame_idx, 'panel failing 15m sent')
+        wait_for(lambda: any(b['text'] == '15m' and not b['enabled'] for b in ui()['panelButtons']) and ui()['panelFieldActiveFocus'] is False, 'panel picker disabled before error reply')
+        server.push_json({'kind': 'reply', 'id': server.frames[frame_idx]['id'], 'ok': False, 'error': 'Exceeds 1 month'})
+        wait_for(lambda: ui()['lastError'] == 'Exceeds 1 month' and ui()['panelFieldActiveFocus'] is True, 'panel row picker input refocused after failed snooze')
+        ipc('pressEscape', 'panel')
+        wait_for(lambda: ui()['panelOpenPicker'] == '' and ui()['panelExpanded'] is False, '1st Escape closed picker after failed snooze')
+        assert ui()['panelVisible'] is True
+        wait_for(lambda: ui()['panelFocusedInside'] is True, 'focus restored after failed-snooze Escape')
+        ipc('pressEscape', 'panel')
+        wait_for(lambda: not ui()['panelVisible'], '2nd Escape closed panel after failed snooze')
+
+        # R2-C-M2: Failed bulk snooze reply refocuses bulkPicker input.
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': [r1b, r2b, r3b]})
+        wait_for(lambda: ui()['lastError'] == '', 'cleared lastError before bulk focus test')
+        ipc('openPanel')
+        wait_for(lambda: ui()['panelVisible'] and ui()['panelItemCount'] == 3 and ui()['panelKeyboardActive'], 'panel open for bulk focus test')
+        assert ipc('clickButton', 'panel', 'Snooze all', '0') == 'true'
+        wait_for(lambda: ui()['panelBulkPickerOpen'] is True and ui()['panelFieldActiveFocus'] is True, 'panel bulk picker open for error test')
+        frame_idx = len(server.frames)
+        assert ipc('clickButton', 'panel', '15m', '0') == 'true'
+        wait_for(lambda: len(server.frames) > frame_idx, 'panel failing bulk 15m sent')
+        wait_for(lambda: any(b['text'] == '15m' and not b['enabled'] for b in ui()['panelButtons']) and ui()['panelFieldActiveFocus'] is False, 'panel bulk picker disabled before error reply')
+        server.push_json({'kind': 'reply', 'id': server.frames[frame_idx]['id'], 'ok': False, 'error': 'Bulk exceeds limit'})
+        wait_for(lambda: ui()['lastError'] == 'Bulk exceeds limit' and ui()['panelFieldActiveFocus'] is True, 'panel bulk picker input refocused after failed snooze')
+        ipc('pressEscape', 'panel')
+        wait_for(lambda: ui()['panelBulkPickerOpen'] is False and ui()['panelVisible'] is True, '1st Escape closed bulk picker after failed snooze')
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': [r1b, r2b, r3b]})
+        wait_for(lambda: ui()['lastError'] == '', 'cleared lastError after bulk focus test')
+
+        # R2-C-M2: Remote removal of a focused non-last row (picker closed) -> focus recovers, Escape closes panel.
+        assert ipc('focusButton', 'panel', 'Dismiss', '0') == 'true'
+        wait_for(lambda: ui()['panelFocusedInside'] is True and 'PanelButton' in ui()['panelFocusedType'], 'focused k1 Dismiss button')
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': [r2b, r3b]})
+        wait_for(lambda: ui()['panelItemCount'] == 2, 'k1 removed while non-last')
+        wait_for(lambda: ui()['panelFocusedInside'] is True, 'focus recovered after removing focused non-last row')
+        ipc('pressEscape', 'panel')
+        wait_for(lambda: not ui()['panelVisible'], 'Escape closed panel after removing focused non-last row')
+
+        # R2-C-M2: Remote removal of a non-last row while its SnoozePicker is open -> Escape closes panel.
+        ipc('openPanel')
+        wait_for(lambda: ui()['panelVisible'] and ui()['panelItemCount'] == 2 and ui()['panelKeyboardActive'], 'panel reopened for non-last picker removal')
+        assert ipc('clickButton', 'panel', 'Snooze', '0') == 'true'
+        wait_for(lambda: ui()['panelOpenPicker'] == 'k2', 'k2 picker open before removal')
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': [r3b]})
+        wait_for(lambda: ui()['panelItemCount'] == 1 and ui()['panelOpenPicker'] == '', 'k2 removed while picker open')
+        wait_for(lambda: ui()['panelFocusedInside'] is True, 'focus recovered after removing non-last row with open picker')
+        ipc('pressEscape', 'panel')
+        wait_for(lambda: not ui()['panelVisible'], 'Escape closed panel after removing non-last row with open picker')
+
+        # R2-C-M2: Remote removal of the last row while SnoozePicker is open -> panel stays open, Escape closes panel.
+        ipc('openPanel')
+        wait_for(lambda: ui()['panelVisible'] and ui()['panelItemCount'] == 1 and ui()['panelKeyboardActive'], 'panel reopened for last row picker removal')
+        assert ipc('clickButton', 'panel', 'Snooze', '0') == 'true'
+        wait_for(lambda: ui()['panelOpenPicker'] == 'k3', 'k3 picker open before last-row removal')
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': []})
+        wait_for(lambda: ui()['remindersCount'] == 0 and ui()['panelCardVisible'] is False, 'last row removed while picker open')
+        assert ui()['panelVisible'] is True, 'panel stays open when last reminder removed'
+        wait_for(lambda: ui()['panelFocusedInside'] is True, 'focus recovered after removing last row with open picker')
+        ipc('pressEscape', 'panel')
+        wait_for(lambda: not ui()['panelVisible'], 'Escape closed panel after removing last row with open picker')
+
+        # C-M3 & C-M12: Literal "__all__" and prototype keys in UI + multiline location collapsed & trimmed (R2-C-N6).
         special_snap = {
             'kind': 'reminders',
             'defaultSnoozeMinutes': 5,
             'maxSnoozeMonths': 1,
             'reminders': [
                 make_reminder('__all__', title='All-hands', location='Building A\r\n  Room 42\nFloor 3'),
-                make_reminder('constructor', title='Ctor'),
-                make_reminder('__proto__', title='Proto'),
+                make_reminder('constructor', title='Ctor', location=' \n '),
+                make_reminder('__proto__', title='Proto', location='  Trimmed Room  \n'),
                 make_reminder('toString', title='ToStr'),
             ],
         }
         server.push_json(special_snap)
         wait_for(lambda: ui()['remindersCount'] == 4 and ui()['popupItemCount'] == 4, 'special keys rendered')
-        loc_collapsed = [t for t in ui()['popupTexts'] if t['text'] == 'Building A Room 42 Floor 3']
-        assert loc_collapsed and loc_collapsed[0]['maxLines'] == 1, ui()['popupTexts']
+        st_special = ui()
+        loc_collapsed = [t for t in st_special['popupTexts'] if t['text'] == 'Building A Room 42 Floor 3']
+        assert loc_collapsed and loc_collapsed[0]['maxLines'] == 1, st_special['popupTexts']
+        assert not any(t['text'].strip() == '' for t in st_special['popupTexts']), f'whitespace-only location rendered blank text: {st_special["popupTexts"]}'
+        assert any(t['text'] == 'Trimmed Room' for t in st_special['popupTexts']), st_special['popupTexts']
         assert ipc('clickButton', 'popup', 'Snooze', '0') == 'true'
         wait_for(lambda: ui()['popupOpenPicker'] == '__all__', 'literal __all__ row picker open')
         assert ui()['popupBulkPickerOpen'] is False, 'literal __all__ row must NOT open bulk picker'
@@ -1946,6 +2237,11 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
     finally:
         if server is not None:
             server.stop()
+        if kb_display is not None:
+            try:
+                kb_display.disconnect()
+            except Exception:
+                pass
         stop_proc_group(qs_proc)
         stop_proc_group(sway)
 

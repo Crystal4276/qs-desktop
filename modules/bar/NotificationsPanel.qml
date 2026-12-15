@@ -21,15 +21,23 @@ Panel {
     holdOpen: remindersExpanded
     onSwitchToggled: checked => Notifs.setDoNotDisturb(!checked)
 
-    // Sélecteur de report fermé ou liste déchargée : le cadre reprend le clavier (Échap, flèches), comme AppMenuPanel.qml.
+    // Focus perdu (sélecteur fermé/désactivé, ligne retirée ou liste déchargée) : reprend le clavier (Échap, flèches), comme AppMenuPanel.qml.
     function keepKeyboard(): void {
-        if (!visible || previewing || remindersExpanded || !frameItem)
+        if (!visible || previewing || !frameItem)
             return;
         for (let a = frameItem.focusedItem; a; a = a.parent) {
             if (a === frameItem)
                 return;
         }
-        frameItem.forceActiveFocus();
+        ((remindersExpanded && remindersLoader.item) ? remindersLoader.item : frameItem).forceActiveFocus();
+    }
+
+    Connections {
+        target: root.frameItem
+        function onFocusedItemChanged(): void {
+            if (root.visible && !root.previewing && root.keyboardActive)
+                Qt.callLater(root.keepKeyboard);
+        }
     }
 
     onRemindersExpandedChanged: {

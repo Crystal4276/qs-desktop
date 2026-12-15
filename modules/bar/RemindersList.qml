@@ -41,6 +41,18 @@ ColumnLayout {
         bulkPickerOpen = false;
     }
 
+    function handlePickerEnabled(loader: var): void {
+        const nowEnabled = loader.item !== null && loader.item.enabled;
+        const restored = !loader.wasEnabled && nowEnabled;
+        loader.wasEnabled = nowEnabled;
+        if (restored && loader.active && Reminders.lastError !== "" && !Session.lockActive) {
+            Qt.callLater(() => {
+                if (loader && loader.active && loader.item && loader.item.enabled && Reminders.lastError !== "" && !Session.lockActive)
+                    loader.item.focusInput();
+            });
+        }
+    }
+
     function parseDate(s: string, allDay: bool): var {
         if (!s)
             return null;
@@ -104,6 +116,7 @@ ColumnLayout {
         return `${item.isTodo && !hasRange ? "Due " : ""}${timeStr} · ${rel}`;
     }
 
+    focus: true
     spacing: Theme.panel.spacing
 
     Keys.onEscapePressed: event => {
@@ -128,7 +141,6 @@ ColumnLayout {
         interval: 30000
         repeat: true
         triggeredOnStart: true
-        onRunningChanged: if (running) root.localNow = Date.now()
         onTriggered: root.localNow = Date.now()
     }
 
@@ -266,9 +278,9 @@ ColumnLayout {
                         }
 
                         Text {
-                            visible: row.r.location !== ""
+                            visible: text !== ""
                             Layout.fillWidth: true
-                            text: row.r.location.replace(/\s*\r?\n\s*/g, " ")
+                            text: row.r.location.replace(/\s*\r?\n\s*/g, " ").trim()
                             textFormat: Text.PlainText
                             font.family: Theme.font.text
                             font.pixelSize: Theme.panel.smallFontSize
@@ -330,6 +342,7 @@ ColumnLayout {
 
                         Loader {
                             id: rowPicker
+                            property bool wasEnabled: true
                             active: row.r.key !== "" && root.openPicker === row.r.key
                             visible: active
                             Layout.fillWidth: true
@@ -337,6 +350,7 @@ ColumnLayout {
                             Layout.preferredHeight: active ? -1 : 0
                             source: "SnoozePicker.qml"
                             onLoaded: {
+                                wasEnabled = item.enabled;
                                 item.reset(Reminders.defaultSnoozeMinutes);
                                 item.focusInput();
                             }
@@ -355,6 +369,9 @@ ColumnLayout {
                             }
                             Connections {
                                 target: rowPicker.item
+                                function onEnabledChanged(): void {
+                                    root.handlePickerEnabled(rowPicker);
+                                }
                                 function onPicked(minutes: int): void {
                                     const key = row.r.key;
                                     if (key !== "")
@@ -413,12 +430,14 @@ ColumnLayout {
 
     Loader {
         id: bulkPicker
+        property bool wasEnabled: true
         active: root.items.length > 1 && root.bulkPickerOpen
         visible: active
         Layout.fillWidth: true
         Layout.preferredHeight: active ? -1 : 0
         source: "SnoozePicker.qml"
         onLoaded: {
+            wasEnabled = item.enabled;
             item.reset(Reminders.defaultSnoozeMinutes);
             item.focusInput();
         }
@@ -437,6 +456,9 @@ ColumnLayout {
         }
         Connections {
             target: bulkPicker.item
+            function onEnabledChanged(): void {
+                root.handlePickerEnabled(bulkPicker);
+            }
             function onPicked(minutes: int): void {
                 Reminders.snoozeAll(minutes, root.items.filter(r => r.canSnooze).map(r => r.key));
             }
@@ -456,5 +478,7 @@ ColumnLayout {
         font.family: Theme.font.text
         font.pixelSize: Theme.panel.smallFontSize
         wrapMode: Text.Wrap
+        maximumLineCount: 4
+        elide: Text.ElideRight
     }
 }

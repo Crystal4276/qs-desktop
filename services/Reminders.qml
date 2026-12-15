@@ -45,12 +45,14 @@ Singleton {
     property var _pendingSet: new Set()
     property bool _busyAll: false
     property var _inFlight: new Map()
+    property var _bulkQueue: []
     property int _nextReqId: 0
     property int _backoffIndex: 0
     property bool _loaded: false
     property bool _hasSnapshot: false
     property string _lastSnapshot: ""
-    property string _rxBuf: ""
+    property var _rxParts: []
+    property int _rxLen: 0
     property bool _rxDropping: false
     property bool _reconnectImmediately: false
     property bool _destroying: false
@@ -93,20 +95,19 @@ Singleton {
     }
 
     function sendBulk(basePayload: var, keys: var): void {
-        if (_destroying || !_connected || socket.connected !== true || _busyAll)
+        if (_destroying || !_connected || socket.connected !== true || _busyAll || _bulkQueue.length > 0)
             return;
         const list = normalizeKeys(keys);
         if (list !== null && list.length === 0)
             return;
         if (list === null) {
-            enqueueAction(basePayload, "", true);
+            enqueueAction(basePayload, "", true, true);
             return;
         }
-        for (let i = 0; i < list.length; i += 200) {
-            if (_destroying || !_connected || socket.connected !== true)
-                break;
-            enqueueAction(Object.assign({}, basePayload, { keys: list.slice(i, i + 200) }), "", true);
-        }
+        const first = Object.assign({}, basePayload, { keys: list.slice(0, 200) });
+        for (let i = 200; i < list.length; i += 200)
+            _bulkQueue.push(Object.assign({}, basePayload, { keys: list.slice(i, i + 200) }));
+        enqueueAction(first, "", true, true);
     }
 
     function dismissAll(keys: var): void {
@@ -215,7 +216,7 @@ Singleton {
 
     function recomputePending(): void {
         const next = new Set();
-        let bulk = false;
+        let bulk = _bulkQueue.length > 0;
         _inFlight.forEach(entry => {
             if (entry.isBulk)
                 bulk = true;
@@ -246,7 +247,7 @@ Singleton {
             if (entry.deadline < earliest)
                 earliest = entry.deadline;
         });
-        actionTimeoutTimer.interval = Math.max(10, earliest - Date.now());
+        actionTimeoutTimer.interval = Math.max(10, Math.min(root.actionTimeoutMs, earliest - Date.now()));
         actionTimeoutTimer.restart();
     }
 
@@ -255,15 +256,21 @@ Singleton {
             return;
         const now = Date.now();
         const expired = [];
+        let bulkExpired = false;
         _inFlight.forEach((entry, id) => {
-            if (entry.deadline <= now)
+            if (entry.deadline <= now) {
                 expired.push(id);
+                if (entry.isBulk)
+                    bulkExpired = true;
+            }
         });
         if (expired.length > 0) {
             for (let i = 0; i < expired.length; i++)
                 _inFlight.delete(expired[i]);
-            recomputePending();
+            if (bulkExpired && _bulkQueue.length > 0)
+                _bulkQueue.length = 0;
             _lastError = "Thunderbird did not answer in time";
+            recomputePending();
         }
         syncActionTimeout();
     }
@@ -297,11 +304,11 @@ Singleton {
         socket.connected = true;
     }
 
-    function enqueueAction(payload: var, key: string, isBulk: bool): void {
+    function enqueueAction(payload: var, key: string, isBulk: bool, clearErr: bool): void {
         const id = ++_nextReqId;
         _inFlight.set(id, { key: isBulk ? "" : key, isBulk: isBulk, deadline: Date.now() + actionTimeoutMs });
         recomputePending();
-        if (_lastError !== "")
+        if (clearErr && _lastError !== "")
             _lastError = "";
         socket.write(JSON.stringify(Object.assign({ id: id }, payload)) + "\n");
         socket.flush();
@@ -313,7 +320,14 @@ Singleton {
             return;
         if (isBulk ? _busyAll : (!key || _busyAll || _pendingSet.has(key)))
             return;
-        enqueueAction(payload, key, isBulk);
+        enqueueAction(payload, key, isBulk, true);
+    }
+
+    function resetRx(): void {
+        if (_rxParts.length > 0)
+            _rxParts.length = 0;
+        if (_rxLen !== 0)
+            _rxLen = 0;
     }
 
     function handleChunk(data: string): void {
@@ -323,24 +337,31 @@ Singleton {
         while (start < data.length) {
             const nl = data.indexOf("\n", start);
             if (nl === -1) {
-                const tail = data.slice(start);
-                if (_rxBuf.length + tail.length > _maxLineBytes) {
-                    _rxBuf = "";
+                const segLen = data.length - start;
+                if (_rxLen + segLen > _maxLineBytes) {
+                    resetRx();
                     _rxDropping = true;
                     socket.connected = false;
                     return;
                 }
-                _rxBuf += tail;
+                _rxParts.push(start === 0 ? data : data.slice(start));
+                _rxLen += segLen;
                 return;
             }
-            if (_rxBuf.length + (nl - start) > _maxLineBytes) {
-                _rxBuf = "";
+            const segLen = nl - start;
+            if (_rxLen + segLen > _maxLineBytes) {
+                resetRx();
                 _rxDropping = true;
                 socket.connected = false;
                 return;
             }
-            const line = _rxBuf + data.slice(start, nl);
-            _rxBuf = "";
+            const segment = (start === 0 && nl === data.length) ? data : data.slice(start, nl);
+            let line = segment;
+            if (_rxParts.length > 0) {
+                _rxParts.push(segment);
+                line = _rxParts.join("");
+                resetRx();
+            }
             start = nl + 1;
             handleLine(line);
             if (_destroying || _rxDropping || !socket.connected)
@@ -354,7 +375,7 @@ Singleton {
             return;
         if (_hasSnapshot && trimmed === _lastSnapshot) {
             _backoffIndex = 0;
-            if (_lastError !== "")
+            if (_lastError !== "" && !_busyAll)
                 _lastError = "";
             return;
         }
@@ -396,7 +417,7 @@ Singleton {
                 _maxSnoozeMonths = msg.maxSnoozeMonths;
             _backoffIndex = 0;
             _lastSnapshot = trimmed;
-            if (_lastError !== "")
+            if (_lastError !== "" && !_busyAll)
                 _lastError = "";
             _hasSnapshot = true;
             _active = items;
@@ -411,11 +432,26 @@ Singleton {
         if (msg.kind === "reply") {
             if (!Number.isInteger(msg.id) || !_inFlight.has(msg.id))
                 return;
+            const entry = _inFlight.get(msg.id);
             _inFlight.delete(msg.id);
-            syncActionTimeout();
-            recomputePending();
-            if (!msg.ok)
+            if (!msg.ok) {
+                if (entry.isBulk && _bulkQueue.length > 0)
+                    _bulkQueue.length = 0;
                 _lastError = typeof msg.error === "string" && msg.error ? msg.error : "Action failed";
+                syncActionTimeout();
+                recomputePending();
+            } else if (entry.isBulk && _bulkQueue.length > 0) {
+                if (!_destroying && root._connected && socket.connected === true) {
+                    enqueueAction(_bulkQueue.shift(), "", true, false);
+                } else {
+                    _bulkQueue.length = 0;
+                    syncActionTimeout();
+                    recomputePending();
+                }
+            } else {
+                syncActionTimeout();
+                recomputePending();
+            }
         }
     }
 
@@ -432,7 +468,7 @@ Singleton {
             if (root._destroying)
                 return;
             const nowConnected = socket.connected === true;
-            root._rxBuf = "";
+            root.resetRx();
             root._rxDropping = false;
             if (nowConnected) {
                 if (socket.path !== root.socketPath) {
@@ -460,6 +496,8 @@ Singleton {
             }
             if (root._inFlight.size > 0)
                 root._inFlight.clear();
+            if (root._bulkQueue.length > 0)
+                root._bulkQueue.length = 0;
             if (actionTimeoutTimer.running)
                 actionTimeoutTimer.stop();
             if (root._pendingSet.size > 0)
@@ -476,7 +514,7 @@ Singleton {
         onError: {
             if (root._destroying || socket.connected === true || root.socketPath === "")
                 return;
-            root._rxBuf = "";
+            root.resetRx();
             root._rxDropping = false;
             if (!root._reconnectImmediately)
                 root.scheduleReconnect();
@@ -533,6 +571,9 @@ Singleton {
 
     Component.onDestruction: {
         _destroying = true;
+        resetRx();
+        if (_bulkQueue.length > 0)
+            _bulkQueue.length = 0;
         reconnect.stop();
         actionTimeoutTimer.stop();
         socket.connected = false;
