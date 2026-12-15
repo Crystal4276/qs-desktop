@@ -4,22 +4,21 @@ import Quickshell
 import qs.config
 import qs.services
 
-// Calendrier de l'horloge (ARCHITECTURE.md § 8.3, THEME.md § 3 « Calendrier ») : remplace le tooltip calendrier de Waybar. Une carte
+// Calendrier de l'horloge (ARCHITECTURE.md § 7.17, THEME.md § 3 « Calendrier ») : remplace le tooltip calendrier de Waybar. Une carte
 // comme celles du tray (Panel.qml) : aperçu du mois en cours au survol, épinglée au clic, mêmes fermetures.
 // Épinglée : flèches (clic ou clavier) et molette changent de mois, clic sur le titre : retour au mois en cours.
 // Semaine selon la locale du système (dimanche en premier pour en_US, comme Waybar).
-// Sous le mois : les trois prochains rendez-vous de Thunderbird (services/Agenda.qml), relus à l'ouverture ; sous chaque
-// jour occupé, un point par calendrier. Clic sur un jour lu par l'agenda : ses rendez-vous à la place ; nouveau clic, changement de mois ou
-// fermeture : retour aux prochains.
+// Au-dessus du mois : rendez-vous en cours et à venir d'aujourd'hui (Thunderbird, services/Agenda.qml, relus à l'ouverture).
+// Sous chaque jour occupé, un point par calendrier. Sous le mois : les trois prochains rendez-vous à partir de demain
+// (jour abrégé « ddd d » et heure). Clic sur un jour lu par l'agenda : ses rendez-vous à la place de la liste du bas ;
+// nouveau clic, changement de mois, clic sur le titre ou fermeture : retour aux prochains.
 Panel {
     id: root
 
     // Mois affiché : décalage par rapport au mois en cours.
     property int monthOffset: 0
-    // Jour choisi (null : prochains rendez-vous) et rendez-vous listés.
+    // Jour choisi (null : trois prochains rendez-vous à partir de demain).
     property var selected: null
-    readonly property var shown: selected ? Agenda.days[selected.toDateString()] ?? []
-                                          : Agenda.events.filter(e => Agenda.end(e) > minutes.date).slice(0, 3)   // pas encore finis
 
     frameWidth: Math.ceil(frameItem.bodyWidth) + 2 * Theme.panel.padding
     initialFocus: content
@@ -40,14 +39,22 @@ Panel {
         precision: SystemClock.Hours
     }
 
-    // Fin des rendez-vous listés (à part : le mois n'est pas reconstruit chaque minute).
+    // Fin des rendez-vous d'aujourd'hui (à part : le mois n'est pas reconstruit chaque minute).
     SystemClock {
         id: minutes
         precision: SystemClock.Minutes
     }
 
     readonly property date today: clock.date
+    readonly property date todayStart: new Date(today.getFullYear(), today.getMonth(), today.getDate())
+    readonly property date tomorrowStart: new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1)
     readonly property date month: new Date(today.getFullYear(), today.getMonth() + monthOffset, 1)
+
+    readonly property bool todayCovered: Agenda.covers(todayStart)
+    readonly property var todayEvents: (Agenda.days[today.toDateString()] ?? []).filter(e => Agenda.end(e) > minutes.date)
+    readonly property var bottomEvents: selected ? (Agenda.days[selected.toDateString()] ?? [])
+                                                 : Agenda.events.filter(e => Agenda.start(e) >= tomorrowStart).slice(0, 3)
+    readonly property bool hasBottom: selected !== null || bottomEvents.length > 0
 
     // 6 semaines × 7 jours, à partir du premier jour de semaine de la locale avant le 1er du mois.
     readonly property var days: {
@@ -68,6 +75,40 @@ Panel {
             parent: root.frameItem   // toute la carte, marges comprises
             enabled: root.pinned
             onStep: direction => root.monthOffset -= direction
+        }
+
+        // Rendez-vous en cours et à venir d'aujourd'hui (masqué tant qu'aucun agenda couvrant aujourd'hui n'est chargé).
+        PanelSection {
+            visible: root.todayCovered
+            text: "Today"
+        }
+
+        Repeater {
+            model: root.todayEvents
+            CalendarEventRow {
+                required property var modelData
+                Layout.preferredWidth: grid.implicitWidth
+                event: modelData
+                dotColor: root.calendarColor(modelData.calendar)
+                day: root.todayStart
+            }
+        }
+
+        Text {
+            visible: root.todayCovered && root.todayEvents.length === 0
+            Layout.preferredWidth: grid.implicitWidth
+            elide: Text.ElideRight
+            text: "Nothing planned"
+            font.family: Theme.font.text
+            font.pixelSize: Theme.calendar.fontSize
+            color: Theme.calendar.weekday
+        }
+
+        Rectangle {
+            visible: root.todayCovered
+            Layout.fillWidth: true
+            implicitHeight: Theme.panel.border
+            color: Theme.panel.borderColor
         }
 
         // Titre « 2026 October » (format du tooltip Waybar), flèches visibles quand le calendrier est épinglé.
@@ -218,56 +259,30 @@ Panel {
             }
         }
 
-        // Rendez-vous : pastille de la couleur du calendrier, jour et heure (heure seule pour le jour choisi),
-        // titre coupé à la largeur du mois.
+        // Prochains rendez-vous à partir de demain (3 max), ou rendez-vous complets du jour choisi.
+        Rectangle {
+            visible: root.hasBottom
+            Layout.fillWidth: true
+            implicitHeight: Theme.panel.border
+            color: Theme.panel.borderColor
+        }
+
         Repeater {
-            model: root.shown
-            RowLayout {
-                id: event
-
+            model: root.bottomEvents
+            CalendarEventRow {
                 required property var modelData
-                readonly property date start: Agenda.start(modelData)
-                readonly property int days: Math.round((new Date(start).setHours(0, 0, 0, 0) - new Date(root.today).setHours(0, 0, 0, 0)) / 86400000)
-                // Jour de référence (choisi, sinon aujourd'hui) : commencé avant, le rendez-vous le couvre (`spans`) ou y finit (`ends`).
-                readonly property date dayStart: new Date(new Date(root.selected ?? root.today).setHours(0, 0, 0, 0))
-                readonly property bool begunBefore: start < dayStart
-                readonly property bool spans: modelData.all_day || begunBefore && Agenda.end(modelData) >= new Date(dayStart).setDate(dayStart.getDate() + 1)
-                readonly property bool ends: begunBefore && !spans
-                readonly property string time: (ends ? Agenda.end(modelData) : start).toLocaleTimeString(Qt.locale(), "HH:mm")
-
                 Layout.preferredWidth: grid.implicitWidth
-                spacing: Theme.calendar.spacing
-
-                Rectangle {
-                    implicitWidth: Theme.calendar.eventDot
-                    implicitHeight: Theme.calendar.eventDot
-                    radius: Theme.calendar.eventDot / 2
-                    color: root.calendarColor(event.modelData.calendar)
-                }
-
-                Text {
-                    text: root.selected ? (event.spans ? "All day" : event.ends ? "Until " + event.time : event.time)
-                                        : (event.days <= 0 ? "Today" : event.days === 1 ? "Tomorrow" : event.start.toLocaleDateString(Qt.locale(), "ddd d"))
-                                          + (event.spans ? "" : event.ends ? " until " + event.time : " " + event.time)
-                    font.family: Theme.font.text
-                    font.pixelSize: Theme.calendar.fontSize
-                    color: Theme.calendar.weekday
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    text: event.modelData.title
-                    textFormat: Text.PlainText   // titre venu d'une invitation : jamais interprété
-                    elide: Text.ElideRight
-                    font.family: Theme.font.text
-                    font.pixelSize: Theme.calendar.fontSize
-                    color: Theme.calendar.text
-                }
+                event: modelData
+                dotColor: root.calendarColor(modelData.calendar)
+                showDay: root.selected === null
+                day: root.selected ?? root.todayStart
             }
         }
 
         Text {
-            visible: root.selected !== null && root.shown.length === 0
+            visible: root.selected !== null && root.bottomEvents.length === 0
+            Layout.preferredWidth: grid.implicitWidth
+            elide: Text.ElideRight
             text: "Nothing planned"
             font.family: Theme.font.text
             font.pixelSize: Theme.calendar.fontSize

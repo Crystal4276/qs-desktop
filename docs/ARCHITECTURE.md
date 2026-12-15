@@ -783,14 +783,10 @@ molette, ←/→ ; clic sur le titre : mois en cours) ; fermeture : Échap, clic
 marge au bord de l'écran. Limite : après un clic dans le calendrier, Échap et ←/→ ne répondent plus (pas d'API pour rendre le clavier
 à la barre).
 
-Sous le mois, les trois prochains rendez-vous de Thunderbird (ta demande du 2026-12-11) : `services/Agenda.qml` lance
-`Settings.agendaCommand` à chaque ouverture de la carte (aucun processus permanent) et lit son JSON. La commande vient du projet
+Rendez-vous de Thunderbird (`CalendarEventRow.qml`, `services/Agenda.qml`) : `Settings.agendaCommand` est lancée à chaque ouverture de la carte (aucun processus permanent) et son JSON lu. La commande vient du projet
 `mcp-thunderbird` (`python3 -m mcp_thunderbird.agenda`), qui lit déjà le cache du calendrier de Thunderbird (copie privée, récurrences,
 fuseaux) : rien n'est réécrit ici. Tous les calendriers activés, 30 jours avant et après ; annulés et refusés écartés. Chaque
-calendrier a sa couleur de la palette, par son rang dans l'agenda. Sous chaque jour occupé, un point par calendrier (`Agenda.days` : du jour de début à celui de fin, fin à minuit exclue). Clic sur un jour : ses
-rendez-vous à la place des prochains (« Nothing planned » s'il n'y en a pas) ; nouveau clic, changement de mois, clic sur le titre
-ou fermeture : retour aux prochains (pas encore finis, relus chaque minute carte ouverte). Rendez-vous commencé avant le jour
-affiché : « until HH:mm » s'il y finit, sinon comme une journée entière. Lecture une fois par minute au plus (survols répétés, réussie ou non), arrêtée
+calendrier a sa couleur de la palette, par son rang dans l'agenda. Au-dessus du mois (ta demande du 2026-12-15), la section `Today` affiche les rendez-vous en cours et à venir d'aujourd'hui (`Agenda.end(e) > minutes.date`, relus chaque minute ; heure seule, `All day` ou `Until HH:mm` ; `Nothing planned` s'il n'y en a aucun), séparée du mois par un filet fin `Theme.panel.border` en `Theme.panel.borderColor` et masquée tant qu'aucun agenda chargé ne couvre aujourd'hui. Sous chaque jour occupé, un point par calendrier (`Agenda.days` : du jour de début à celui de fin, fin à minuit exclue). Sous le mois (séparés par le même filet, masqué s'il n'y a rien à afficher), les trois prochains rendez-vous commençant à partir de demain (`Agenda.start(e) >= tomorrowStart`, sans doublonner un événement multi-jours déjà affiché dans `Today`), au format jour abrégé `ddd d` (sans `Tomorrow`) et heure (ou jour seul pour une journée entière). Clic sur un jour : ses rendez-vous complets (y compris déjà terminés si l'on clique aujourd'hui) remplacent la liste du bas sans déplacer la grille (« Nothing planned » s'il n'y en a pas) ; nouveau clic, changement de mois, clic sur le titre ou fermeture : retour aux prochains. Rendez-vous commencé avant le jour affiché : « Until HH:mm » s'il y finit, sinon « All day ». Lecture une fois par minute au plus (survols répétés, réussie ou non), arrêtée
 au bout de 30 s ; lecture ratée : les précédents restent. La commande donne aussi les jours lus : hors d'eux, un jour n'est pas cliquable (la carte n'en sait rien). Un calendrier CalDAV n'est en cache qu'avec « Support
 hors ligne » coché dans Thunderbird. Titre en `Text.PlainText` (donnée d'une invitation). Sans commande, ou si elle échoue : rien.
 

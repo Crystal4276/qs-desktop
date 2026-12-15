@@ -10,6 +10,19 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Calendrier : rendez-vous du jour au-dessus et prochains à partir de demain (2026-12-15)
+
+- Ta demande : déplacer les rendez-vous d'aujourd'hui (en cours et à venir uniquement) au-dessus du mois avec l'en-tête `Today`, garder en dessous les trois prochains événements à partir de demain, et remplacer `Tomorrow` par le jour abrégé (plus court, au même format `ddd d` que les jours suivants).
+- Changements (aucune nouvelle valeur dans `Theme.qml`, aucune modification de `services/Agenda.qml`, `mcp-thunderbird` ni `deps/`) :
+  - `modules/bar/CalendarEventRow.qml` : ligne de rendez-vous extraite dans son propre fichier (évite le blocage des composants en ligne au rechargement à chaud) ; heure seule / `All day` / `Until HH:mm` pour un jour précis, `ddd d` (+ heure hors journée entière) pour les prochains, titre en `Text.PlainText` avec ellipse à la largeur de la grille.
+  - `modules/bar/CalendarPanel.qml` : bloc `Today` (`PanelSection`) au-dessus du titre du mois (`Agenda.days[today]` filtré sur `Agenda.end(e) > minutes.date`, `Nothing planned` si vide, masqué tant qu'`Agenda.covers(todayStart)` est faux) ; sous la grille, les 3 prochains commençant à `tomorrowStart` ou après (`Agenda.start(e) >= tomorrowStart`, sans doublonner les événements multi-jours déjà en cours), ou les rendez-vous complets du jour cliqué (la grille reste fixe sous le curseur ; cliquer aujourd'hui permet toujours de voir aussi les rendez-vous terminés) ; filets `1 px` `Theme.panel.borderColor` (comme `AppMenuPanel.qml`) masqués quand la section correspondante est absente.
+  - `docs/THEME.md` § 3 et `docs/ARCHITECTURE.md` § 7.17 mis à jour.
+- Vérifié :
+  - banc Sway headless isolé (`QS_TEST=1`, faux `agendaCommand`) : **14/14 PASS** (sans agenda, jeu complet avec passés masqués / en cours / à venir / multi-jours / nuit à cheval / HTML brut / troncature / plafond à 3 / `ddd d` sans `Tomorrow`, sélection futur / lendemain / aujourd'hui / vide sans saut de grille `gridY=223`, changement de mois, journée vide, absence de prochains sans filet orphelin, fermeture, fenêtre d'agenda périmée masquée, mode aperçu, bornes minuit et événement commencé la veille) + test de rechargement à chaud depuis l'ancienne version (`Configuration Loaded`, `frameW=310`, `dividers=2`) ; **0** nouvel avertissement QML (seuls les avertissements préexistants Qt 6.12.1, PipeWire et portail sur bus privé) ; captures vérifiées dans `.shots/cal-today/`.
+  - `python3 scripts/test-bar.py` : échec préexistant identique avant et après modification (`width == 1480`, `level == 2` au lieu de `1`, hors périmètre calendrier).
+  - bureau réel (Hyprland sur `DP-8`) rechargé à chaud au même PID (`491204`) sans aucun `WARN`/`ERROR`, IPC actif (`lock isLocked`, `outputs blocks`).
+- **À tester à la main** : survol et clic sur l'horloge sur le vrai bureau (vérifier les coins arrondis Hyprland, la lisibilité du filet, le format `Wed 16` et le clic sur plusieurs jours).
+
 ## Web apps Office : import automatique depuis « Ouvrir avec » (2026-12-14)
 
 - Ta demande : remplacer la routine manuelle (`Upload`, `Ctrl+L`, `Ctrl+V`, `Entrée`) lors d'un « Ouvrir avec → Powerpoint / Word / Excel » par un import automatique dans Microsoft 365 Online (zéro clic, zéro sélecteur GTK).
