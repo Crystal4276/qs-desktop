@@ -21,7 +21,7 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   - banc Sway headless isolé (`QS_TEST=1`, faux `agendaCommand`) : **14/14 PASS** (sans agenda, jeu complet avec passés masqués / en cours / à venir / multi-jours / nuit à cheval / HTML brut / troncature / plafond à 3 / `ddd d` sans `Tomorrow`, sélection futur / lendemain / aujourd'hui / vide sans saut de grille `gridY=223`, changement de mois, journée vide, absence de prochains sans filet orphelin, fermeture, fenêtre d'agenda périmée masquée, mode aperçu, bornes minuit et événement commencé la veille) + test de rechargement à chaud depuis l'ancienne version (`Configuration Loaded`, `frameW=310`, `dividers=2`) ; **0** nouvel avertissement QML (seuls les avertissements préexistants Qt 6.12.1, PipeWire et portail sur bus privé) ; captures vérifiées dans `.shots/cal-today/`.
   - `python3 scripts/test-bar.py` : échec préexistant identique avant et après modification (`width == 1480`, `level == 2` au lieu de `1`, hors périmètre calendrier).
   - bureau réel (Hyprland sur `DP-8`) rechargé à chaud au même PID (`491204`) sans aucun `WARN`/`ERROR`, IPC actif (`lock isLocked`, `outputs blocks`).
-- **À tester à la main** : survol et clic sur l'horloge sur le vrai bureau (vérifier les coins arrondis Hyprland, la lisibilité du filet, le format `Wed 16` et le clic sur plusieurs jours).
+- **Validé à la main par toi (2026-12-15)** : OK.
 
 ## Web apps Office : import automatique depuis « Ouvrir avec » (2026-12-14)
 
