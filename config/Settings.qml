@@ -33,6 +33,8 @@ Singleton {
     readonly property string updateCommand: config.updateCommand ?? ""
     // Prochains rendez-vous de la carte du calendrier (services/Agenda.qml) : commande shell qui imprime leur JSON ; vide : aucun.
     readonly property string agendaCommand: config.agendaCommand ?? ""
+    // Socket Unix de Thunderbird pour les rappels calendrier (services/Reminders.qml) : chemin absolu ou relatif à $XDG_RUNTIME_DIR ; vide : désactivé.
+    readonly property string remindersSocket: config.remindersSocket ?? ""
     // Lecteur suivi par le module `mpris` : nom D-Bus après `org.mpris.MediaPlayer2.` (option `player` de Waybar).
     readonly property string mediaPlayer: config.mediaPlayer ?? ""
     // Fonds d'écran (ARCHITECTURE § 7.11) : dossier (vide : « Wallpapers » dans le dossier Images XDG) et choix de départ, tant que

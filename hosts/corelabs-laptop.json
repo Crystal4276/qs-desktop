@@ -1,6 +1,7 @@
 {
   "profile": "travail",
   "agendaCommand": "PYTHONPATH=$HOME/mcp-thunderbird exec python3 -m mcp_thunderbird.agenda",
+  "remindersSocket": "mcp-thunderbird.sock",
   "windows11": {
     "uri": "qemu:///system",
     "domain": "win11"
