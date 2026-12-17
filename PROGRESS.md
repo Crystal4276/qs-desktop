@@ -10,6 +10,17 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Multiroom : découplage d'horloge PipeWire pour Snapcast (`Dummy-Driver`) (2026-12-17)
+
+- Constat : coupure nette du son en lecture AirPlay après ~5 min alors que `shairport-sync` et `snapserver` continuaient de tourner (`snapclient` rejetait tous les paquets avec `No chunks available`).
+- Cause racine (vérifiée sur le protocole binaire `snapserver` et le code `pipewire_stream.cpp` de `snapcast 0.35.0`) :
+  - `SnapcastMultiroom` partageait le pilote du DAC USB (`SMSL`) avec les applications locales (dont Chromium à quantum `512/48000`) ; les xruns/recalculs de graphe faisaient dériver `tvEncodedChunk_` dans le passé (jamais recalé tant que le flux reste `playing`) jusqu'à dépasser `buffer = 160 ms` (`-260 ms` mesuré).
+  - En outre, sans maintien actif du nœud, PipeWire suspendait `SnapcastMultiroom` immédiatement à la pause avant `idle_threshold`, figeant `snapserver` en `playing` et faisant repartir la lecture suivante à `-1533 ms` (silence total dès la reprise).
+- Correctif sur `terrier` (configs hors Git) :
+  - `pipewire/client.conf.d/60-spotify-multiroom.conf` : ajout de `node.group = "pipewire.dummy"` et `node.always-process = true` sur `SnapcastMultiroom` (horloge monotone `clock.system.monotonic` alignée sur `steady_clock` de `snapserver`, isolée du DAC USB et des autres flux ; maintien du flux de silence au repos pour garantir le retour en `idle`).
+  - `snapcast/snapserver.conf` : `idle_threshold` ramené de `2000` à `500` ms pour recaler `tvEncodedChunk_` dès ≥ 0,5 s de silence numérique (pause ou changement de piste), sans trafic réseau au repos (`send_silence` inactif).
+- Vérifié : bac à sable isolé avec `snapserver 0.35.0` (pause 1,5 s → `idle` atteint → reprise à `-18 ms` au lieu de `-1533 ms`), direct (`SnapcastMultiroom` sur `Dummy-Driver`, 0 xrun, `Bureau` + `Salon` connectés, tunnel distant reconnecté en une fois sans boucle), revues de code indépendantes → **APPROVE** (0 bloquant, 0 important).
+
 ## Rappels calendrier Thunderbird dans les notifications (2026-12-15)
 
 - Ta demande : remplacer la fenêtre de rappels Thunderbird (`calendar-alarm-dialog.xhtml`, qui s'ouvrait en tuile plein cadre) par un popup groupé critique et une carte active dans le centre de notifications de `qs-desktop`, avec parité des actions Thunderbird (*Snooze* préréglé ou libre, *Dismiss*, *Details*, lien cliquable, *Snooze all* / *Dismiss all*), percée du mode « ne pas déranger » et repli local persistant au rechargement à chaud.
