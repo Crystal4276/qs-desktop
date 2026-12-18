@@ -18,8 +18,8 @@ Panel {
         if (Audio.muted === checked)
             Audio.toggleMute();
     }
-    readonly property bool multiroomActive: Audio.sink?.properties["application.name"] === "Snapcast"
-    readonly property string multiroomUrl: multiroomActive ? String(Audio.sink?.properties["snapcast.url"] ?? "").trim() : ""
+    readonly property bool multiroomActive: Audio.sink?.properties?.["application.name"] === "Snapcast"
+    readonly property string multiroomUrl: multiroomActive ? String(Audio.sink?.properties?.["snapcast.url"] ?? "").trim() : ""
     readonly property bool multiroomVisible: multiroomActive && Snapcast.serverUrl === multiroomUrl && Snapcast.clientIds.length > 0
     readonly property string snapcastTarget: (visible && multiroomActive) ? ("u:" + multiroomUrl) : ""
 
@@ -57,23 +57,25 @@ Panel {
     }
 
     function isSnapclientStream(node: PwNode): bool {
-        return node.properties["application.id"] === "snapcast"
-            || node.properties["application.name"] === "Snapclient"
-            || node.name === "Snapcast";
+        const p = node?.properties;
+        return p?.["application.id"] === "snapcast"
+            || p?.["application.name"] === "Snapclient"
+            || node?.name === "Snapcast";
     }
 
     function isTunnelStream(node: PwNode): bool {
-        return (node.properties["application.id"] === "org.pipewire.PipeWire"
-            || node.properties["application.name"] === "PipeWire")
-            && (node.properties["pipewire.client.access"] === "restricted"
-                || /^Tunnel\s/i.test(String(node.properties["media.name"] ?? "")));
+        const p = node?.properties;
+        return (p?.["application.id"] === "org.pipewire.PipeWire"
+            || p?.["application.name"] === "PipeWire")
+            && (p?.["pipewire.client.access"] === "restricted"
+                || /^Tunnel\s/i.test(String(p?.["media.name"] ?? "")));
     }
 
     function isHiddenStream(node: PwNode): bool {
         if (isSnapclientStream(node))
             return true;
         if (isTunnelStream(node)) {
-            const c = node.properties["pulse.corked"];
+            const c = node?.properties?.["pulse.corked"];
             return c === true || c === "true";
         }
         return false;
@@ -86,23 +88,23 @@ Panel {
     // Sortie matérielle locale de Snapclient : la pièce locale suit directement son volume et son muet (aucune double atténuation).
     readonly property PwNode localSnapSink: {
         const stream = Audio.streams.find(n => isSnapclientStream(n));
-        const target = stream?.properties["target.object"] || "";
-        const legacy = stream?.properties["node.target"] || "";
+        const target = stream?.properties?.["target.object"] || "";
+        const legacy = stream?.properties?.["node.target"] || "";
         if (!target && !legacy)
             return null;
-        return Audio.sinks.find(s => s.properties["application.name"] !== "Snapcast"
-            && (target ? (s.name === target || String(s.properties["object.serial"] ?? "") === target)
+        return Audio.sinks.find(s => s?.properties?.["application.name"] !== "Snapcast"
+            && (target ? (s.name === target || String(s?.properties?.["object.serial"] ?? "") === target)
                 : (s.name === legacy || String(s.id) === legacy))) ?? null;
     }
 
     function appName(node: PwNode): string {
-        return node.properties["application.name"] || node.description || node.name;
+        return node?.properties?.["application.name"] || node?.description || node?.name || "";
     }
 
     // Icône de l'application (nom d'icône annoncé, sinon nom du programme), icône audio générique à défaut.
     function appIcon(node: PwNode): string {
-        const p = node.properties;
-        const name = p["application.icon-name"] || p["application.process.binary"] || (p["application.name"] ?? "").toLowerCase();
+        const p = node?.properties;
+        const name = p?.["application.icon-name"] || p?.["application.process.binary"] || (p?.["application.name"] ?? "").toLowerCase();
         return Quickshell.iconPath(name, "audio-x-generic");
     }
 
@@ -269,8 +271,8 @@ Panel {
                 clickable: false
                 icon: root.appIcon(stream.modelData)
                 text: root.appName(stream.modelData)
-                subtext: stream.modelData.properties["media.name"] !== root.appName(stream.modelData)
-                    ? (stream.modelData.properties["media.name"] ?? "") : ""
+                subtext: (stream.modelData?.properties?.["media.name"] ?? "") !== root.appName(stream.modelData)
+                    ? (stream.modelData?.properties?.["media.name"] ?? "") : ""
             }
 
             VolumeLine {

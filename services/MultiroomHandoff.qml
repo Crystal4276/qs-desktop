@@ -53,11 +53,10 @@ Singleton {
         return node?.properties?.["application.name"] === "Snapcast";
     }
 
-    // Recherche à la demande pour ne jamais manquer un sink apparu avant son hydratation `ready`.
+    // Recherche à la demande du sink Snapcast local (exclut les tunnels distants `snapcast.url`).
     function _findMultiroomSink(): PwNode {
         const sinks = Audio.sinks ?? [];
-        return sinks.find(s => isMultiroomSink(s) && !s?.properties?.["snapcast.url"])
-            ?? sinks.find(s => isMultiroomSink(s)) ?? null;
+        return sinks.find(s => isMultiroomSink(s) && !s?.properties?.["snapcast.url"]) ?? null;
     }
 
     // État conservé et actualisé via `Connections` (jamais de liaison directe sur objets natifs PipeWire/MPRIS,
@@ -162,18 +161,20 @@ Singleton {
 
     function _ensureAirplayRelease(): void {
         if (_airplayOwned && !airplayActive && !airplayReleaseTimer.running
-                && _busyKind !== "airplay" && !airplayResumeTimer.running && !activeCheckProc.running) {
+                && _busyKind !== "airplay" && !airplayResumeTimer.running
+                && (!activeCheckProc.running || _activeCheckGen !== _gen)) {
             airplayReleaseTimer.restart();
         }
     }
 
     function _airplayTitleMismatch(spTitleRaw: string): bool {
         const liveApTitle = String(_shairportPlayer?.trackTitle ?? "").trim();
-        const recentAp = airplayActive || (_lastAirplayActiveMs > 0 && Date.now() - _lastAirplayActiveMs <= 15000);
+        const apAge = _lastAirplayActiveMs > 0 ? Date.now() - _lastAirplayActiveMs : -1;
+        const recentAp = airplayActive || (apAge >= 0 && apAge <= 15000);
         const apRaw = liveApTitle !== "" ? liveApTitle : (recentAp ? _lastAirplayTitle : "");
         const apTitle = apRaw.split(" • ")[0].trim().toLowerCase();
         const spTitle = String(spTitleRaw ?? "").trim().toLowerCase();
-        if (apTitle === "" || spTitle === "")
+        if (apTitle === "" || apTitle === "not available" || spTitle === "")
             return false;
         const titlesMatch = apTitle === spTitle
             || (apTitle.length >= 4 && spTitle.length >= 4 && (apTitle.includes(spTitle) || spTitle.includes(apTitle)));
@@ -310,9 +311,12 @@ Singleton {
                 dropCooldown.restart();
                 _startLocalHandoff();
             } else {
+                const hadAirplay = _airplayOwned;
                 airplayReleaseTimer.stop();
                 _airplayOwned = false;
                 _lastAirplayTitle = "";
+                if (hadAirplay && _shairportPlayer !== null)
+                    _dropAirplay(null);
             }
         }
     }
@@ -320,7 +324,8 @@ Singleton {
     function _refreshPlayers(): void {
         const list = Mpris.players?.values ?? [];
         const sps = list.find(p => p && p.dbusName === "org.mpris.MediaPlayer2.ShairportSync") ?? null;
-        const sp = list.find(p => p && p.dbusName === "org.mpris.MediaPlayer2.spotify") ?? null;
+        const sp = list.find(p => p && (p.dbusName === "org.mpris.MediaPlayer2.spotify"
+            || p.dbusName.startsWith("org.mpris.MediaPlayer2.spotify."))) ?? null;
         const spOpen = sp !== null;
         const spPlaying = sp ? sp.playbackState === MprisPlaybackState.Playing : false;
         if (_spotifyPlayer !== sp)
@@ -394,10 +399,10 @@ Singleton {
         // pause Spotify quand `_airplayOwned` est vrai (pause manuelle iPhone ou télécommande desktop), mais uniquement
         // quand une lecture réellement locale (`wasLocalSpotify` ou `_localSpotifyLastMs <= 6 s`) cède la place à
         // AirPlay — et le jeton local est immédiatement consommé pour empêcher toute boucle de reprise.
-        if (enabled && _sinkInitialized && _findMultiroomSink() !== null
+        if (enabled && _sinkInitialized && _findMultiroomSink() !== null && sps !== null
                 && !wasAirplayOwned && _busyKind !== "local" && !dropProc.running && !dropCooldown.running) {
-            const hadLocalSpotify = wasLocalSpotify
-                || (_localSpotifyLastMs > 0 && Date.now() - _localSpotifyLastMs <= 6000);
+            const localAge = _localSpotifyLastMs > 0 ? Date.now() - _localSpotifyLastMs : -1;
+            const hadLocalSpotify = wasLocalSpotify || (localAge >= 0 && localAge <= 6000);
             const airplayJustConnected = !wasActive && active && hadLocalSpotify;
             const localSpJustPaused = wasSpPlaying && !spPlaying && wasLocalSpotify && !active;
             if (airplayJustConnected || localSpJustPaused) {
@@ -529,8 +534,10 @@ Singleton {
         ]
         stdout: StdioCollector { id: activeOut }
         onExited: exitCode => {
-            if (root._activeCheckGen !== root._gen)
+            if (root._activeCheckGen !== root._gen) {
+                root._ensureAirplayRelease();
                 return;
+            }
             if (!root.enabled || root.busy || dropProc.running || dropCooldown.running
                     || root._findMultiroomSink() === null) {
                 root._resumeRetriesLeft = 0;
@@ -568,8 +575,11 @@ Singleton {
             root._lastAirplayTitle = "";
             const cbs = root._dropCallbacks.slice();
             root._dropCallbacks = [];
-            if (exitCode !== 0 && root.lastError === "" && root.lastAction !== "cancelled")
-                root.lastError = `drop-exit-${exitCode}`;
+            if (exitCode !== 0 && root.lastAction !== "cancelled") {
+                console.warn(`MultiroomHandoff: shairport-sync restart failed (exit ${exitCode})`);
+                if (root.lastError === "")
+                    root.lastError = `drop-exit-${exitCode}`;
+            }
             for (let i = 0; i < cbs.length; i++)
                 cbs[i](exitCode === 0);
             if (root._dropPending) {
@@ -692,7 +702,7 @@ Singleton {
     Process {
         id: stateWriter
         command: [
-            "python3", "-I", "-c",
+            "timeout", "5s", "python3", "-I", "-c",
             "import json, os, secrets, sys; from pathlib import Path\n"
             + "d = json.loads(sys.stdin.read())\n"
             + "p = Path(d['path'])\n"

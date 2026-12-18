@@ -7,6 +7,7 @@ import http.server
 import importlib.util
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -212,15 +213,27 @@ def run_auth_tests():
             )
 
             auth_line = ""
+            stdout_buf = b""
+            stdout_fd = cli_proc.stdout.fileno()
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
-                line = cli_proc.stdout.readline()
-                if not line:
+                remaining = max(0.05, deadline - time.monotonic())
+                ready, _, _ = select.select([stdout_fd], [], [], remaining)
+                if not ready:
                     break
-                if "https://accounts.spotify.com/authorize?" in line:
-                    auth_line = line.strip()
+                chunk = os.read(stdout_fd, 4096)
+                if not chunk:
                     break
-            state = urllib.parse.parse_qs(urllib.parse.urlparse(auth_line).query).get("state", [""])[0]
+                stdout_buf += chunk
+                for line in stdout_buf.decode("utf-8", errors="replace").splitlines():
+                    if "https://accounts.spotify.com/authorize?" in line:
+                        auth_line = line.strip()
+                        break
+                if auth_line:
+                    break
+            auth_qs = urllib.parse.parse_qs(urllib.parse.urlparse(auth_line).query)
+            state = auth_qs.get("state", [""])[0]
+            expected_challenge = auth_qs.get("code_challenge", [""])[0]
 
             # Callback listener MUST already be bound by the time the URL was printed.
             bad_status = 0
@@ -231,6 +244,7 @@ def run_auth_tests():
 
             with urllib.request.urlopen(f"http://127.0.0.1:{cb_port}/callback?code=goodcode&state={state}", timeout=5) as resp:
                 good_status = resp.status
+                cb_headers = {k.lower(): v for k, v in resp.headers.items()}
 
             rc = cli_proc.wait(timeout=10)
         finally:
@@ -246,13 +260,24 @@ def run_auth_tests():
         saved = json.loads(out_path.read_text()) if out_path.exists() else {}
         dir_mode = stat.S_IMODE(out_path.parent.stat().st_mode) if out_path.exists() else 0
         file_mode = stat.S_IMODE(out_path.stat().st_mode) if out_path.exists() else 0
+        verifier_sent = token_requests[0].get("code_verifier", [""])[0] if token_requests else ""
+        computed_challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier_sent.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+            if verifier_sent
+            else ""
+        )
+        verifier_matches = bool(verifier_sent) and computed_challenge == expected_challenge
 
         check(
             "auth-7-loopback-pkce-flow",
             rc == 0
             and bad_status == 400
             and good_status == 200
+            and cb_headers.get("cache-control") == "no-store"
+            and cb_headers.get("x-content-type-options") == "nosniff"
+            and cb_headers.get("content-security-policy") == "default-src 'none'"
             and len(token_requests) == 1
+            and verifier_matches
             and token_requests[0].get("grant_type") == ["authorization_code"]
             and token_requests[0].get("code") == ["goodcode"]
             and token_requests[0].get("client_id") == ["my-client-id"]
@@ -262,8 +287,30 @@ def run_auth_tests():
             and bool(saved.get("created_at"))
             and dir_mode == 0o700
             and file_mode == 0o600,
-            f"rc={rc} bad={bad_status} good={good_status} reqs={token_requests} saved={saved} dir={oct(dir_mode)} file={oct(file_mode)}",
+            f"rc={rc} bad={bad_status} good={good_status} hdrs={cb_headers} vmatch={verifier_matches} reqs={token_requests} saved={saved} dir={oct(dir_mode)} file={oct(file_mode)}",
         )
+
+        # auth-8: exchange_code refuses HTTP 307 redirects (RFC 9700 defense-in-depth)
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_POST(self):
+                self.send_response(307)
+                self.send_header("Location", "http://127.0.0.1:1/steal")
+                self.end_headers()
+
+        redir_port = free_port()
+        redir_srv = ReuseTCPServer(("127.0.0.1", redir_port), RedirectHandler)
+        threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+        redir_blocked = False
+        try:
+            mod.exchange_code("cid", "code", "http://127.0.0.1:8888/callback", "v" * 64, token_url=f"http://127.0.0.1:{redir_port}/api/token")
+        except RuntimeError as e:
+            redir_blocked = "HTTP 307" in str(e)
+        finally:
+            redir_srv.shutdown()
+            redir_srv.server_close()
+        check("auth-8-exchange-refuses-307-redirect", redir_blocked)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -524,6 +571,11 @@ class FakeSpotifyServer:
                 if mode == "fail":
                     self._write_json(500, {"error": "server_error"})
                     return
+                if mode == "hold_fail":
+                    parent.player_started.set()
+                    parent.player_release.wait(timeout=10.0)
+                    self._write_json(500, {"error": "server_error"})
+                    return
                 if mode == "hang":
                     parent.player_started.set()
                     parent.player_release.wait(timeout=10.0)
@@ -715,10 +767,10 @@ def run_qml_bench(source: Path):
             QS_SPOTIFY_STATE=str(spotify_state),
             QS_SPOTIFY_ACCOUNTS_URL=f"http://127.0.0.1:{srv.port}/api/token",
             QS_SPOTIFY_API_URL=f"http://127.0.0.1:{srv.port}/v1",
-            QS_HANDOFF_COOLDOWN_MS="450",
-            QS_HANDOFF_TIMEOUT_MS="900",
+            QS_HANDOFF_COOLDOWN_MS="550",
+            QS_HANDOFF_TIMEOUT_MS="1400",
             QS_HANDOFF_RESUME_MS="200",
-            QS_HANDOFF_CONFIRM_MS="80",
+            QS_HANDOFF_CONFIRM_MS="160",
             QS_HANDOFF_RELEASE_MS="350",
             GIO_USE_VFS="local",
             GVFS_DISABLE_FUSE="1",
@@ -954,14 +1006,15 @@ def run_qml_bench(source: Path):
         drops_before = drop_count()
         select_sink("local_dac")
         assert srv.player_started.wait(timeout=5.0), "Hanging token request did not start"
-        # Wait past dropCooldownMs (450ms) while still busy, then trigger Playing flicker
-        time.sleep(0.55)
+        # Wait past dropCooldownMs (550ms) while still busy (< httpTimeoutMs=1400ms), then trigger Playing flicker
+        time.sleep(0.65)
+        still_busy = handoff_status()["busy"]
         set_airplay("Paused")
         time.sleep(0.05)
         set_airplay("Playing")
         time.sleep(0.1)
         bounced_during_busy = sink() == "SnapcastMultiroom"
-        # Wait for httpTimeoutMs (900ms) to trigger -> DropSession runs and restarts dropCooldown
+        # Wait for httpTimeoutMs (1400ms) to trigger -> DropSession runs and restarts dropCooldown
         wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"])
         # Flicker right after DropSession must ALSO be blocked by restarted dropCooldown
         set_airplay("Playing")
@@ -973,8 +1026,8 @@ def run_qml_bench(source: Path):
         wait_for(lambda: not handoff_status()["airplayActive"])
         check(
             "10-http-timeout-drops-and-blocks-busy-and-post-drop-flickers",
-            not bounced_during_busy and not bounced_after_drop and drop_count() == drops_before + 1 and handoff_status()["lastError"] == "timeout",
-            f"during={bounced_during_busy} after={bounced_after_drop} st={handoff_status()}",
+            still_busy and not bounced_during_busy and not bounced_after_drop and drop_count() == drops_before + 1 and handoff_status()["lastError"] == "timeout",
+            f"still_busy={still_busy} during={bounced_during_busy} after={bounced_after_drop} st={handoff_status()}",
         )
 
         # 11. 200 with is_playing=false, then 200 with active device already local -> drop-non-spotify (no PUT)
@@ -1439,14 +1492,19 @@ def run_qml_bench(source: Path):
         wait_for(lambda: not handoff_status()["airplayOwned"] and handoff_status()["localSpotifyActive"])
         ok_no_wedge_abort = not handoff_status()["airplayOwned"] and handoff_status()["localSpotifyActive"]
 
-        # Critical #1b: token 500 during Step 4 after airplayReleaseMs -> _airplayOwned MUST NOT stay wedged true!
-        srv.token_mode = "fail"
+        # Critical #1b: token 500 held PAST airplayReleaseMs while airplayActive==false -> _airplayOwned MUST NOT wedge!
+        make_local_spotify()
+        srv.token_mode = "hold_fail"
         srv.fail_next_401 = True
+        srv.player_started.clear()
+        srv.player_release.clear()
         set_airplay("Playing")
         set_spotify("Paused")
-        time.sleep(0.1)
+        assert srv.player_started.wait(timeout=5.0), "Step 4 token_mode=hold_fail did not start (24b)"
         set_airplay("Stopped")
         set_airplay_active(True)
+        time.sleep(0.45)  # past airplayReleaseMs=350ms while token refresh is in flight!
+        srv.player_release.set()
         wait_for(lambda: handoff_status()["lastError"] == "token-http-500" and not handoff_status()["busy"])
         srv.token_mode = "ok"
         wait_for(lambda: not handoff_status()["airplayOwned"])
@@ -1507,7 +1565,87 @@ def run_qml_bench(source: Path):
             f"retry401={ok_play_401_retry} err500={ok_play_500} play_calls={srv.play_calls} st={handoff_status()}",
         )
 
-        # 27. Zero QML warnings and ZERO leaked tokens (checking every minted access & refresh token)
+        # 27. Step 2 drops paused AirPlay session within airplayOwned window + "Not Available" title placeholder ignored
+        make_local_spotify()
+        set_airplay_title("Not Available")
+        srv.play_calls.clear()
+        srv.player_payload = {
+            "is_playing": False,
+            "device": {"id": "iphone-1", "name": "iPhone"},
+            "item": {"name": "Courez Courez"},
+        }
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom" and handoff_status()["airplayPlaying"])
+        set_spotify("Paused")
+        wait_for(lambda: len(srv.play_calls) >= 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "resumed-airplay")
+        ok_not_avail_title = len(srv.play_calls) == 1
+
+        # AirPlay pauses (MPRIS Stopped) while still _airplayOwned -> leaving Multiroom MUST still drop AirPlay!
+        set_airplay("Stopped")
+        wait_for(lambda: not handoff_status()["airplayActive"] and handoff_status()["airplayOwned"])
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["airplayOwned"])
+        ok_drop_paused_owned = drop_count() == drops_before + 1
+        check(
+            "27-not-available-title-and-step2-drops-paused-owned-airplay",
+            ok_not_avail_title and ok_drop_paused_owned,
+            f"not_avail={ok_not_avail_title} drop_paused={ok_drop_paused_owned} drops={drop_count()}",
+        )
+
+        # 28. Real ShairportSync D-Bus unregister/re-register (simulates real systemd restart) + hot-reload with active XHR/timers!
+        time.sleep(0.6)
+        sps_proc_old = next(p for p in procs if p.args and str(sps_script) in str(p.args))
+        stop_proc(sps_proc_old)
+        wait_for(lambda: "org.gnome.ShairportSync" not in run("busctl", "--user", "list", env=env))
+        sps_new = spawn(["python3", str(sps_script), str(event_log)], "shairport-restarted", env)
+        wait_for(lambda: "org.gnome.ShairportSync" in run("busctl", "--user", "list", env=env))
+        time.sleep(0.15)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom" and handoff_status()["airplayPlaying"])
+        ok_rebind = sink() == "SnapcastMultiroom"
+
+        # Hot-reload while GET /v1/me/player is held in-flight (Component.onDestruction cleans XHR + all timers cleanly!)
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        srv.put_calls.clear()
+        drops_before = drop_count()
+        select_sink("local_dac")
+        assert srv.player_started.wait(timeout=5.0), "Held GET did not start before hot-reload (28)"
+        log_before = (work / "qs.log").read_text().count("Configuration Loaded")
+        (root / "shell.qml").write_text(TEST_SHELL + "\n// hot-reload active-xhr marker\n")
+        wait_for(lambda: (work / "qs.log").read_text().count("Configuration Loaded") > log_before)
+        srv.player_release.set()
+        srv.player_mode = "ok"
+        time.sleep(0.3)
+        ok_reload_abort = drop_count() == drops_before and len(srv.put_calls) == 0
+        check(
+            "28-shairport-dbus-restart-rebind-and-hot-reload-active-xhr-teardown",
+            ok_rebind and ok_reload_abort,
+            f"rebind={ok_rebind} reload_abort={ok_reload_abort} drops={drop_count()} puts={srv.put_calls}",
+        )
+
+        # 29. Multi-host remote-tunnel sink (`snapcast.url`) is ignored when local SnapcastMultiroom is destroyed!
+        multi_node = pw_node("SnapcastMultiroom")
+        run("pw-cli", "create-node", "adapter",
+            '{ factory.name=support.null-audio-sink node.name=RemoteTunnel node.description="Multiroom (remote)" application.name="Snapcast" snapcast.url="http://10.0.0.1:1780/jsonrpc" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }',
+            env=env)
+        wait_for(lambda: "RemoteTunnel" in json.loads(run("qs", "ipc", "--pid", pid, "call", "bench", "sinkNames", env=env)))
+        run("pw-cli", "destroy", str(multi_node["id"]), env=env)
+        wait_for(lambda: "SnapcastMultiroom" not in json.loads(run("qs", "ipc", "--pid", pid, "call", "bench", "sinkNames", env=env)))
+        select_sink("local_dac")
+        set_airplay("Stopped")
+        time.sleep(0.6)
+        set_airplay("Playing")
+        time.sleep(0.25)
+        check(
+            "29-remote-snapcast-url-tunnel-ignored-on-laptop",
+            sink() == "local_dac",
+            f"sink={sink()}",
+        )
+
+        # 30. Zero QML warnings and ZERO leaked tokens (checking every minted access & refresh token)
         stop_proc(spotify_proc)
         log = (work / "qs.log").read_text()
         qs_bad = [
@@ -1516,11 +1654,11 @@ def run_qml_bench(source: Path):
         ]
         all_secrets = ["ref-init", "ref-rotated-2", "ref-atomic-3", "ref-rotated-4"] + [f"acc-{i}" for i in range(1, srv.token_counter + 1)]
         leaked = [t for t in all_secrets if t in log]
-        check("27-zero-qml-warnings-and-no-token-leak", not qs_bad and not leaked, f"bad={qs_bad} leaked={leaked}")
+        check("30-zero-qml-warnings-and-no-token-leak", not qs_bad and not leaked, f"bad={qs_bad} leaked={leaked}")
 
         if failures:
             raise SystemExit(f"{len(failures)} bench check(s) FAILED")
-        print("ALL 28 HANDOFF BENCH CHECKS PASSED!")
+        print("ALL 31 HANDOFF BENCH CHECKS PASSED!")
     finally:
         srv.stop()
         for p in reversed(procs):
