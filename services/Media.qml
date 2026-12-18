@@ -58,16 +58,25 @@ Singleton {
     readonly property bool paused: player?.playbackState === MprisPlaybackState.Paused
 
     function togglePlaying(): void {
+        if (player?.dbusName === "org.mpris.MediaPlayer2.ShairportSync"
+                && MultiroomHandoff.controlAirplay(player.isPlaying ? "pause" : "play"))
+            return;
         if (player?.canTogglePlaying)
             player.togglePlaying();
     }
 
     function previous(): void {
+        if (player?.dbusName === "org.mpris.MediaPlayer2.ShairportSync"
+                && MultiroomHandoff.controlAirplay("previous"))
+            return;
         if (player?.canGoPrevious)
             player.previous();
     }
 
     function next(): void {
+        if (player?.dbusName === "org.mpris.MediaPlayer2.ShairportSync"
+                && MultiroomHandoff.controlAirplay("next"))
+            return;
         if (player?.canGoNext)
             player.next();
     }

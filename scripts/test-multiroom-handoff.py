@@ -504,12 +504,13 @@ import Quickshell.Io
 import qs.services
 
 ShellRoot {
-    readonly property var bg: [Audio, MultiroomHandoff]
+    readonly property var bg: [Audio, Media, MultiroomHandoff]
 
     IpcHandler {
         target: "bench"
         function sinkName(): string { return Audio.sink ? Audio.sink.name : ""; }
         function sinkNames(): string { return JSON.stringify(Audio.sinks.map(s => s.name)); }
+        function mediaPlayer(): string { return Media.player ? Media.player.dbusName : ""; }
         function selectSink(name: string): bool {
             const s = Audio.sinks.find(n => n.name === name);
             if (!s) return false;
@@ -556,8 +557,36 @@ class FakeSpotifyServer:
                     f.write(f"{time.monotonic():.6f} {label}\n")
 
             def do_POST(self):
+                parsed = urllib.parse.urlsplit(self.path)
+                qs_params = urllib.parse.parse_qs(parsed.query)
+                has_cl = "Content-Length" in self.headers
                 length = int(self.headers.get("Content-Length", 0))
-                raw = self.rfile.read(length).decode("utf-8")
+                raw = self.rfile.read(length).decode("utf-8") if length > 0 else ""
+                if parsed.path in ("/v1/me/player/next", "/v1/me/player/previous"):
+                    auth = self.headers.get("Authorization", "")
+                    with parent.lock:
+                        valid_tok = parent.valid_token
+                        put_mode = parent.put_mode
+                        fail_put_401 = parent.fail_next_put_401
+                        if fail_put_401:
+                            parent.fail_next_put_401 = False
+                        entry = {"device_id": qs_params.get("device_id", [""])[0], "has_cl": has_cl}
+                        if parsed.path.endswith("/next"):
+                            parent.next_calls.append(entry)
+                        else:
+                            parent.prev_calls.append(entry)
+                    self._log_event(f"POST {parsed.path}")
+                    if not has_cl:
+                        self._write_json(411, {"error": "length_required"})
+                        return
+                    if fail_put_401 or auth != f"Bearer {valid_tok}":
+                        self._write_json(401, {"error": "unauthorized"})
+                        return
+                    if put_mode == "fail":
+                        self._write_json(500, {"error": "control_failed"})
+                        return
+                    self._write_json(204, None)
+                    return
                 form = urllib.parse.parse_qs(raw)
                 with parent.lock:
                     parent.token_calls.append(form)
@@ -622,8 +651,9 @@ class FakeSpotifyServer:
                 self._write_json(404, {"error": "not_found"})
 
             def do_PUT(self):
+                has_cl = "Content-Length" in self.headers
                 length = int(self.headers.get("Content-Length", 0))
-                raw = self.rfile.read(length).decode("utf-8")
+                raw = self.rfile.read(length).decode("utf-8") if length > 0 else ""
                 body = json.loads(raw) if raw else {}
                 auth = self.headers.get("Authorization", "")
                 parsed = urllib.parse.urlsplit(self.path)
@@ -636,9 +666,14 @@ class FakeSpotifyServer:
                         parent.fail_next_put_401 = False
                     if parsed.path == "/v1/me/player/play":
                         parent.play_calls.append({"device_id": qs_params.get("device_id", [""])[0], "body": body})
+                    elif parsed.path == "/v1/me/player/pause":
+                        parent.pause_calls.append({"device_id": qs_params.get("device_id", [""])[0], "has_cl": has_cl})
                     else:
                         parent.put_calls.append(body)
                 self._log_event(f"PUT {parsed.path}")
+                if not has_cl:
+                    self._write_json(411, {"error": "length_required"})
+                    return
                 if fail_put_401 or auth != f"Bearer {valid_tok}":
                     self._write_json(401, {"error": "unauthorized"})
                     return
@@ -662,6 +697,9 @@ class FakeSpotifyServer:
             self.devices_calls = 0
             self.put_calls = []
             self.play_calls = []
+            self.pause_calls = []
+            self.next_calls = []
+            self.prev_calls = []
             self.token_mode = "ok"
             self.player_mode = "ok"
             self.put_mode = "ok"
@@ -1626,7 +1664,116 @@ def run_qml_bench(source: Path):
             f"rebind={ok_rebind} reload_abort={ok_reload_abort} drops={drop_count()} puts={srv.put_calls}",
         )
 
-        # 29. Multi-host remote-tunnel sink (`snapcast.url`) is ignored when local SnapcastMultiroom is destroyed!
+        # 29. Media bar/key control during AirPlay 2 (ShairportSync Playing, Spotify MPRIS Paused/desynced):
+        #     (a) playPause -> PUT /v1/me/player/pause (no drop, no Step 4 re-resume when ShairportSync stops)
+        #     (b) next / previous -> POST /v1/me/player/next & /previous (with Content-Length, 401 retry)
+        #     (c) non-Spotify AirPlay (204) -> playPause falls back to dropping AirPlay; next skips without drop
+        #     (d) Spotify API error (500) on pause -> falls back to dropping AirPlay so music always stops
+        set_spotify("Paused")
+        set_airplay("Playing")
+        set_airplay_title("Mezzanine")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        srv.player_mode = "ok"
+        srv.put_mode = "ok"
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Mezzanine"},
+        }
+        srv.pause_calls.clear()
+        srv.play_calls.clear()
+        srv.next_calls.clear()
+        srv.prev_calls.clear()
+        drops_before = drop_count()
+
+        # (a) Pause via `media playPause` (with a 401 retry on PUT /pause)
+        srv.fail_next_put_401 = True
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-pause", timeout=5)
+        ok_pause_api = (
+            len(srv.pause_calls) >= 1
+            and srv.pause_calls[-1]["device_id"] == "iphone-1"
+            and srv.pause_calls[-1]["has_cl"] is True
+            and drop_count() == drops_before
+        )
+        # Simulate iPhone pausing -> ShairportSync goes Stopped; Step 4 must NOT re-resume!
+        set_airplay("Stopped")
+        time.sleep(0.35)
+        ok_no_resume_after_pause = len(srv.play_calls) == 0 and not handoff_status()["busy"]
+        check(
+            "29a-media-pause-controls-airplay-spotify-without-drop-or-resume",
+            ok_pause_api and ok_no_resume_after_pause,
+            f"pause_calls={srv.pause_calls} play_calls={srv.play_calls} drops={drop_count()}/{drops_before} st={handoff_status()}",
+        )
+
+        # (b) Next / Previous via `media next` / `media previous`
+        set_airplay("Playing")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-next", timeout=5)
+        run("qs", "ipc", "--pid", pid, "call", "media", "previous", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-previous", timeout=5)
+        check(
+            "29b-media-next-previous-control-airplay-spotify",
+            len(srv.next_calls) == 1
+            and srv.next_calls[0]["device_id"] == "iphone-1"
+            and srv.next_calls[0]["has_cl"] is True
+            and len(srv.prev_calls) == 1
+            and srv.prev_calls[0]["device_id"] == "iphone-1"
+            and srv.prev_calls[0]["has_cl"] is True
+            and drop_count() == drops_before,
+            f"next={srv.next_calls} prev={srv.prev_calls} drops={drop_count()}/{drops_before}",
+        )
+
+        # (c) Non-Spotify AirPlay (204): next skips without dropping; pause falls back to dropping AirPlay
+        srv.player_mode = "empty"
+        srv.next_calls.clear()
+        srv.pause_calls.clear()
+        drops_before = drop_count()
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_next_no_drop = drop_count() == drops_before and len(srv.next_calls) == 0
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-drop", timeout=5)
+        check(
+            "29c-media-control-non-spotify-next-skips-pause-drops",
+            ok_next_no_drop and drop_count() == drops_before + 1 and len(srv.pause_calls) == 0,
+            f"next_no_drop={ok_next_no_drop} drops={drop_count()}/{drops_before} pause={srv.pause_calls} st={handoff_status()}",
+        )
+
+        # (d) Spotify API 500 on PUT /pause -> falls back to dropping AirPlay so music always stops
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        srv.player_mode = "ok"
+        srv.put_mode = "fail"
+        drops_before = drop_count()
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-drop", timeout=5)
+        srv.put_mode = "ok"
+        check(
+            "29d-media-pause-api-error-falls-back-to-drop",
+            drop_count() == drops_before + 1,
+            f"drops={drop_count()}/{drops_before} st={handoff_status()}",
+        )
+
+        # (e) Unconfigured (missing spotify.json): pause still falls back to dropping AirPlay
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        saved_cfg = spotify_cfg.read_text()
+        spotify_cfg.unlink()
+        drops_before = drop_count()
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-drop", timeout=5)
+        spotify_cfg.write_text(saved_cfg)
+        check(
+            "29e-media-pause-unconfigured-falls-back-to-drop",
+            drop_count() == drops_before + 1,
+            f"drops={drop_count()}/{drops_before} st={handoff_status()}",
+        )
+
+        # 30. Multi-host remote-tunnel sink (`snapcast.url`) is ignored when local SnapcastMultiroom is destroyed!
         multi_node = pw_node("SnapcastMultiroom")
         run("pw-cli", "create-node", "adapter",
             '{ factory.name=support.null-audio-sink node.name=RemoteTunnel node.description="Multiroom (remote)" application.name="Snapcast" snapcast.url="http://10.0.0.1:1780/jsonrpc" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }',
@@ -1640,25 +1787,25 @@ def run_qml_bench(source: Path):
         set_airplay("Playing")
         time.sleep(0.25)
         check(
-            "29-remote-snapcast-url-tunnel-ignored-on-laptop",
+            "30-remote-snapcast-url-tunnel-ignored-on-laptop",
             sink() == "local_dac",
             f"sink={sink()}",
         )
 
-        # 30. Zero QML warnings and ZERO leaked tokens (checking every minted access & refresh token)
+        # 31. Zero QML warnings and ZERO leaked tokens (checking every minted access & refresh token)
         stop_proc(spotify_proc)
         log = (work / "qs.log").read_text()
         qs_bad = [
             l for l in log.splitlines()
-            if any(k in l for k in ("MultiroomHandoff.qml", "ReferenceError", "TypeError", "Binding loop", "Unable to assign"))
+            if any(k in l for k in ("MultiroomHandoff.qml", "Media.qml", "ReferenceError", "TypeError", "Binding loop", "Unable to assign"))
         ]
         all_secrets = ["ref-init", "ref-rotated-2", "ref-atomic-3", "ref-rotated-4"] + [f"acc-{i}" for i in range(1, srv.token_counter + 1)]
         leaked = [t for t in all_secrets if t in log]
-        check("30-zero-qml-warnings-and-no-token-leak", not qs_bad and not leaked, f"bad={qs_bad} leaked={leaked}")
+        check("31-zero-qml-warnings-and-no-token-leak", not qs_bad and not leaked, f"bad={qs_bad} leaked={leaked}")
 
         if failures:
             raise SystemExit(f"{len(failures)} bench check(s) FAILED")
-        print("ALL 31 HANDOFF BENCH CHECKS PASSED!")
+        print("ALL 36 HANDOFF BENCH CHECKS PASSED!")
     finally:
         srv.stop()
         for p in reversed(procs):

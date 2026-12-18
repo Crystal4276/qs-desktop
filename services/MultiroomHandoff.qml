@@ -143,7 +143,7 @@ Singleton {
         onTriggered: {
             if (root.airplayActive)
                 return;
-            if (root._busyKind === "airplay" || airplayResumeTimer.running || activeCheckProc.running) {
+            if (root._busyKind === "airplay" || root._busyKind === "control" || airplayResumeTimer.running || activeCheckProc.running) {
                 restart();
                 return;
             }
@@ -161,7 +161,7 @@ Singleton {
 
     function _ensureAirplayRelease(): void {
         if (_airplayOwned && !airplayActive && !airplayReleaseTimer.running
-                && _busyKind !== "airplay" && !airplayResumeTimer.running
+                && _busyKind !== "airplay" && _busyKind !== "control" && !airplayResumeTimer.running
                 && (!activeCheckProc.running || _activeCheckGen !== _gen)) {
             airplayReleaseTimer.restart();
         }
@@ -305,7 +305,7 @@ Singleton {
             return;
         }
         if (wasMulti) {
-            if (_busyKind === "airplay" || airplayResumeTimer.running || activeCheckProc.running)
+            if (_busyKind === "airplay" || _busyKind === "control" || airplayResumeTimer.running || activeCheckProc.running)
                 _abortHandoff();
             if (airplayActive) {
                 dropCooldown.restart();
@@ -680,6 +680,8 @@ Singleton {
             httpTimeout.restart();
             if (body && body !== "")
                 xhr.send(body);
+            else if (method === "PUT" || method === "POST")
+                xhr.send("");
             else
                 xhr.send();
         } catch (e) {
@@ -915,6 +917,125 @@ Singleton {
                         console.info(`MultiroomHandoff: resume-error (${lastError})`);
                     }
                 );
+            });
+        });
+    }
+
+    // Contrôle média pour AirPlay 2 (`shairport-sync` annonce `CanPause=true` en MPRIS mais n'a pas de DACP sur iOS :
+    // `RemoteControl.Available == false`). Pilote Spotify distant via l'API Web, et sur `pause` coupe AirPlay en repli
+    // (source non-Spotify, API en erreur ou non configuré) afin que le bouton pause arrête toujours la musique.
+    function controlAirplay(action: string): bool {
+        if (!enabled || _findMultiroomSink() === null)
+            return false;
+        if (action !== "pause" && action !== "play" && action !== "next" && action !== "previous")
+            return false;
+        if (_busyKind === "local" || (action === "pause" && dropProc.running))
+            return true;
+        _abortHandoff();
+        if (action === "pause") {
+            localSpotifyConfirmTimer.stop();
+            _localSpotifyActive = false;
+            _localSpotifyLastMs = 0;
+        }
+        const gen = _gen;
+        _busyKind = "control";
+        busy = true;
+        lastError = "";
+        _afterConfigReload = () => {
+            if (gen !== _gen)
+                return;
+            if (!configured) {
+                _finishAirplayControlFallback(action, "");
+                return;
+            }
+            _executeAirplayControl(gen, action, false);
+        };
+        configFile.reload();
+        return true;
+    }
+
+    function _finishAirplayControlFallback(action: string, errMsg: string): void {
+        if (action === "pause") {
+            _dropAirplay(null);
+            lastAction = "control-drop";
+            lastError = errMsg;
+            console.info("MultiroomHandoff: control-drop" + (errMsg !== "" ? ` (${errMsg})` : ""));
+        } else {
+            lastAction = "control-skip";
+            lastError = errMsg;
+            console.info(`MultiroomHandoff: control-skip (${action}${errMsg !== "" ? " " + errMsg : ""})`);
+        }
+        _finishBusy();
+    }
+
+    function _executeAirplayControl(gen: int, action: string, retriedAuth: bool): void {
+        _ensureToken(gen, retriedAuth, (tokOk, tokErr) => {
+            if (gen !== _gen)
+                return;
+            if (!tokOk) {
+                _finishAirplayControlFallback(action, tokErr);
+                return;
+            }
+            _request(gen, "GET", `${apiBaseUrl}/me/player`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
+                if (gen !== _gen)
+                    return;
+                if (status === 401 && !retriedAuth) {
+                    _accessToken = "";
+                    _tokenExpiresAt = 0;
+                    _executeAirplayControl(gen, action, true);
+                    return;
+                }
+                if (status === 204) {
+                    _finishAirplayControlFallback(action, "");
+                    return;
+                }
+                if (status !== 200 || !data) {
+                    _finishAirplayControlFallback(action, err || `player-http-${status}`);
+                    return;
+                }
+                const activeName = String(data.device?.name ?? "").trim().toLowerCase();
+                const activeId = String(data.device?.id ?? "").trim();
+                const targetLower = deviceName.trim().toLowerCase();
+                const isRemote = activeName !== "" && activeName !== targetLower;
+                if (!isRemote || _airplayTitleMismatch(data.item?.name ?? "")) {
+                    _finishAirplayControlFallback(action, "");
+                    return;
+                }
+                if (action === "play" && data.is_playing === true) {
+                    lastAction = "airplay-play";
+                    lastError = "";
+                    _finishBusy();
+                    return;
+                }
+                if (action !== "play" && data.is_playing !== true) {
+                    _finishAirplayControlFallback(action, "");
+                    return;
+                }
+                const method = (action === "next" || action === "previous") ? "POST" : "PUT";
+                const suffix = activeId !== "" ? `?device_id=${encodeURIComponent(activeId)}` : "";
+                const url = `${apiBaseUrl}/me/player/${action}${suffix}`;
+                const headers = action === "play"
+                    ? { "Authorization": `Bearer ${_accessToken}`, "Content-Type": "application/json" }
+                    : { "Authorization": `Bearer ${_accessToken}` };
+                const body = action === "play" ? "{}" : "";
+                _request(gen, method, url, headers, body, (actStatus, _actData, actErr) => {
+                    if (gen !== _gen)
+                        return;
+                    if (actStatus === 401 && !retriedAuth) {
+                        _accessToken = "";
+                        _tokenExpiresAt = 0;
+                        _executeAirplayControl(gen, action, true);
+                        return;
+                    }
+                    if (actStatus === 200 || actStatus === 204) {
+                        lastAction = `airplay-${action}`;
+                        lastError = "";
+                        _finishBusy();
+                        console.info(`MultiroomHandoff: ${lastAction}`);
+                        return;
+                    }
+                    _finishAirplayControlFallback(action, actErr || `${action}-http-${actStatus}`);
+                });
             });
         });
     }
