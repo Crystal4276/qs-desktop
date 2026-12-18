@@ -42,7 +42,11 @@ Singleton {
     readonly property int httpTimeoutMs: _testMode && Number(Quickshell.env("QS_HANDOFF_TIMEOUT_MS")) > 0
         ? Math.max(500, Number(Quickshell.env("QS_HANDOFF_TIMEOUT_MS"))) : 5000
     readonly property int resumeDelayMs: _testMode && Number(Quickshell.env("QS_HANDOFF_RESUME_MS")) > 0
-        ? Math.max(50, Number(Quickshell.env("QS_HANDOFF_RESUME_MS"))) : 700
+        ? Math.max(50, Number(Quickshell.env("QS_HANDOFF_RESUME_MS"))) : 800
+    readonly property int localConfirmMs: _testMode && Number(Quickshell.env("QS_HANDOFF_CONFIRM_MS")) > 0
+        ? Math.max(20, Number(Quickshell.env("QS_HANDOFF_CONFIRM_MS"))) : 1500
+    readonly property int airplayReleaseMs: _testMode && Number(Quickshell.env("QS_HANDOFF_RELEASE_MS")) > 0
+        ? Math.max(100, Number(Quickshell.env("QS_HANDOFF_RELEASE_MS"))) : 12000
 
     function isMultiroomSink(node: PwNode): bool {
         return node?.properties?.["application.name"] === "Snapcast";
@@ -90,7 +94,10 @@ Singleton {
     property bool _prevAirplayActive: false
     property bool _prevAirplayPlaying: false
     property bool _prevSpotifyPlaying: false
-    property double _lastSpotifyPlayingMs: 0
+    // Propriété de la lecture : distingue Spotify réellement local de la recopie MPRIS d'une session AirPlay distante.
+    property bool _airplayOwned: false
+    property bool _localSpotifyActive: false
+    property double _localSpotifyLastMs: 0
     property double _lastAirplayActiveMs: 0
     property string _lastAirplayTitle: ""
     property bool _settlingStartup: true
@@ -107,7 +114,64 @@ Singleton {
         interval: root._testMode ? 150 : 1000
         repeat: false
         running: true
-        onTriggered: root._settlingStartup = false
+        onTriggered: {
+            root._settlingStartup = false;
+            if (root.spotifyPlaying && !root.airplayActive && !root._airplayOwned && !root._localSpotifyActive)
+                localSpotifyConfirmTimer.restart();
+        }
+    }
+
+    // Confirme qu'une lecture Spotify sans AirPlay est bien locale (évite un faux positif si Spotify Connect
+    // reflète `Playing` quelques millisecondes avant `ShairportSync` lors d'une reprise iPhone).
+    Timer {
+        id: localSpotifyConfirmTimer
+        interval: root.localConfirmMs
+        repeat: false
+        onTriggered: {
+            if (root.spotifyPlaying && !root.airplayActive && !root._airplayOwned) {
+                root._localSpotifyActive = true;
+                root._lastAirplayTitle = "";
+            }
+        }
+    }
+
+    // Libère la propriété AirPlay une fois `active_state_timeout` (10 s) écoulé après l'arrêt d'AirPlay.
+    Timer {
+        id: airplayReleaseTimer
+        interval: root.airplayReleaseMs
+        repeat: false
+        onTriggered: {
+            if (root.airplayActive)
+                return;
+            if (root._busyKind === "airplay" || airplayResumeTimer.running || activeCheckProc.running) {
+                restart();
+                return;
+            }
+            root._airplayOwned = false;
+            root._lastAirplayTitle = "";
+            if (root.spotifyPlaying && !root._localSpotifyActive)
+                localSpotifyConfirmTimer.restart();
+        }
+    }
+
+    function _ensureAirplayRelease(): void {
+        if (_airplayOwned && !airplayActive && !airplayReleaseTimer.running
+                && _busyKind !== "airplay" && !airplayResumeTimer.running && !activeCheckProc.running) {
+            airplayReleaseTimer.restart();
+        }
+    }
+
+    function _airplayTitleMismatch(spTitleRaw: string): bool {
+        const liveApTitle = String(_shairportPlayer?.trackTitle ?? "").trim();
+        const recentAp = airplayActive || (_lastAirplayActiveMs > 0 && Date.now() - _lastAirplayActiveMs <= 15000);
+        const apRaw = liveApTitle !== "" ? liveApTitle : (recentAp ? _lastAirplayTitle : "");
+        const apTitle = apRaw.split(" • ")[0].trim().toLowerCase();
+        const spTitle = String(spTitleRaw ?? "").trim().toLowerCase();
+        if (apTitle === "" || spTitle === "")
+            return false;
+        const titlesMatch = apTitle === spTitle
+            || (apTitle.length >= 4 && spTitle.length >= 4 && (apTitle.includes(spTitle) || spTitle.includes(apTitle)));
+        return !titlesMatch;
     }
 
     function _parseJson(raw: string): var {
@@ -227,6 +291,10 @@ Singleton {
                 _abortHandoff();
                 lastAction = "cancelled";
             }
+            if (airplayActive) {
+                airplayReleaseTimer.stop();
+                _airplayOwned = true;
+            }
             return;
         }
         if (wasMulti) {
@@ -235,6 +303,10 @@ Singleton {
             if (airplayActive) {
                 dropCooldown.restart();
                 _startLocalHandoff();
+            } else {
+                airplayReleaseTimer.stop();
+                _airplayOwned = false;
+                _lastAirplayTitle = "";
             }
         }
     }
@@ -256,8 +328,6 @@ Singleton {
         if (spotifyPlaying !== spPlaying)
             spotifyPlaying = spPlaying;
         _prevSpotifyPlaying = spPlaying;
-        if (spPlaying || wasSpPlaying)
-            _lastSpotifyPlayingMs = Date.now();
         if (!wasSpPlaying && spPlaying) {
             if (_busyKind !== "local" && (_busyKind === "airplay" || airplayResumeTimer.running || activeCheckProc.running))
                 _abortHandoff();
@@ -287,25 +357,51 @@ Singleton {
         else if (!wasActive && active)
             _lastAirplayTitle = "";
 
+        const wasAirplayOwned = _airplayOwned;
+        const wasLocalSpotify = _localSpotifyActive;
+        if (active) {
+            airplayReleaseTimer.stop();
+            localSpotifyConfirmTimer.stop();
+            _airplayOwned = true;
+            _localSpotifyActive = false;
+        } else if (wasActive && _airplayOwned) {
+            airplayReleaseTimer.restart();
+        }
+
+        if (!spPlaying) {
+            localSpotifyConfirmTimer.stop();
+            if (wasLocalSpotify) {
+                _localSpotifyActive = false;
+                _localSpotifyLastMs = Date.now();
+            }
+        } else if (!active && !_airplayOwned && !_localSpotifyActive && !_settlingStartup) {
+            if (!localSpotifyConfirmTimer.running)
+                localSpotifyConfirmTimer.restart();
+        }
+
         // Période de stabilisation au démarrage / rechargement à chaud : ne pas détourner la sortie sur hydratation asynchrone.
         if (_settlingStartup)
             return;
 
-        // Reprise auto si Spotify iOS s'est mis en pause lors du passage Connect (poste) → AirPlay Multiroom.
-        // `shairport-sync 5.0.4` émet `PlaybackStatus = "Stopped"` (ou `"Not Available"`) dès qu'iOS met AirPlay en pause
-        // tout en conservant `org.gnome.ShairportSync.Active == true` pendant `active_state_timeout` (10 s) :
-        // on ne coupe donc jamais la reprise sur `wasActive && !active`, et on vérifie la vérité côté API Spotify
-        // (`GET /v1/me/player`) uniquement sur arrêt du Spotify local ou nouvelle session AirPlay ≤ 30 s après.
+        // Reprise auto en coup unique si Spotify iOS s'est mis en pause lors du passage Spotify local → AirPlay Multiroom.
+        // Spotify desktop reflète aussi la lecture distante (iPhone) sur MPRIS : on ne déclenche donc JAMAIS sur une
+        // pause Spotify quand `_airplayOwned` est vrai (pause manuelle iPhone ou télécommande desktop), mais uniquement
+        // quand une lecture réellement locale (`wasLocalSpotify` ou `_localSpotifyLastMs <= 6 s`) cède la place à
+        // AirPlay — et le jeton local est immédiatement consommé pour empêcher toute boucle de reprise.
         if (enabled && _sinkInitialized && _findMultiroomSink() !== null
-                && _busyKind !== "local" && !dropProc.running && !dropCooldown.running) {
-            const spJustPaused = wasSpPlaying && !spPlaying;
-            const airplayJustConnected = !wasActive && active
-                && (spPlaying || (_lastSpotifyPlayingMs > 0 && Date.now() - _lastSpotifyPlayingMs <= 30000));
-            if (spJustPaused || airplayJustConnected) {
-                if (_busyKind === "airplay") {
-                    _resumeRetriesLeft = Math.max(_resumeRetriesLeft, 2);
-                } else if (!busy) {
-                    _resumeRetriesLeft = 2;
+                && !wasAirplayOwned && _busyKind !== "local" && !dropProc.running && !dropCooldown.running) {
+            const hadLocalSpotify = wasLocalSpotify
+                || (_localSpotifyLastMs > 0 && Date.now() - _localSpotifyLastMs <= 6000);
+            const airplayJustConnected = !wasActive && active && hadLocalSpotify;
+            const localSpJustPaused = wasSpPlaying && !spPlaying && wasLocalSpotify && !active;
+            if (airplayJustConnected || localSpJustPaused) {
+                _localSpotifyActive = false;
+                if (airplayJustConnected) {
+                    _localSpotifyLastMs = 0;
+                    _airplayOwned = true;
+                }
+                if (!busy) {
+                    _resumeRetriesLeft = airplayJustConnected ? 3 : 2;
                     airplayResumeTimer.restart();
                 }
             }
@@ -403,8 +499,11 @@ Singleton {
         repeat: false
         onTriggered: {
             if (!root.enabled || root.busy || dropProc.running || dropCooldown.running
-                    || !root.configured || root._findMultiroomSink() === null)
+                    || root._findMultiroomSink() === null) {
+                root._resumeRetriesLeft = 0;
+                root._ensureAirplayRelease();
                 return;
+            }
             if (!activeCheckProc.running) {
                 root._activeCheckGen = root._gen;
                 activeCheckProc.running = true;
@@ -424,8 +523,11 @@ Singleton {
             if (root._activeCheckGen !== root._gen)
                 return;
             if (!root.enabled || root.busy || dropProc.running || dropCooldown.running
-                    || !root.configured || root._findMultiroomSink() === null)
+                    || root._findMultiroomSink() === null) {
+                root._resumeRetriesLeft = 0;
+                root._ensureAirplayRelease();
                 return;
+            }
             if (exitCode !== 0 || activeOut.text.trim() !== "b true") {
                 if (exitCode === 0)
                     root._lastAirplayTitle = "";
@@ -433,6 +535,7 @@ Singleton {
                     root._resumeRetriesLeft--;
                     airplayResumeTimer.restart();
                 } else {
+                    root._ensureAirplayRelease();
                     console.info(`MultiroomHandoff: resume-skip (airplay-inactive exit=${exitCode})`);
                 }
                 return;
@@ -451,10 +554,12 @@ Singleton {
         command: ["timeout", "5s", "systemctl", "--user", "restart", "shairport-sync"]
         onExited: exitCode => {
             dropCooldown.restart();
+            airplayReleaseTimer.stop();
+            root._airplayOwned = false;
             root._lastAirplayTitle = "";
             const cbs = root._dropCallbacks.slice();
             root._dropCallbacks = [];
-            if (exitCode !== 0 && root.lastError === "")
+            if (exitCode !== 0 && root.lastError === "" && root.lastAction !== "cancelled")
                 root.lastError = `drop-exit-${exitCode}`;
             for (let i = 0; i < cbs.length; i++)
                 cbs[i](exitCode === 0);
@@ -485,6 +590,7 @@ Singleton {
     function _finishBusy(): void {
         busy = false;
         _busyKind = "";
+        _ensureAirplayRelease();
     }
 
     function _abortHandoff(): void {
@@ -680,6 +786,7 @@ Singleton {
             if (gen !== _gen)
                 return;
             if (!configured) {
+                _resumeRetriesLeft = 0;
                 _finishBusy();
                 return;
             }
@@ -693,6 +800,7 @@ Singleton {
             if (gen !== _gen)
                 return;
             if (!tokOk) {
+                _resumeRetriesLeft = 0;
                 lastError = tokErr;
                 _finishBusy();
                 return;
@@ -707,44 +815,48 @@ Singleton {
                     return;
                 }
                 if (status !== 200 || !data) {
+                    _resumeRetriesLeft = 0;
                     _finishBusy();
                     console.info(`MultiroomHandoff: resume-skip (${err || ("player-http-" + status)})`);
-                    return;
-                }
-                if (data.is_playing === true) {
-                    _finishBusy();
-                    if (_resumeRetriesLeft > 0) {
-                        _resumeRetriesLeft--;
-                        airplayResumeTimer.restart();
-                    } else {
-                        _lastSpotifyPlayingMs = 0;
-                        console.info("MultiroomHandoff: resume-skip (already-playing)");
-                    }
                     return;
                 }
                 const activeName = String(data.device?.name ?? "").trim().toLowerCase();
                 const activeId = String(data.device?.id ?? "").trim();
                 const targetLower = deviceName.trim().toLowerCase();
-                if (activeName === "" || activeName === targetLower) {
+                if (data.is_playing === true) {
+                    // Si Spotify joue déjà sur l'appareil distant ET qu'AirPlay/Spotify jouent, la reprise est confirmée :
+                    // couper les retries immédiatement pour ne jamais annuler une pause manuelle 1–3 s plus tard.
+                    const playingOnRemote = activeName !== "" && activeName !== targetLower;
+                    if (playingOnRemote && airplayPlaying && spotifyPlaying) {
+                        _resumeRetriesLeft = 0;
+                        _localSpotifyLastMs = 0;
+                        _finishBusy();
+                        console.info("MultiroomHandoff: resume-skip (already-playing-remote)");
+                        return;
+                    }
+                    if (_resumeRetriesLeft > 0) {
+                        _resumeRetriesLeft--;
+                        airplayResumeTimer.restart();
+                    } else {
+                        _localSpotifyLastMs = 0;
+                        console.info("MultiroomHandoff: resume-skip (already-playing)");
+                    }
                     _finishBusy();
+                    return;
+                }
+                if (activeName === "" || activeName === targetLower) {
                     if (_resumeRetriesLeft > 0) {
                         _resumeRetriesLeft--;
                         airplayResumeTimer.restart();
                     } else {
                         console.info("MultiroomHandoff: resume-skip (local-device)");
                     }
+                    _finishBusy();
                     return;
                 }
-                const liveApTitle = String(_shairportPlayer?.trackTitle ?? "").trim();
-                const recentAp = airplayActive || (_lastAirplayActiveMs > 0 && Date.now() - _lastAirplayActiveMs <= 15000);
-                const apRaw = liveApTitle !== "" ? liveApTitle : (recentAp ? _lastAirplayTitle : "");
-                const apTitle = apRaw.split(" • ")[0].trim().toLowerCase();
-                const spTitle = String(data.item?.name ?? "").trim().toLowerCase();
-                const titlesMatch = apTitle === spTitle
-                    || (apTitle.length >= 4 && spTitle.length >= 4 && (apTitle.includes(spTitle) || spTitle.includes(apTitle)));
-                if (apTitle !== "" && spTitle !== "" && !titlesMatch) {
+                if (_airplayTitleMismatch(data.item?.name ?? "")) {
                     _resumeRetriesLeft = 0;
-                    _lastSpotifyPlayingMs = 0;
+                    _localSpotifyLastMs = 0;
                     _finishBusy();
                     console.info("MultiroomHandoff: resume-skip (title-mismatch)");
                     return;
@@ -767,7 +879,10 @@ Singleton {
                         }
                         if (playStatus === 200 || playStatus === 204) {
                             _resumeRetriesLeft = 0;
-                            _lastSpotifyPlayingMs = 0;
+                            localSpotifyConfirmTimer.stop();
+                            _localSpotifyActive = false;
+                            _localSpotifyLastMs = 0;
+                            _airplayOwned = true;
                             lastAction = "resumed-airplay";
                             lastError = "";
                             _finishBusy();
@@ -775,6 +890,7 @@ Singleton {
                             console.info("MultiroomHandoff: resumed-airplay");
                             return;
                         }
+                        _resumeRetriesLeft = 0;
                         lastError = playErr || `resume-http-${playStatus}`;
                         _finishBusy();
                         console.info(`MultiroomHandoff: resume-error (${lastError})`);
@@ -859,7 +975,7 @@ Singleton {
                 const playing = data.is_playing === true;
                 const activeName = String(data.device?.name ?? "").trim().toLowerCase();
                 const targetLower = deviceName.trim().toLowerCase();
-                if (!playing || (activeName !== "" && activeName === targetLower)) {
+                if (!playing || (activeName !== "" && activeName === targetLower) || _airplayTitleMismatch(data.item?.name ?? "")) {
                     _dropAirplay(null);
                     lastAction = "drop-non-spotify";
                     _finishBusy();
@@ -961,6 +1077,11 @@ Singleton {
                         return;
                     }
                     if (putStatus === 200 || putStatus === 204) {
+                        localSpotifyConfirmTimer.stop();
+                        airplayReleaseTimer.stop();
+                        _airplayOwned = false;
+                        _localSpotifyActive = true;
+                        _localSpotifyLastMs = 0;
                         lastAction = "transferred";
                         lastError = "";
                     } else {
@@ -973,7 +1094,13 @@ Singleton {
         });
     }
 
-    Component.onDestruction: _abortHandoff()
+    Component.onDestruction: {
+        _abortHandoff();
+        startupSettle.stop();
+        localSpotifyConfirmTimer.stop();
+        airplayReleaseTimer.stop();
+        dropCooldown.stop();
+    }
 
     IpcHandler {
         target: "handoff"
@@ -985,6 +1112,8 @@ Singleton {
                 deviceName: root.deviceName,
                 airplayActive: root.airplayActive,
                 airplayPlaying: root.airplayPlaying,
+                airplayOwned: root._airplayOwned,
+                localSpotifyActive: root._localSpotifyActive,
                 multiroomActive: root.multiroomActive,
                 spotifyOpen: root.spotifyOpen,
                 busy: root.busy,

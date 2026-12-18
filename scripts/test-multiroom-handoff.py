@@ -579,12 +579,15 @@ class FakeSpotifyServer:
                 with parent.lock:
                     valid_tok = parent.valid_token
                     put_mode = parent.put_mode
+                    fail_put_401 = parent.fail_next_put_401
+                    if fail_put_401:
+                        parent.fail_next_put_401 = False
                     if parsed.path == "/v1/me/player/play":
                         parent.play_calls.append({"device_id": qs_params.get("device_id", [""])[0], "body": body})
                     else:
                         parent.put_calls.append(body)
                 self._log_event(f"PUT {parsed.path}")
-                if auth != f"Bearer {valid_tok}":
+                if fail_put_401 or auth != f"Bearer {valid_tok}":
                     self._write_json(401, {"error": "unauthorized"})
                     return
                 if put_mode == "fail":
@@ -611,6 +614,7 @@ class FakeSpotifyServer:
             self.player_mode = "ok"
             self.put_mode = "ok"
             self.fail_next_401 = False
+            self.fail_next_put_401 = False
             self.rotate_refresh_to = None
             self.token_counter = 0
             self.valid_token = ""
@@ -714,6 +718,8 @@ def run_qml_bench(source: Path):
             QS_HANDOFF_COOLDOWN_MS="450",
             QS_HANDOFF_TIMEOUT_MS="900",
             QS_HANDOFF_RESUME_MS="200",
+            QS_HANDOFF_CONFIRM_MS="80",
+            QS_HANDOFF_RELEASE_MS="350",
             GIO_USE_VFS="local",
             GVFS_DISABLE_FUSE="1",
             PATH=str(bindir) + ":" + os.environ["PATH"],
@@ -1034,7 +1040,7 @@ def run_qml_bench(source: Path):
         st = handoff_status()
         check(
             "13-mid-handoff-cancel-on-return-to-multiroom",
-            drop_count() == drops_before and len(srv.put_calls) == 0 and not st["busy"],
+            drop_count() == drops_before and len(srv.put_calls) == 0 and not st["busy"] and st["airplayOwned"],
             f"drops={drop_count()} puts={srv.put_calls} st={st}",
         )
 
@@ -1081,6 +1087,13 @@ def run_qml_bench(source: Path):
             f"token_calls={srv.token_calls} puts={srv.put_calls}",
         )
 
+        def make_local_spotify():
+            set_airplay("Stopped")
+            set_airplay_active(False)
+            wait_for(lambda: not handoff_status()["airplayActive"] and not handoff_status()["airplayOwned"])
+            set_spotify("Playing")
+            wait_for(lambda: handoff_status()["localSpotifyActive"])
+
         # 16. Real-world Step 4 (shairport-sync 5.0.4 quirk!): ShairportSync enters MPRIS Playing FIRST (and stays
         #     stuck at Playing when iOS pauses & emits "Not Available"), desktop Spotify pauses, GET /v1/me/player =
         #     is_playing:false on iPhone with matching track -> MUST still send PUT /v1/me/player/play?device_id=iphone-1
@@ -1088,8 +1101,7 @@ def run_qml_bench(source: Path):
         time.sleep(0.55)
         select_sink("local_dac")
         set_airplay_title("Courez Courez")
-        set_spotify("Playing")
-        time.sleep(0.1)
+        make_local_spotify()
         srv.play_calls.clear()
         srv.player_payload = {
             "is_playing": True,
@@ -1105,7 +1117,7 @@ def run_qml_bench(source: Path):
         }
         set_spotify("Paused")
         wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "resumed-airplay")
-        # Immediate disconnect/reconnect to Paused must NOT re-trigger (lastSpotifyPlayingMs was cleared)
+        # Immediate disconnect/reconnect to Paused must NOT re-trigger (_airplayOwned=true, _localSpotifyActive=false)
         p_after_resume = srv.player_calls
         set_airplay("Stopped")
         wait_for(lambda: not handoff_status()["airplayActive"])
@@ -1115,25 +1127,22 @@ def run_qml_bench(source: Path):
             "16-step4-shairport-playing-stuck-still-auto-resumes-once-and-switches-sink",
             srv.play_calls == [{"device_id": "iphone-1", "body": {}}]
             and srv.player_calls == p_after_resume
+            and handoff_status()["airplayOwned"]
+            and not handoff_status()["localSpotifyActive"]
             and sink() == "SnapcastMultiroom",
-            f"play_calls={srv.play_calls} extra_player={srv.player_calls - p_after_resume} sink={sink()}",
+            f"play_calls={srv.play_calls} extra_player={srv.player_calls - p_after_resume} st={handoff_status()} sink={sink()}",
         )
 
         # 17. Manual pause on terrier (AirPlay NOT active, AND AirPlay Active=true but device is TestHost) -> ZERO PUT /play
-        set_airplay_active(False)
-        set_airplay("Stopped")
-        wait_for(lambda: not handoff_status()["airplayActive"])
-        set_spotify("Playing")
-        time.sleep(0.1)
+        make_local_spotify()
         srv.play_calls.clear()
         set_spotify("Paused")
         time.sleep(1.0)
         ok_inactive = len(srv.play_calls) == 0
 
+        make_local_spotify()
         set_airplay_active(True)
         srv.player_payload = {"is_playing": False, "device": {"id": "pc-local-1", "name": "TestHost"}}
-        set_spotify("Playing")
-        time.sleep(0.1)
         set_spotify("Paused")
         time.sleep(1.0)
         ok_local_dev = len(srv.play_calls) == 0
@@ -1144,10 +1153,7 @@ def run_qml_bench(source: Path):
         )
 
         # 18. Delayed iOS pause (1st GET /v1/me/player still sees is_playing:true, 2nd sees is_playing:false) -> caught by retry!
-        set_airplay("Stopped")
-        wait_for(lambda: not handoff_status()["airplayActive"])
-        set_spotify("Playing")
-        time.sleep(0.1)
+        make_local_spotify()
         srv.play_calls.clear()
         srv.player_calls = 0
         srv.player_payload = {
@@ -1170,25 +1176,61 @@ def run_qml_bench(source: Path):
             f"play_calls={srv.play_calls} player_calls={srv.player_calls} st={handoff_status()}",
         )
 
-        # 19. Manual pause on iPhone during ongoing AirPlay listening (desktop Spotify NOT playing) -> ZERO HTTP / ZERO PUT /play
+        # 19. CRITICAL 11:37 regression — Spotify desktop MIRRORS iPhone playback over MPRIS (`Playing`/`Paused`)!
+        #     Repeated manual Pause/Play/Pause on iPhone (both within and after `airplayReleaseMs`, even if Spotify
+        #     MPRIS flickers `Playing` right before `ShairportSync`) MUST NEVER auto-resume (0 PUT /play, 0 GET /player)!
         srv.play_calls.clear()
         p_before = srv.player_calls
-        set_airplay("Paused")
+        srv.player_payload = {
+            "is_playing": False,
+            "device": {"id": "iphone-1", "name": "iPhone"},
+            "item": {"name": "Courez Courez"},
+        }
+        # Mirror iPhone Playing in desktop Spotify MPRIS (just like real Linux Spotify client at 11:37:07!)
+        set_airplay("Playing")
+        set_spotify("Playing")
+        time.sleep(0.15)
+        # Pause #1 on iPhone -> desktop Spotify mirrors Paused, ShairportSync drops to Stopped with Active=true
+        set_spotify("Paused")
+        set_airplay("Stopped")
+        set_airplay_active(True)
         time.sleep(0.55)
+        ok_pause1 = len(srv.play_calls) == 0 and srv.player_calls == p_before
+
+        # Resume on iPhone within airplayReleaseMs, then Pause #2 -> MUST NOT auto-resume!
+        set_airplay("Playing")
+        set_spotify("Playing")
+        time.sleep(0.15)
+        set_spotify("Paused")
+        set_airplay("Stopped")
+        set_airplay_active(True)
+        time.sleep(0.55)
+        ok_pause2 = len(srv.play_calls) == 0 and srv.player_calls == p_before
+
+        # Wait past airplayReleaseMs (airplayOwned -> false), then user hits Play on iPhone where desktop
+        # Spotify mirrors Playing 30ms BEFORE ShairportSync (< localConfirmMs=80ms!), then Pause #3!
+        set_airplay_active(False)
+        wait_for(lambda: not handoff_status()["airplayOwned"])
+        set_spotify("Playing")
+        time.sleep(0.03)
+        set_airplay("Playing")
+        time.sleep(0.15)
+        set_spotify("Paused")
+        set_airplay("Stopped")
+        set_airplay_active(True)
+        time.sleep(0.55)
+        ok_pause3 = len(srv.play_calls) == 0 and srv.player_calls == p_before
         check(
-            "19-manual-airplay-pause-during-session-zero-http",
-            len(srv.play_calls) == 0 and srv.player_calls == p_before,
-            f"play_calls={srv.play_calls} player_calls={srv.player_calls - p_before}",
+            "19-manual-pause-with-spotify-mpris-mirroring-never-loops",
+            ok_pause1 and ok_pause2 and ok_pause3,
+            f"p1={ok_pause1} p2={ok_pause2} p3={ok_pause3} play_calls={srv.play_calls} extra_player={srv.player_calls - p_before} st={handoff_status()}",
         )
 
         # 20. Non-Spotify AirPlay title mismatch (via onTrackTitleChanged + cached _lastAirplayTitle even after
         #     ShairportSync drops to Stopped with Active=true, AND short substring "You" must not match "YouTube") -> ZERO PUT /play;
-        #     then after Active=false clears stale cache, a later spJustPaused resume with MPRIS Stopped succeeds!
-        set_airplay("Stopped")
-        wait_for(lambda: not handoff_status()["airplayActive"])
+        #     then after Active=false clears stale cache, a later local-Spotify -> AirPlay resume succeeds!
         set_airplay_title("")
-        set_spotify("Playing")
-        time.sleep(0.1)
+        make_local_spotify()
         srv.play_calls.clear()
         p_before = srv.player_calls
         srv.player_payload = {
@@ -1208,20 +1250,14 @@ def run_qml_bench(source: Path):
         time.sleep(0.3)
         ok_mismatch_cached = srv.player_calls > p_before and len(srv.play_calls) == 0
 
-        # Clear cache via Active=false check, then verify stale "YouTube Tech Talk" does NOT block next session!
-        set_airplay_active(False)
-        set_spotify("Playing")
-        time.sleep(0.1)
-        set_spotify("Paused")
-        time.sleep(1.0)
+        # Clear cache via airplayReleaseMs + Active=false, then verify stale "YouTube Tech Talk" does NOT block next session!
+        make_local_spotify()
         srv.play_calls.clear()
         srv.player_payload = {
             "is_playing": False,
             "device": {"id": "iphone-1", "name": "iPhone"},
             "item": {"name": "Courez Courez"},
         }
-        set_spotify("Playing")
-        time.sleep(0.1)
         set_airplay_active(True)
         set_spotify("Paused")
         wait_for(lambda: not handoff_status()["busy"] and len(srv.play_calls) == 1)
@@ -1233,13 +1269,10 @@ def run_qml_bench(source: Path):
         )
 
         # 21. `airplayJustConnected` Order-2 path (desktop Spotify stopped 1s ago, then user picks AirPlay Multiroom)
-        set_airplay("Stopped")
-        wait_for(lambda: not handoff_status()["airplayActive"])
         set_airplay_title("Courez Courez")
-        set_spotify("Playing")
-        time.sleep(0.1)
+        make_local_spotify()
         set_spotify("Paused")
-        time.sleep(1.0)  # initial spJustPaused checks finish with Active=false (0 HTTP)
+        time.sleep(1.0)  # initial localSpJustPaused checks finish with Active=false (0 HTTP)
         srv.play_calls.clear()
         srv.player_payload = {
             "is_playing": False,
@@ -1257,11 +1290,8 @@ def run_qml_bench(source: Path):
         # 22. In-flight Step 4 sink-switch races:
         #     (a) Leaving Multiroom while Step 4 HTTP is in flight (MPRIS Stopped) MUST abort Step 4 & stay on local_dac.
         #     (b) Manually clicking Multiroom from local_dac while Step 4 HTTP is in flight MUST NOT cancel Step 4.
-        set_airplay("Stopped")
-        wait_for(lambda: not handoff_status()["airplayActive"])
         select_sink("SnapcastMultiroom")
-        set_spotify("Playing")
-        time.sleep(0.1)
+        make_local_spotify()
         srv.play_calls.clear()
         srv.player_mode = "hold"
         srv.player_started.clear()
@@ -1281,7 +1311,7 @@ def run_qml_bench(source: Path):
 
         #     (b) From local_dac, start Step 4, then manually select SnapcastMultiroom while in flight -> still resumes!
         set_spotify("Playing")
-        time.sleep(0.1)
+        wait_for(lambda: handoff_status()["localSpotifyActive"])
         srv.play_calls.clear()
         srv.player_started.clear()
         srv.player_release.clear()
@@ -1304,11 +1334,8 @@ def run_qml_bench(source: Path):
         #         MPRIS Stopped mid-flight while Active stays true -> MUST NOT abort, MUST match substring
         #         title and send PUT /v1/me/player/play?device_id=iphone-1!
         #     (b) Desktop Spotify resuming (!wasSpPlaying && spPlaying) mid-flight MUST abort Step 4 (0 PUT /play).
-        set_airplay("Stopped")
-        wait_for(lambda: not handoff_status()["airplayActive"])
         set_airplay_title("Courez Courez • Orelsan")
-        set_spotify("Playing")
-        time.sleep(0.1)
+        make_local_spotify()
         srv.play_calls.clear()
         srv.player_calls = 0
         srv.player_mode = "ok"
@@ -1341,10 +1368,7 @@ def run_qml_bench(source: Path):
         )
 
         #     (b) Desktop Spotify resuming mid-flight MUST abort Step 4!
-        set_airplay("Stopped")
-        set_airplay_active(False)
-        set_spotify("Playing")
-        time.sleep(0.1)
+        make_local_spotify()
         srv.play_calls.clear()
         srv.player_started.clear()
         srv.player_release.clear()
@@ -1364,7 +1388,126 @@ def run_qml_bench(source: Path):
             f"survives_stopped={ok_survives_mpris_stopped} sp_resume={ok_abort_sp_resume} play_calls={srv.play_calls}",
         )
 
-        # 24. Zero QML warnings and ZERO leaked tokens (checking every minted access & refresh token)
+        # 24. Adversarial Critical #1 (no permanent _airplayOwned wedge when airplayReleaseTimer expires during
+        #     in-flight Step 4 followed by abort OR token 500) + Critical #2 (manual pause within retry window when
+        #     AirPlay + iPhone already confirmed playing -> 0 PUT /play)!
+        make_local_spotify()
+        set_airplay_title("Courez Courez")
+        srv.play_calls.clear()
+        srv.player_calls = 0
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone"},
+            "item": {"name": "Courez Courez"},
+        }
+        set_airplay("Playing")
+        wait_for(lambda: srv.player_calls >= 1 and not handoff_status()["busy"])
+        # User manually pauses iPhone right after Step 4 confirmed playing on remote -> MUST NOT auto-resume!
+        srv.player_payload = {
+            "is_playing": False,
+            "device": {"id": "iphone-1", "name": "iPhone"},
+            "item": {"name": "Courez Courez"},
+        }
+        set_spotify("Paused")
+        set_airplay("Stopped")
+        set_airplay_active(True)
+        time.sleep(0.55)
+        ok_early_manual_pause = len(srv.play_calls) == 0
+
+        # Critical #1a: airplayReleaseTimer (350ms) expires while Step 4 GET is held, then aborted by desktop Play ->
+        # _airplayOwned MUST NOT stay wedged true!
+        make_local_spotify()
+        srv.play_calls.clear()
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        srv.player_payload = {
+            "is_playing": False,
+            "device": {"id": "iphone-1", "name": "iPhone"},
+            "item": {"name": "Courez Courez"},
+        }
+        set_airplay("Playing")
+        set_spotify("Paused")
+        assert srv.player_started.wait(timeout=5.0), "Step 4 GET did not start (24a)"
+        set_airplay("Stopped")
+        set_airplay_active(True)
+        time.sleep(0.45)  # past airplayReleaseMs=350ms while _busyKind=="airplay"
+        set_spotify("Playing")
+        wait_for(lambda: not handoff_status()["busy"])
+        srv.player_release.set()
+        srv.player_mode = "ok"
+        wait_for(lambda: not handoff_status()["airplayOwned"] and handoff_status()["localSpotifyActive"])
+        ok_no_wedge_abort = not handoff_status()["airplayOwned"] and handoff_status()["localSpotifyActive"]
+
+        # Critical #1b: token 500 during Step 4 after airplayReleaseMs -> _airplayOwned MUST NOT stay wedged true!
+        srv.token_mode = "fail"
+        srv.fail_next_401 = True
+        set_airplay("Playing")
+        set_spotify("Paused")
+        time.sleep(0.1)
+        set_airplay("Stopped")
+        set_airplay_active(True)
+        wait_for(lambda: handoff_status()["lastError"] == "token-http-500" and not handoff_status()["busy"])
+        srv.token_mode = "ok"
+        wait_for(lambda: not handoff_status()["airplayOwned"])
+        ok_no_wedge_tok_err = not handoff_status()["airplayOwned"]
+        check(
+            "24-early-manual-pause-and-no-airplay-owned-wedge",
+            ok_early_manual_pause and ok_no_wedge_abort and ok_no_wedge_tok_err,
+            f"early_pause={ok_early_manual_pause} abort={ok_no_wedge_abort} tok_err={ok_no_wedge_tok_err} st={handoff_status()}",
+        )
+
+        # 25. Critical #3B: Step 2 with non-Spotify AirPlay ("YouTube Tech Talk") while Spotify plays on 3rd device
+        #     (SHIELD) -> drops AirPlay (`drop-non-spotify`), ZERO PUT /v1/me/player (must NOT steal from SHIELD)!
+        set_airplay_title("YouTube Tech Talk")
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom" and handoff_status()["airplayPlaying"])
+        srv.put_calls.clear()
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "shield-1", "name": "SHIELD"},
+            "item": {"name": "Courez Courez"},
+        }
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"])
+        check(
+            "25-step2-non-spotify-airplay-does-not-steal-3rd-device-spotify",
+            len(srv.put_calls) == 0 and handoff_status()["lastAction"] == "drop-non-spotify",
+            f"puts={srv.put_calls} st={handoff_status()}",
+        )
+
+        # 26. Step 4 PUT /v1/me/player/play 401 retry + 500 error handling
+        time.sleep(0.55)
+        set_airplay_title("Courez Courez")
+        make_local_spotify()
+        srv.play_calls.clear()
+        srv.fail_next_put_401 = True
+        srv.player_payload = {
+            "is_playing": False,
+            "device": {"id": "iphone-1", "name": "iPhone"},
+            "item": {"name": "Courez Courez"},
+        }
+        set_airplay("Playing")
+        set_spotify("Paused")
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "resumed-airplay")
+        ok_play_401_retry = len(srv.play_calls) == 2
+
+        make_local_spotify()
+        srv.play_calls.clear()
+        srv.put_mode = "fail"
+        set_airplay("Playing")
+        set_spotify("Paused")
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastError"] == "resume-http-500")
+        srv.put_mode = "ok"
+        ok_play_500 = handoff_status()["lastError"] == "resume-http-500"
+        check(
+            "26-step4-play-401-retry-and-500-error",
+            ok_play_401_retry and ok_play_500,
+            f"retry401={ok_play_401_retry} err500={ok_play_500} play_calls={srv.play_calls} st={handoff_status()}",
+        )
+
+        # 27. Zero QML warnings and ZERO leaked tokens (checking every minted access & refresh token)
         stop_proc(spotify_proc)
         log = (work / "qs.log").read_text()
         qs_bad = [
@@ -1373,11 +1516,11 @@ def run_qml_bench(source: Path):
         ]
         all_secrets = ["ref-init", "ref-rotated-2", "ref-atomic-3", "ref-rotated-4"] + [f"acc-{i}" for i in range(1, srv.token_counter + 1)]
         leaked = [t for t in all_secrets if t in log]
-        check("24-zero-qml-warnings-and-no-token-leak", not qs_bad and not leaked, f"bad={qs_bad} leaked={leaked}")
+        check("27-zero-qml-warnings-and-no-token-leak", not qs_bad and not leaked, f"bad={qs_bad} leaked={leaked}")
 
         if failures:
             raise SystemExit(f"{len(failures)} bench check(s) FAILED")
-        print("ALL 25 HANDOFF BENCH CHECKS PASSED!")
+        print("ALL 28 HANDOFF BENCH CHECKS PASSED!")
     finally:
         srv.stop()
         for p in reversed(procs):
