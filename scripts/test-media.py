@@ -27,15 +27,24 @@ XML = """<node>
     <property name="Metadata" type="a{sv}" access="read"/>
     <property name="CanPlay" type="b" access="read"/>
     <property name="CanPause" type="b" access="read"/>
+    <property name="CanGoNext" type="b" access="read"/>
+    <property name="CanGoPrevious" type="b" access="read"/>
     <property name="CanControl" type="b" access="read"/>
+    <method name="PlayPause"/>
+    <method name="Play"/>
+    <method name="Pause"/>
+    <method name="Next"/>
+    <method name="Previous"/>
   </interface>
   <interface name="org.test.Ctl">
     <method name="SetStatus"><arg name="s" type="s" direction="in"/></method>
+    <method name="GetCalls"><arg name="c" type="s" direction="out"/></method>
   </interface>
 </node>"""
 
 bus_name, identity, init_status = sys.argv[1], sys.argv[2], sys.argv[3]
 status = [init_status]
+calls = []
 conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 node = Gio.DBusNodeInfo.new_for_xml(XML)
 
@@ -66,6 +75,11 @@ def on_call(c, sender, path, iface, method, params, inv):
             ),
         )
         inv.return_value(None)
+    elif method == "GetCalls":
+        inv.return_value(GLib.Variant("(s)", (",".join(calls),)))
+    elif method in ("PlayPause", "Play", "Pause", "Next", "Previous"):
+        calls.append(method)
+        inv.return_value(None)
 
 
 for inf in node.interfaces:
@@ -90,7 +104,10 @@ ShellRoot {
                 selected: Media.selected,
                 recent: Media.recent,
                 paused: Media.paused,
-                playerName: Media.playerName
+                playerName: Media.playerName,
+                canTogglePlaying: Media.canTogglePlaying,
+                canGoNext: Media.canGoNext,
+                canGoPrevious: Media.canGoPrevious
             });
         }
     }
@@ -255,13 +272,29 @@ def main():
         s_shift = st()
         check("5-shift-ignores-stopped-shairport", s_shift["player"] == "org.mpris.MediaPlayer2.spotify", s_shift)
 
+        # 6. When MultiroomHandoff is inactive (QS_TEST=1), Media playPause/next/previous fall back to native MPRIS.
+        set_status("org.mpris.MediaPlayer2.ShairportSync", "Playing")
+        wait_for(lambda: st()["player"] == "org.mpris.MediaPlayer2.ShairportSync")
+        s_cap = st()
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        run("qs", "ipc", "--pid", pid, "call", "media", "previous", env=env)
+        calls_out = wait_for(lambda: (
+            lambda out: out if any(p in out for p in ("PlayPause,Next,Previous", "Pause,Next,Previous")) else None
+        )(run("busctl", "--user", "call", "org.mpris.MediaPlayer2.ShairportSync", "/org/mpris/MediaPlayer2", "org.test.Ctl", "GetCalls", env=env)))
+        check(
+            "6-mpris-fallback-when-handoff-inactive",
+            s_cap["canTogglePlaying"] and s_cap["canGoNext"] and s_cap["canGoPrevious"] and any(p in calls_out for p in ("PlayPause,Next,Previous", "Pause,Next,Previous")),
+            f"cap={s_cap} calls={calls_out}",
+        )
+
         log = (work / "qs.log").read_text()
         qs_bad = [l for l in log.splitlines() if any(k in l for k in ("Media.qml", "ReferenceError", "TypeError", "Binding loop"))]
-        check("6-zero-qml-warnings", not qs_bad, qs_bad)
+        check("7-zero-qml-warnings", not qs_bad, qs_bad)
 
         if failures:
             raise SystemExit(f"{len(failures)} FAILED")
-        print("ALL 6 CHECKS PASSED!")
+        print("ALL 7 CHECKS PASSED!")
     finally:
         for p in reversed(procs):
             if p.poll() is None:

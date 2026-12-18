@@ -101,20 +101,20 @@ Rectangle {
 
                     GlyphButton {
                         glyph: Theme.icon.mediaPrevious
-                        enabled: root.player?.canGoPrevious ?? false
+                        enabled: Media.canGoPrevious
                         onClicked: Media.previous()
                     }
 
                     GlyphButton {
                         glyph: root.player?.isPlaying ? Theme.icon.mediaPause : Theme.icon.mediaPlay
                         filled: true
-                        enabled: root.player?.canTogglePlaying ?? false
+                        enabled: Media.canTogglePlaying
                         onClicked: Media.togglePlaying()
                     }
 
                     GlyphButton {
                         glyph: Theme.icon.mediaNext
-                        enabled: root.player?.canGoNext ?? false
+                        enabled: Media.canGoNext
                         onClicked: Media.next()
                     }
                 }

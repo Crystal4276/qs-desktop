@@ -56,6 +56,11 @@ Singleton {
     // Nom du lecteur sans le préfixe ni l'instance (« chromium.instance1234 » → « chromium ») : clé de son icône.
     readonly property string playerName: (player?.dbusName ?? "").replace("org.mpris.MediaPlayer2.", "").split(".")[0]
     readonly property bool paused: player?.playbackState === MprisPlaybackState.Paused
+    readonly property bool _airplayControl: player?.dbusName === "org.mpris.MediaPlayer2.ShairportSync"
+        && (MultiroomHandoff.canControlAirplay ?? false)
+    readonly property bool canTogglePlaying: _airplayControl || (player?.canTogglePlaying ?? false)
+    readonly property bool canGoPrevious: _airplayControl || (player?.canGoPrevious ?? false)
+    readonly property bool canGoNext: _airplayControl || (player?.canGoNext ?? false)
 
     function togglePlaying(): void {
         if (player?.dbusName === "org.mpris.MediaPlayer2.ShairportSync"

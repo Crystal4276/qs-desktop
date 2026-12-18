@@ -616,22 +616,26 @@ class FakeSpotifyServer:
                 self._write_json(200, resp)
 
             def do_GET(self):
+                parsed = urllib.parse.urlsplit(self.path)
+                qs_params = urllib.parse.parse_qs(parsed.query)
                 auth = self.headers.get("Authorization", "")
                 with parent.lock:
                     valid_tok = parent.valid_token
                     fail_401 = parent.fail_next_401
                     if fail_401:
                         parent.fail_next_401 = False
+                    always_401 = parent.always_401
                     player_mode = parent.player_mode
                     player_payload = dict(parent.player_payload)
                     devices = [dict(d) for d in parent.devices]
-                self._log_event(f"GET {self.path}")
-                if fail_401 or auth != f"Bearer {valid_tok}":
+                self._log_event(f"GET {parsed.path}")
+                if always_401 or fail_401 or auth != f"Bearer {valid_tok}":
                     self._write_json(401, {"error": {"status": 401, "message": "expired"}})
                     return
-                if self.path == "/v1/me/player":
+                if parsed.path == "/v1/me/player":
                     with parent.lock:
                         parent.player_calls += 1
+                        parent.player_queries.append(qs_params.get("additional_types", [""])[0])
                     if player_mode == "hold":
                         parent.player_started.set()
                         parent.player_release.wait(timeout=10.0)
@@ -643,7 +647,7 @@ class FakeSpotifyServer:
                         return
                     self._write_json(200, player_payload)
                     return
-                if self.path == "/v1/me/player/devices":
+                if parsed.path == "/v1/me/player/devices":
                     with parent.lock:
                         parent.devices_calls += 1
                     self._write_json(200, {"devices": devices})
@@ -694,6 +698,7 @@ class FakeSpotifyServer:
         with self.lock:
             self.token_calls = []
             self.player_calls = 0
+            self.player_queries = []
             self.devices_calls = 0
             self.put_calls = []
             self.play_calls = []
@@ -704,6 +709,7 @@ class FakeSpotifyServer:
             self.player_mode = "ok"
             self.put_mode = "ok"
             self.fail_next_401 = False
+            self.always_401 = False
             self.fail_next_put_401 = False
             self.rotate_refresh_to = None
             self.token_counter = 0
@@ -772,10 +778,16 @@ def run_qml_bench(source: Path):
             t = bindir / name
             t.write_text("#!/bin/sh\nexit 1\n")
             t.chmod(0o755)
+        drop_hold = work / "drop.hold"
+        drop_started = work / "drop.started"
         sc = bindir / "systemctl"
         sc.write_text(
             "#!/bin/sh\n"
             "if [ \"$#\" -eq 3 ] && [ \"$1\" = \"--user\" ] && [ \"$2\" = \"restart\" ] && [ \"$3\" = \"shairport-sync\" ]; then\n"
+            f"  if [ -f '{drop_hold}' ]; then\n"
+            f"    touch '{drop_started}'\n"
+            f"    while [ -f '{drop_hold}' ]; do sleep 0.05; done\n"
+            "  fi\n"
             "  exec busctl --user call org.gnome.ShairportSync /org/gnome/ShairportSync org.gnome.ShairportSync DropSession\n"
             "fi\n"
             "exit 1\n"
@@ -903,15 +915,16 @@ def run_qml_bench(source: Path):
         # 0. Dormant without SnapcastMultiroom sink
         set_airplay("Playing")
         time.sleep(0.25)
-        check("0-dormant-without-multiroom-sink", sink() == "local_dac" and drop_count() == 0, f"sink={sink()}")
+        check("0-dormant-without-multiroom-sink", sink() == "local_dac" and drop_count() == 0 and not handoff_status()["canControlAirplay"], f"sink={sink()} st={handoff_status()}")
         set_airplay("Stopped")
         wait_for(lambda: not handoff_status()["airplayActive"])
 
-        # Add SnapcastMultiroom sink
+        # Add SnapcastMultiroom sink (non-default while Audio.sink is still local_dac -> canControlAirplay must hydrate to True!)
         run("pw-cli", "create-node", "adapter",
             '{ factory.name=support.null-audio-sink node.name=SnapcastMultiroom node.description="Multiroom" application.name="Snapcast" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }',
             env=env)
         wait_for(lambda: "SnapcastMultiroom" in json.loads(run("qs", "ipc", "--pid", pid, "call", "bench", "sinkNames", env=env)))
+        wait_for(lambda: handoff_status()["canControlAirplay"] is True and sink() == "local_dac", timeout=5)
 
         # 1. AirPlay starts from local_dac -> switches to SnapcastMultiroom
         set_airplay("Playing")
@@ -1664,11 +1677,7 @@ def run_qml_bench(source: Path):
             f"rebind={ok_rebind} reload_abort={ok_reload_abort} drops={drop_count()} puts={srv.put_calls}",
         )
 
-        # 29. Media bar/key control during AirPlay 2 (ShairportSync Playing, Spotify MPRIS Paused/desynced):
-        #     (a) playPause -> PUT /v1/me/player/pause (no drop, no Step 4 re-resume when ShairportSync stops)
-        #     (b) next / previous -> POST /v1/me/player/next & /previous (with Content-Length, 401 retry)
-        #     (c) non-Spotify AirPlay (204) -> playPause falls back to dropping AirPlay; next skips without drop
-        #     (d) Spotify API error (500) on pause -> falls back to dropping AirPlay so music always stops
+        # 29. Media bar/key control during AirPlay 2 (ShairportSync Playing/Paused, Spotify MPRIS Paused/desynced)
         set_spotify("Paused")
         set_airplay("Playing")
         set_airplay_title("Mezzanine")
@@ -1684,45 +1693,55 @@ def run_qml_bench(source: Path):
         srv.play_calls.clear()
         srv.next_calls.clear()
         srv.prev_calls.clear()
+        srv.player_queries.clear()
         drops_before = drop_count()
+        toks_before = len(srv.token_calls)
 
-        # (a) Pause via `media playPause` (with a 401 retry on PUT /pause)
+        # (a) Pause via `media playPause` (with 401 retry on PUT /pause, strict count == 2 + token refresh)
         srv.fail_next_put_401 = True
         run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
         wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-pause", timeout=5)
         ok_pause_api = (
-            len(srv.pause_calls) >= 1
+            len(srv.pause_calls) == 2
+            and len(srv.token_calls) == toks_before + 2  # 1 initial post-hot-reload (test 28) + 1 on 401 retry
             and srv.pause_calls[-1]["device_id"] == "iphone-1"
             and srv.pause_calls[-1]["has_cl"] is True
+            and srv.player_queries[-1] == "track,episode"
             and drop_count() == drops_before
         )
-        # Simulate iPhone pausing -> ShairportSync goes Stopped; Step 4 must NOT re-resume!
+        # Simulate iPhone pausing -> ShairportSync goes Stopped (while Active=true); Step 4 must NOT re-resume!
+        set_airplay_active(True)
         set_airplay("Stopped")
         time.sleep(0.35)
+        set_airplay_active(False)
         ok_no_resume_after_pause = len(srv.play_calls) == 0 and not handoff_status()["busy"]
         check(
             "29a-media-pause-controls-airplay-spotify-without-drop-or-resume",
             ok_pause_api and ok_no_resume_after_pause,
-            f"pause_calls={srv.pause_calls} play_calls={srv.play_calls} drops={drop_count()}/{drops_before} st={handoff_status()}",
+            f"pause_calls={srv.pause_calls} toks={len(srv.token_calls)}/{toks_before} queries={srv.player_queries[-2:]} play_calls={srv.play_calls} drops={drop_count()}/{drops_before} st={handoff_status()}",
         )
 
-        # (b) Next / Previous via `media next` / `media previous`
+        # (b) Next / Previous via `media next` / `media previous` (including 401 retry on POST /next & GET /me/player)
         set_airplay("Playing")
         wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        toks_before = len(srv.token_calls)
+        srv.fail_next_put_401 = True
         run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
         wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-next", timeout=5)
+        srv.fail_next_401 = True
         run("qs", "ipc", "--pid", pid, "call", "media", "previous", env=env)
         wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-previous", timeout=5)
         check(
-            "29b-media-next-previous-control-airplay-spotify",
-            len(srv.next_calls) == 1
-            and srv.next_calls[0]["device_id"] == "iphone-1"
-            and srv.next_calls[0]["has_cl"] is True
+            "29b-media-next-previous-control-airplay-spotify-with-401-retries",
+            len(srv.next_calls) == 2
+            and srv.next_calls[-1]["device_id"] == "iphone-1"
+            and srv.next_calls[-1]["has_cl"] is True
             and len(srv.prev_calls) == 1
             and srv.prev_calls[0]["device_id"] == "iphone-1"
             and srv.prev_calls[0]["has_cl"] is True
+            and len(srv.token_calls) == toks_before + 2
             and drop_count() == drops_before,
-            f"next={srv.next_calls} prev={srv.prev_calls} drops={drop_count()}/{drops_before}",
+            f"next={srv.next_calls} prev={srv.prev_calls} toks={len(srv.token_calls)}/{toks_before} drops={drop_count()}/{drops_before}",
         )
 
         # (c) Non-Spotify AirPlay (204): next skips without dropping; pause falls back to dropping AirPlay
@@ -1741,36 +1760,348 @@ def run_qml_bench(source: Path):
             f"next_no_drop={ok_next_no_drop} drops={drop_count()}/{drops_before} pause={srv.pause_calls} st={handoff_status()}",
         )
 
-        # (d) Spotify API 500 on PUT /pause -> falls back to dropping AirPlay so music always stops
+        # (d) Spotify API 500 on PUT /pause -> falls back to dropping AirPlay with pause-http-500 & 1 pause attempt
         time.sleep(0.55)
         set_airplay("Playing")
         wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
         srv.player_mode = "ok"
         srv.put_mode = "fail"
+        srv.pause_calls.clear()
         drops_before = drop_count()
         run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
-        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-drop", timeout=5)
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"], timeout=5)
         srv.put_mode = "ok"
+        st_d = handoff_status()
         check(
             "29d-media-pause-api-error-falls-back-to-drop",
-            drop_count() == drops_before + 1,
-            f"drops={drop_count()}/{drops_before} st={handoff_status()}",
+            drop_count() == drops_before + 1 and len(srv.pause_calls) == 1 and st_d["lastAction"] == "control-drop" and st_d["lastError"] == "pause-http-500",
+            f"drops={drop_count()}/{drops_before} pause={srv.pause_calls} st={st_d}",
         )
 
-        # (e) Unconfigured (missing spotify.json): pause still falls back to dropping AirPlay
+        # (e) Unconfigured (missing spotify.json): pause falls back to drop with 0 HTTP calls; next skips with 0 drops
         time.sleep(0.55)
         set_airplay("Playing")
         wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
         saved_cfg = spotify_cfg.read_text()
         spotify_cfg.unlink()
+        toks_before = len(srv.token_calls)
+        pcalls_before = srv.player_calls
+        srv.pause_calls.clear()
+        drops_before = drop_count()
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_unconf_next = drop_count() == drops_before and not handoff_status()["configured"]
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-drop", timeout=5)
+        st_e = handoff_status()
+        spotify_cfg.write_text(saved_cfg)
+        check(
+            "29e-media-pause-unconfigured-falls-back-to-drop-zero-http",
+            ok_unconf_next
+            and drop_count() == drops_before + 1
+            and not st_e["configured"]
+            and st_e["lastError"] == ""
+            and len(srv.token_calls) == toks_before
+            and srv.player_calls == pcalls_before
+            and len(srv.pause_calls) == 0,
+            f"unconf_next={ok_unconf_next} drops={drop_count()}/{drops_before} toks={len(srv.token_calls)}/{toks_before} pcalls={srv.player_calls}/{pcalls_before} st={st_e}",
+        )
+
+        # (f) Rapid double-press: double-Previous queues both; double-Pause deduplicates (0 drops); Pause preempts held Next
+        time.sleep(0.55)
+        set_airplay("Playing")
+        set_airplay_title("Mezzanine")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        srv.prev_calls.clear()
+        srv.next_calls.clear()
+        srv.pause_calls.clear()
+        drops_before = drop_count()
+        run("qs", "ipc", "--pid", pid, "call", "media", "previous", env=env)
+        assert srv.player_started.wait(timeout=5.0), "Held GET did not start (29f-prev)"
+        run("qs", "ipc", "--pid", pid, "call", "media", "previous", env=env)
+        time.sleep(0.1)
+        srv.player_mode = "ok"
+        srv.player_release.set()
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.prev_calls) == 2, timeout=5)
+        ok_double_prev = len(srv.prev_calls) == 2 and drop_count() == drops_before
+
+        # Double-Pause dedup: 2nd Pause while 1st Pause is in flight -> only 1 PUT /pause and 0 drops
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        assert srv.player_started.wait(timeout=5.0), "Held GET did not start (29f-pause)"
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        time.sleep(0.1)
+        srv.player_mode = "ok"
+        srv.player_release.set()
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.pause_calls) == 1, timeout=5)
+        time.sleep(0.2)
+        ok_double_pause = len(srv.pause_calls) == 1 and drop_count() == drops_before
+
+        # Pause preempts held Next -> Next aborted (0 POST /next), Pause runs (1 PUT /pause)
+        srv.pause_calls.clear()
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        assert srv.player_started.wait(timeout=5.0), "Held GET did not start (29f-next)"
+        srv.player_mode = "ok"
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        srv.player_release.set()
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-pause", timeout=5)
+        ok_pause_preempts = len(srv.next_calls) == 0 and len(srv.pause_calls) == 1 and drop_count() == drops_before
+        check(
+            "29f-rapid-double-press-queue-dedup-and-pause-preemption",
+            ok_double_prev and ok_double_pause and ok_pause_preempts,
+            f"double_prev={ok_double_prev}({len(srv.prev_calls)}) double_pause={ok_double_pause}({len(srv.pause_calls)}) preempt={ok_pause_preempts}(next={len(srv.next_calls)} pause={len(srv.pause_calls)}) drops={drop_count()}/{drops_before}",
+        )
+
+        # (g) AirPlay 2 ~2 s metadata lag right after Next: Spotify immediately moves to "Risingson" while ShairportSync
+        #     still shows "Mezzanine" -> follow-up Next & Pause still target iphone-1 without false mismatch/drop!
+        srv.next_calls.clear()
+        srv.pause_calls.clear()
+        drops_before = drop_count()
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Mezzanine"},
+        }
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.next_calls) == 1, timeout=5)
+        # Spotify API updates immediately to "Risingson", while ShairportSync MPRIS trackTitle lags at "Mezzanine"
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Risingson"},
+        }
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.next_calls) == 2, timeout=5)
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.pause_calls) == 1, timeout=5)
+        check(
+            "29g-post-skip-airplay-metadata-lag-tolerated-for-same-device",
+            len(srv.next_calls) == 2 and len(srv.pause_calls) == 1 and drop_count() == drops_before and handoff_status()["lastAction"] == "airplay-pause",
+            f"next={len(srv.next_calls)} pause={len(srv.pause_calls)} drops={drop_count()}/{drops_before} st={handoff_status()}",
+        )
+
+        # (h) controlAirplay("play") when ShairportSync is Paused (transition Playing -> Paused keeps Media.recent):
+        #     is_playing=false -> PUT /play {}; is_playing=true -> early airplay-play (0 PUT); 204 -> control-skip (0 drop)
+        set_airplay("Playing")
+        set_airplay_title("Risingson")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        set_airplay("Paused")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync" and not handoff_status()["airplayPlaying"])
+        srv.play_calls.clear()
+        drops_before = drop_count()
+        srv.player_payload = {
+            "is_playing": False,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Risingson"},
+        }
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-play", timeout=5)
+        ok_play_put = srv.play_calls == [{"device_id": "iphone-1", "body": {}}]
+        srv.play_calls.clear()
+        srv.player_payload["is_playing"] = True
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-play", timeout=5)
+        ok_play_already = len(srv.play_calls) == 0
+        srv.player_mode = "empty"
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        srv.player_mode = "ok"
+        check(
+            "29h-media-play-on-paused-shairport",
+            ok_play_put and ok_play_already and drop_count() == drops_before,
+            f"put={ok_play_put} already={ok_play_already} drops={drop_count()}/{drops_before} st={handoff_status()}",
+        )
+
+        # (i) Title mismatch (3rd device SHIELD) & local device (!isRemote) guards:
+        #     next skips without touching 3rd/local device; pause drops AirPlay with 0 PUT /pause!
+        set_airplay("Stopped")
+        time.sleep(0.1)
+        set_airplay("Playing")
+        set_airplay_title("YouTube Tech Talk")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        srv.next_calls.clear()
+        srv.pause_calls.clear()
+        drops_before = drop_count()
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "shield-1", "name": "SHIELD", "is_active": True},
+            "item": {"name": "Mezzanine"},
+        }
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_mismatch_next = len(srv.next_calls) == 0 and drop_count() == drops_before
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-drop", timeout=5)
+        ok_mismatch_pause = len(srv.pause_calls) == 0 and drop_count() == drops_before + 1
+
+        # Local device (!isRemote): Spotify active on TestHost -> pause drops AirPlay without pausing local Spotify
+        time.sleep(0.55)
+        set_airplay("Playing")
+        set_airplay_title("Mezzanine")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "pc-local-1", "name": "TestHost", "is_active": True},
+            "item": {"name": "Mezzanine"},
+        }
         drops_before = drop_count()
         run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
         wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-drop", timeout=5)
-        spotify_cfg.write_text(saved_cfg)
+        ok_local_guard = len(srv.pause_calls) == 0 and drop_count() == drops_before + 1
         check(
-            "29e-media-pause-unconfigured-falls-back-to-drop",
-            drop_count() == drops_before + 1,
-            f"drops={drop_count()}/{drops_before} st={handoff_status()}",
+            "29i-title-mismatch-and-local-device-guards-on-control",
+            ok_mismatch_next and ok_mismatch_pause and ok_local_guard,
+            f"mm_next={ok_mismatch_next} mm_pause={ok_mismatch_pause} local={ok_local_guard} pause={srv.pause_calls} next={srv.next_calls}",
+        )
+
+        # (j) Leaving Multiroom aborts in-flight control & transitions to local handoff; control during local handoff is ignored
+        time.sleep(0.55)
+        set_airplay("Playing")
+        set_airplay_title("Mezzanine")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Mezzanine"},
+        }
+        srv.next_calls.clear()
+        srv.put_calls.clear()
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        drops_before = drop_count()
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        assert srv.player_started.wait(timeout=5.0), "Held GET did not start (29j-control)"
+        # Switch to local_dac while control is in flight -> aborts control, starts local handoff (also held on GET)
+        srv.player_started.clear()
+        select_sink("local_dac")
+        srv.player_release.set()
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "transferred", timeout=5)
+        ok_sink_aborts_control = len(srv.next_calls) == 0 and drop_count() == drops_before + 1 and len(srv.put_calls) == 1
+
+        # Now test control ignored while `_busyKind === "local"` is in flight
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom" and handoff_status()["airplayPlaying"])
+        srv.put_calls.clear()
+        srv.pause_calls.clear()
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        select_sink("local_dac")
+        assert srv.player_started.wait(timeout=5.0), "Held GET did not start (29j-local)"
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        time.sleep(0.1)
+        srv.player_mode = "ok"
+        srv.player_release.set()
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "transferred", timeout=5)
+        ok_local_blocks_control = len(srv.put_calls) == 1 and len(srv.pause_calls) == 0 and len(srv.next_calls) == 0
+        check(
+            "29j-control-vs-local-handoff-preemption-and-isolation",
+            ok_sink_aborts_control and ok_local_blocks_control,
+            f"abort_ctrl={ok_sink_aborts_control} local_blocks={ok_local_blocks_control} next={srv.next_calls} pause={srv.pause_calls} put={srv.put_calls}",
+        )
+
+        # (k) Clicking Pause cancels an in-flight Step 4 resume & airplayReleaseTimer expiring mid-control doesn't wedge _airplayOwned
+        time.sleep(0.55)
+        set_spotify("Playing")
+        wait_for(lambda: handoff_status()["localSpotifyActive"])
+        srv.play_calls.clear()
+        srv.pause_calls.clear()
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Mezzanine"},
+        }
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        set_airplay("Playing")
+        set_spotify("Paused")
+        # Step 4 resume starts and holds on GET /me/player; user clicks Pause immediately!
+        assert srv.player_started.wait(timeout=5.0), "Held Step 4 GET did not start (29k)"
+        srv.player_mode = "ok"
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        srv.player_release.set()
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-pause", timeout=5)
+        set_airplay_active(True)
+        set_airplay("Stopped")
+        time.sleep(0.35)
+        set_airplay_active(False)
+        ok_cancel_step4 = len(srv.play_calls) == 0 and len(srv.pause_calls) == 1
+
+        # airplayReleaseTimer expires while control is held -> releases _airplayOwned cleanly after control finishes!
+        set_airplay("Playing")
+        wait_for(lambda: handoff_status()["airplayOwned"])
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        assert srv.player_started.wait(timeout=5.0), "Held GET did not start (29k-release)"
+        set_airplay("Stopped")
+        time.sleep(0.75)  # > airplayReleaseMs (350 ms) while control is still held
+        srv.player_mode = "ok"
+        srv.player_release.set()
+        wait_for(lambda: not handoff_status()["busy"], timeout=5)
+        wait_for(lambda: not handoff_status()["airplayOwned"], timeout=3)
+        ok_no_wedge = not handoff_status()["airplayOwned"]
+        check(
+            "29k-pause-cancels-step4-and-mid-control-release-no-wedge",
+            ok_cancel_step4 and ok_no_wedge,
+            f"cancel_step4={ok_cancel_step4}(play={srv.play_calls} pause={srv.pause_calls}) no_wedge={ok_no_wedge}",
+        )
+
+        # (l) Double-401 exhaustion doesn't loop; non-pause actions during dropProc.running are ignored cleanly
+        set_airplay("Playing")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        srv.always_401 = True
+        srv.next_calls.clear()
+        drops_before = drop_count()
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        st_401 = handoff_status()
+        srv.always_401 = False
+        ok_401 = (
+            st_401["lastAction"] == "control-skip"
+            and st_401["lastError"] == "player-http-401"
+            and drop_count() == drops_before
+            and len(srv.next_calls) == 0
+        )
+
+        # Hold dropProc (triggered via non-Spotify 204 pause) and send media next + playPause -> 0 extra HTTP & 1 drop only
+        srv.player_mode = "empty"
+        drop_started.unlink(missing_ok=True)
+        drop_hold.write_text("1")
+        drops_before = drop_count()
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: drop_started.exists(), timeout=5)
+        srv.player_mode = "ok"
+        pcalls_before = srv.player_calls
+        srv.next_calls.clear()
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        time.sleep(0.15)
+        drop_hold.unlink(missing_ok=True)
+        wait_for(lambda: drop_count() == drops_before + 1, timeout=5)
+        time.sleep(0.15)
+        ok_drop_blocks_control = (
+            srv.player_calls == pcalls_before
+            and len(srv.next_calls) == 0
+            and drop_count() == drops_before + 1
+        )
+        check(
+            "29l-double-401-exhaustion-and-drop-running-blocks-control",
+            ok_401 and ok_drop_blocks_control,
+            f"ok_401={ok_401}({st_401}) drop_blocks={ok_drop_blocks_control}(pcalls={srv.player_calls}/{pcalls_before} next={srv.next_calls} drops={drop_count()}/{drops_before})",
         )
 
         # 30. Multi-host remote-tunnel sink (`snapcast.url`) is ignored when local SnapcastMultiroom is destroyed!
@@ -1788,8 +2119,8 @@ def run_qml_bench(source: Path):
         time.sleep(0.25)
         check(
             "30-remote-snapcast-url-tunnel-ignored-on-laptop",
-            sink() == "local_dac",
-            f"sink={sink()}",
+            sink() == "local_dac" and not handoff_status()["canControlAirplay"],
+            f"sink={sink()} st={handoff_status()}",
         )
 
         # 31. Zero QML warnings and ZERO leaked tokens (checking every minted access & refresh token)
@@ -1805,7 +2136,7 @@ def run_qml_bench(source: Path):
 
         if failures:
             raise SystemExit(f"{len(failures)} bench check(s) FAILED")
-        print("ALL 36 HANDOFF BENCH CHECKS PASSED!")
+        print("ALL 43 HANDOFF BENCH CHECKS PASSED!")
     finally:
         srv.stop()
         for p in reversed(procs):

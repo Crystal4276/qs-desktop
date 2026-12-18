@@ -62,6 +62,8 @@ Singleton {
     // État conservé et actualisé via `Connections` (jamais de liaison directe sur objets natifs PipeWire/MPRIS,
     // évite `Unable to assign [undefined]` au démontage d'un rechargement à chaud sous Quickshell 0.3.2).
     property bool multiroomActive: false
+    property bool _hasMultiroomSink: false
+    readonly property bool canControlAirplay: enabled && _hasMultiroomSink
     property MprisPlayer _shairportPlayer: null
     property MprisPlayer _spotifyPlayer: null
     property bool spotifyOpen: false
@@ -86,6 +88,10 @@ Singleton {
 
     property bool busy: false
     property string _busyKind: ""
+    property string _controlAction: ""
+    property var _controlQueue: []
+    property string _lastControlDeviceId: ""
+    property double _lastControlMs: 0
     property string lastAction: ""
     property string lastError: ""
 
@@ -149,6 +155,8 @@ Singleton {
             }
             root._airplayOwned = false;
             root._lastAirplayTitle = "";
+            root._lastControlDeviceId = "";
+            root._lastControlMs = 0;
             if (root.spotifyPlaying && !root._localSpotifyActive)
                 localSpotifyConfirmTimer.restart();
         }
@@ -272,6 +280,9 @@ Singleton {
     }
 
     function _refreshSinks(): void {
+        const hasMulti = Pipewire.ready && _findMultiroomSink() !== null;
+        if (_hasMultiroomSink !== hasMulti)
+            _hasMultiroomSink = hasMulti;
         const sink = Audio.sink;
         const sinkReady = Pipewire.ready && sink !== null && sink !== undefined && sink.ready === true;
         const nowMulti = sinkReady && isMultiroomSink(sink);
@@ -305,6 +316,8 @@ Singleton {
             return;
         }
         if (wasMulti) {
+            _lastControlDeviceId = "";
+            _lastControlMs = 0;
             if (_busyKind === "airplay" || _busyKind === "control" || airplayResumeTimer.running || activeCheckProc.running)
                 _abortHandoff();
             if (airplayActive) {
@@ -367,6 +380,10 @@ Singleton {
             _lastAirplayTitle = curApTitle;
         else if (!wasActive && active)
             _lastAirplayTitle = "";
+        if (!wasActive && active) {
+            _lastControlDeviceId = "";
+            _lastControlMs = 0;
+        }
 
         const wasAirplayOwned = _airplayOwned;
         const wasLocalSpotify = _localSpotifyActive;
@@ -458,6 +475,25 @@ Singleton {
         target: Audio.sink
         function onReadyChanged(): void {
             root._refreshSinks();
+        }
+    }
+
+    // Suit aussi l'hydratation (`ready` faux → vrai) des sinks non sélectionnés (ex. `SnapcastMultiroom` créé
+    // après démarrage pendant qu'une sortie locale est active) pour maintenir `canControlAirplay` à jour.
+    Instantiator {
+        model: ScriptModel {
+            values: Audio.sinks
+        }
+        delegate: Scope {
+            id: sinkWatch
+            required property PwNode modelData
+
+            Connections {
+                target: sinkWatch.modelData
+                function onReadyChanged(): void {
+                    root._refreshSinks();
+                }
+            }
         }
     }
 
@@ -573,6 +609,8 @@ Singleton {
             airplayReleaseTimer.stop();
             root._airplayOwned = false;
             root._lastAirplayTitle = "";
+            root._lastControlDeviceId = "";
+            root._lastControlMs = 0;
             const cbs = root._dropCallbacks.slice();
             root._dropCallbacks = [];
             if (exitCode !== 0 && root.lastAction !== "cancelled") {
@@ -609,6 +647,7 @@ Singleton {
     function _finishBusy(): void {
         busy = false;
         _busyKind = "";
+        _controlAction = "";
         _ensureAirplayRelease();
     }
 
@@ -616,6 +655,7 @@ Singleton {
         _gen++;
         _activeCheckGen = -1;
         _resumeRetriesLeft = 0;
+        _controlQueue = [];
         airplayResumeTimer.stop();
         if (activeCheckProc.running)
             activeCheckProc.running = false;
@@ -826,7 +866,7 @@ Singleton {
                 _finishBusy();
                 return;
             }
-            _request(gen, "GET", `${apiBaseUrl}/me/player`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
+            _request(gen, "GET", `${apiBaseUrl}/me/player?additional_types=track,episode`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
                 if (gen !== _gen)
                     return;
                 if (status === 401 && !retriedAuth) {
@@ -929,8 +969,27 @@ Singleton {
             return false;
         if (action !== "pause" && action !== "play" && action !== "next" && action !== "previous")
             return false;
-        if (_busyKind === "local" || (action === "pause" && dropProc.running))
+        if (_busyKind === "local" || dropProc.running)
             return true;
+        if (_busyKind === "control") {
+            if (action === "pause") {
+                if (_controlAction === "pause")
+                    return true;
+                _controlQueue = [];
+            } else if (action === "play") {
+                if (_controlAction === "play")
+                    return true;
+                if (_controlQueue.length < 3 && _controlQueue[_controlQueue.length - 1] !== "play")
+                    _controlQueue = [..._controlQueue, "play"];
+                return true;
+            } else {
+                if (_controlAction === "pause")
+                    return true;
+                if (_controlQueue.length < 3)
+                    _controlQueue = [..._controlQueue, action];
+                return true;
+            }
+        }
         _abortHandoff();
         if (action === "pause") {
             localSpotifyConfirmTimer.stop();
@@ -939,6 +998,7 @@ Singleton {
         }
         const gen = _gen;
         _busyKind = "control";
+        _controlAction = action;
         busy = true;
         lastError = "";
         _afterConfigReload = () => {
@@ -954,7 +1014,31 @@ Singleton {
         return true;
     }
 
+    function _finishAirplayControl(): void {
+        if (_controlQueue.length > 0 && enabled && _findMultiroomSink() !== null && !dropProc.running) {
+            const nextAct = _controlQueue[0];
+            _controlQueue = _controlQueue.slice(1);
+            _gen++;
+            const gen = _gen;
+            _controlAction = nextAct;
+            if (nextAct === "pause") {
+                localSpotifyConfirmTimer.stop();
+                _localSpotifyActive = false;
+                _localSpotifyLastMs = 0;
+            }
+            if (!configured) {
+                _finishAirplayControlFallback(nextAct, "");
+                return;
+            }
+            _executeAirplayControl(gen, nextAct, false);
+            return;
+        }
+        _controlQueue = [];
+        _finishBusy();
+    }
+
     function _finishAirplayControlFallback(action: string, errMsg: string): void {
+        _controlQueue = [];
         if (action === "pause") {
             _dropAirplay(null);
             lastAction = "control-drop";
@@ -976,7 +1060,7 @@ Singleton {
                 _finishAirplayControlFallback(action, tokErr);
                 return;
             }
-            _request(gen, "GET", `${apiBaseUrl}/me/player`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
+            _request(gen, "GET", `${apiBaseUrl}/me/player?additional_types=track,episode`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
                 if (gen !== _gen)
                     return;
                 if (status === 401 && !retriedAuth) {
@@ -997,14 +1081,23 @@ Singleton {
                 const activeId = String(data.device?.id ?? "").trim();
                 const targetLower = deviceName.trim().toLowerCase();
                 const isRemote = activeName !== "" && activeName !== targetLower;
-                if (!isRemote || _airplayTitleMismatch(data.item?.name ?? "")) {
+                // Après un changement de piste (`next`/`previous`), le tampon AirPlay 2 retarde la mise à jour du titre
+                // MPRIS d'environ 2 s : on tolère l'écart sur le même appareil distant vérifié dans les 5 dernières s.
+                const ctrlAge = _lastControlMs > 0 ? Date.now() - _lastControlMs : -1;
+                const recentVerifiedDevice = activeId !== "" && activeId === _lastControlDeviceId
+                    && ctrlAge >= 0 && ctrlAge <= 5000;
+                if (!isRemote || (!recentVerifiedDevice && _airplayTitleMismatch(data.item?.name ?? ""))) {
                     _finishAirplayControlFallback(action, "");
                     return;
                 }
                 if (action === "play" && data.is_playing === true) {
+                    if (activeId !== "") {
+                        _lastControlDeviceId = activeId;
+                        _lastControlMs = Date.now();
+                    }
                     lastAction = "airplay-play";
                     lastError = "";
-                    _finishBusy();
+                    _finishAirplayControl();
                     return;
                 }
                 if (action !== "play" && data.is_playing !== true) {
@@ -1028,10 +1121,14 @@ Singleton {
                         return;
                     }
                     if (actStatus === 200 || actStatus === 204) {
+                        if (activeId !== "") {
+                            _lastControlDeviceId = activeId;
+                            _lastControlMs = Date.now();
+                        }
                         lastAction = `airplay-${action}`;
                         lastError = "";
-                        _finishBusy();
                         console.info(`MultiroomHandoff: ${lastAction}`);
+                        _finishAirplayControl();
                         return;
                     }
                     _finishAirplayControlFallback(action, actErr || `${action}-http-${actStatus}`);
@@ -1086,7 +1183,7 @@ Singleton {
                 _finishBusy();
                 return;
             }
-            _request(gen, "GET", `${apiBaseUrl}/me/player`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
+            _request(gen, "GET", `${apiBaseUrl}/me/player?additional_types=track,episode`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
                 if (gen !== _gen)
                     return;
                 if (isMultiroomSink(Audio.sink)) {
@@ -1255,6 +1352,7 @@ Singleton {
                 airplayOwned: root._airplayOwned,
                 localSpotifyActive: root._localSpotifyActive,
                 multiroomActive: root.multiroomActive,
+                canControlAirplay: root.canControlAirplay,
                 spotifyOpen: root.spotifyOpen,
                 busy: root.busy,
                 lastAction: root.lastAction,
