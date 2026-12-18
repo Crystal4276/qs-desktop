@@ -41,6 +41,8 @@ Singleton {
         ? Math.max(100, Number(Quickshell.env("QS_HANDOFF_COOLDOWN_MS"))) : 1500
     readonly property int httpTimeoutMs: _testMode && Number(Quickshell.env("QS_HANDOFF_TIMEOUT_MS")) > 0
         ? Math.max(500, Number(Quickshell.env("QS_HANDOFF_TIMEOUT_MS"))) : 5000
+    readonly property int resumeDelayMs: _testMode && Number(Quickshell.env("QS_HANDOFF_RESUME_MS")) > 0
+        ? Math.max(50, Number(Quickshell.env("QS_HANDOFF_RESUME_MS"))) : 600
 
     function isMultiroomSink(node: PwNode): bool {
         return node?.properties?.["application.name"] === "Snapcast";
@@ -57,7 +59,9 @@ Singleton {
     // évite `Unable to assign [undefined]` au démontage d'un rechargement à chaud sous Quickshell 0.3.2).
     property bool multiroomActive: false
     property MprisPlayer _shairportPlayer: null
+    property MprisPlayer _spotifyPlayer: null
     property bool spotifyOpen: false
+    property bool spotifyPlaying: false
     property int shairportState: MprisPlaybackState.Stopped
     property bool airplayActive: false
     property bool airplayPlaying: false
@@ -77,14 +81,21 @@ Singleton {
     readonly property string deviceName: _deviceNameOverride || Settings.hostname
 
     property bool busy: false
+    property string _busyKind: ""
     property string lastAction: ""
     property string lastError: ""
 
     property bool _sinkInitialized: false
     property bool _prevSinkIsMultiroom: false
+    property bool _prevAirplayActive: false
     property bool _prevAirplayPlaying: false
+    property bool _prevSpotifyPlaying: false
+    property double _lastSpotifyPlayingMs: 0
+    property bool _airplayPlayedThisSession: false
     property bool _settlingStartup: true
     property int _gen: 0
+    property int _activeCheckGen: -1
+    property int _resumeRetriesLeft: 0
     property var _xhr: null
     property var _xhrDone: null
     property var _afterConfigReload: null
@@ -211,27 +222,44 @@ Singleton {
         if (!enabled)
             return;
         if (nowMulti) {
-            if (busy || _dropPending) {
+            if (_busyKind === "local" || _dropPending) {
                 _abortHandoff();
                 lastAction = "cancelled";
             }
             return;
         }
-        if (wasMulti && airplayActive) {
-            dropCooldown.restart();
-            _startLocalHandoff();
+        if (wasMulti) {
+            if (_busyKind === "airplay" || airplayResumeTimer.running || activeCheckProc.running)
+                _abortHandoff();
+            if (airplayActive) {
+                dropCooldown.restart();
+                _startLocalHandoff();
+            }
         }
     }
 
     function _refreshPlayers(): void {
         const list = Mpris.players?.values ?? [];
         const sps = list.find(p => p && p.dbusName === "org.mpris.MediaPlayer2.ShairportSync") ?? null;
-        const spOpen = list.some(p => p && p.dbusName === "org.mpris.MediaPlayer2.spotify");
+        const sp = list.find(p => p && p.dbusName === "org.mpris.MediaPlayer2.spotify") ?? null;
+        const spOpen = sp !== null;
+        const spPlaying = sp ? sp.playbackState === MprisPlaybackState.Playing : false;
+        if (_spotifyPlayer !== sp)
+            _spotifyPlayer = sp;
         if (spotifyOpen !== spOpen) {
             spotifyOpen = spOpen;
             if (spOpen && enabled && !configured)
                 configFile.reload();
         }
+        const wasSpPlaying = _prevSpotifyPlaying;
+        if (spotifyPlaying !== spPlaying)
+            spotifyPlaying = spPlaying;
+        _prevSpotifyPlaying = spPlaying;
+        if (spPlaying || wasSpPlaying)
+            _lastSpotifyPlayingMs = Date.now();
+        if (!wasSpPlaying && spPlaying)
+            airplayResumeTimer.stop();
+
         if (_shairportPlayer !== sps)
             _shairportPlayer = sps;
         const st = sps ? sps.playbackState : MprisPlaybackState.Stopped;
@@ -239,16 +267,40 @@ Singleton {
         const playing = st === MprisPlaybackState.Playing;
         if (shairportState !== st)
             shairportState = st;
+        const wasActive = _prevAirplayActive;
         if (airplayActive !== active)
             airplayActive = active;
+        _prevAirplayActive = active;
         const wasPlaying = _prevAirplayPlaying;
         if (airplayPlaying !== playing)
             airplayPlaying = playing;
         _prevAirplayPlaying = playing;
 
+        if (playing) {
+            _airplayPlayedThisSession = true;
+            airplayResumeTimer.stop();
+            if (_busyKind === "airplay")
+                _abortHandoff();
+        } else if (!active) {
+            _airplayPlayedThisSession = false;
+        }
+
         // Période de stabilisation au démarrage / rechargement à chaud : ne pas détourner la sortie sur hydratation asynchrone.
         if (_settlingStartup)
             return;
+
+        // Reprise auto si Spotify iOS s'est mis en pause lors du passage Connect (poste) → AirPlay Multiroom.
+        // Ne se déclenche jamais après une pause manuelle en cours de session AirPlay (`_airplayPlayedThisSession`).
+        if (enabled && _sinkInitialized && _findMultiroomSink() !== null
+                && !playing && !_airplayPlayedThisSession && !busy && !dropProc.running && !dropCooldown.running) {
+            const spJustPaused = wasSpPlaying && !spPlaying;
+            const airplayJustConnected = !wasActive && active && (spPlaying || (Date.now() - _lastSpotifyPlayingMs <= 5000));
+            if (spJustPaused || airplayJustConnected) {
+                _resumeRetriesLeft = 1;
+                airplayResumeTimer.restart();
+            }
+        }
+
         if (!enabled || !_sinkInitialized || !playing || wasPlaying || busy || dropProc.running || dropCooldown.running)
             return;
         const targetSink = _findMultiroomSink();
@@ -303,7 +355,14 @@ Singleton {
         }
     }
 
-    // Fenêtre d'ignorance après `DropSession` : empêche un soubresaut `Playing` de ramener la sortie sur Multiroom.
+    Connections {
+        target: root._spotifyPlayer
+        function onPlaybackStateChanged(): void {
+            root._refreshPlayers();
+        }
+    }
+
+    // Fenêtre d'ignorance après arrêt AirPlay : empêche un soubresaut `Playing` de ramener la sortie sur Multiroom.
     Timer {
         id: dropCooldown
         interval: root.dropCooldownMs
@@ -322,18 +381,60 @@ Singleton {
         }
     }
 
+    // Délai court avant de vérifier si une nouvelle session AirPlay est restée en pause après bascule depuis Spotify local.
+    Timer {
+        id: airplayResumeTimer
+        interval: root.resumeDelayMs
+        repeat: false
+        onTriggered: {
+            if (!root.enabled || root.busy || dropProc.running || dropCooldown.running
+                    || root.airplayPlaying || root._airplayPlayedThisSession || !root.configured
+                    || root._findMultiroomSink() === null)
+                return;
+            if (!activeCheckProc.running) {
+                root._activeCheckGen = root._gen;
+                activeCheckProc.running = true;
+            }
+        }
+    }
+
+    Process {
+        id: activeCheckProc
+        command: [
+            "busctl", "--user", "--timeout=2s", "get-property",
+            "org.gnome.ShairportSync", "/org/gnome/ShairportSync",
+            "org.gnome.ShairportSync", "Active"
+        ]
+        stdout: StdioCollector { id: activeOut }
+        onExited: exitCode => {
+            if (root._activeCheckGen !== root._gen)
+                return;
+            if (!root.enabled || root.busy || dropProc.running || dropCooldown.running
+                    || root.airplayPlaying || root._airplayPlayedThisSession || !root.configured
+                    || root._findMultiroomSink() === null)
+                return;
+            if (exitCode !== 0 || activeOut.text.trim() !== "b true") {
+                if (root._resumeRetriesLeft > 0) {
+                    root._resumeRetriesLeft--;
+                    airplayResumeTimer.restart();
+                }
+                return;
+            }
+            root._resumeAirplaySpotify();
+        }
+    }
+
     property var _dropCallbacks: []
     property bool _dropPending: false
     property var _dropPendingCallbacks: []
+    // `systemctl --user restart shairport-sync` coupe proprement la session AirPlay (~0,2 s, sans le SIGSEGV de
+    // `DropSession` dans shairport-sync 5.0.4). Borné à 5 s via `timeout`.
     Process {
         id: dropProc
-        command: [
-            "busctl", "--user", "--timeout=3s", "call",
-            "org.gnome.ShairportSync", "/org/gnome/ShairportSync",
-            "org.gnome.ShairportSync", "DropSession"
-        ]
+        command: ["timeout", "5s", "systemctl", "--user", "restart", "shairport-sync"]
         onExited: exitCode => {
             dropCooldown.restart();
+            root._airplayPlayedThisSession = false;
             const cbs = root._dropCallbacks.slice();
             root._dropCallbacks = [];
             if (exitCode !== 0 && root.lastError === "")
@@ -364,14 +465,24 @@ Singleton {
         }
     }
 
+    function _finishBusy(): void {
+        busy = false;
+        _busyKind = "";
+    }
+
     function _abortHandoff(): void {
         _gen++;
+        _activeCheckGen = -1;
+        _resumeRetriesLeft = 0;
+        airplayResumeTimer.stop();
+        if (activeCheckProc.running)
+            activeCheckProc.running = false;
         _afterConfigReload = null;
         _clearXhr(true);
         _dropPending = false;
         _dropCallbacks = [];
         _dropPendingCallbacks = [];
-        busy = false;
+        _finishBusy();
     }
 
     function _dropAirplay(onDone: var): void {
@@ -531,6 +642,125 @@ Singleton {
         });
     }
 
+    function _switchToMultiroomIfNeeded(actionName: string): void {
+        const targetSink = _findMultiroomSink();
+        if (targetSink && Audio.sink !== targetSink) {
+            Audio.setDefaultSink(targetSink);
+            if (actionName !== "")
+                lastAction = actionName;
+        }
+    }
+
+    function _resumeAirplaySpotify(): void {
+        const retriesLeft = _resumeRetriesLeft;
+        _abortHandoff();
+        _resumeRetriesLeft = retriesLeft;
+        const gen = _gen;
+        _busyKind = "airplay";
+        busy = true;
+        // Relit `spotify.json` (parité avec `_startLocalHandoff()` après ré-authentification `os.replace()`).
+        _afterConfigReload = () => {
+            if (gen !== _gen)
+                return;
+            if (airplayPlaying || _airplayPlayedThisSession) {
+                _finishBusy();
+                if (airplayPlaying)
+                    _switchToMultiroomIfNeeded("switch-to-multiroom");
+                return;
+            }
+            if (!configured) {
+                _finishBusy();
+                return;
+            }
+            _checkAndResumeAirplay(gen, false);
+        };
+        configFile.reload();
+    }
+
+    function _checkAndResumeAirplay(gen: int, retriedAuth: bool): void {
+        _ensureToken(gen, retriedAuth, (tokOk, tokErr) => {
+            if (gen !== _gen)
+                return;
+            if (airplayPlaying || _airplayPlayedThisSession) {
+                _finishBusy();
+                if (airplayPlaying)
+                    _switchToMultiroomIfNeeded("switch-to-multiroom");
+                return;
+            }
+            if (!tokOk) {
+                lastError = tokErr;
+                _finishBusy();
+                return;
+            }
+            _request(gen, "GET", `${apiBaseUrl}/me/player`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
+                if (gen !== _gen)
+                    return;
+                if (airplayPlaying || _airplayPlayedThisSession) {
+                    _finishBusy();
+                    if (airplayPlaying)
+                        _switchToMultiroomIfNeeded("switch-to-multiroom");
+                    return;
+                }
+                if (status === 401 && !retriedAuth) {
+                    _accessToken = "";
+                    _tokenExpiresAt = 0;
+                    _checkAndResumeAirplay(gen, true);
+                    return;
+                }
+                if (status !== 200 || !data || data.is_playing === true) {
+                    _finishBusy();
+                    return;
+                }
+                const activeName = String(data.device?.name ?? "").trim().toLowerCase();
+                const activeId = String(data.device?.id ?? "").trim();
+                const targetLower = deviceName.trim().toLowerCase();
+                if (activeName === "" || activeName === targetLower) {
+                    _finishBusy();
+                    if (_resumeRetriesLeft > 0) {
+                        _resumeRetriesLeft--;
+                        airplayResumeTimer.restart();
+                    }
+                    return;
+                }
+                const playUrl = activeId !== ""
+                    ? `${apiBaseUrl}/me/player/play?device_id=${encodeURIComponent(activeId)}`
+                    : `${apiBaseUrl}/me/player/play`;
+                _request(
+                    gen, "PUT", playUrl,
+                    { "Authorization": `Bearer ${_accessToken}`, "Content-Type": "application/json" },
+                    "{}",
+                    (playStatus, _playData, playErr) => {
+                        if (gen !== _gen)
+                            return;
+                        if (airplayPlaying || _airplayPlayedThisSession) {
+                            _finishBusy();
+                            if (airplayPlaying)
+                                _switchToMultiroomIfNeeded("switch-to-multiroom");
+                            return;
+                        }
+                        if (playStatus === 401 && !retriedAuth) {
+                            _accessToken = "";
+                            _tokenExpiresAt = 0;
+                            _checkAndResumeAirplay(gen, true);
+                            return;
+                        }
+                        if (playStatus === 200 || playStatus === 204) {
+                            _resumeRetriesLeft = 0;
+                            _lastSpotifyPlayingMs = 0;
+                            lastAction = "resumed-airplay";
+                            lastError = "";
+                            _finishBusy();
+                            _switchToMultiroomIfNeeded("");
+                            return;
+                        }
+                        lastError = playErr || `resume-http-${playStatus}`;
+                        _finishBusy();
+                    }
+                );
+            });
+        });
+    }
+
     function _startLocalHandoff(): void {
         _abortHandoff();
         if (!spotifyOpen) {
@@ -540,6 +770,7 @@ Singleton {
             return;
         }
         const gen = _gen;
+        _busyKind = "local";
         busy = true;
         lastError = "";
         // Relit `spotify.json` (création après démarrage ou remplacement atomique `os.replace()`).
@@ -547,13 +778,13 @@ Singleton {
             if (gen !== _gen)
                 return;
             if (isMultiroomSink(Audio.sink)) {
-                busy = false;
+                _finishBusy();
                 return;
             }
             if (!configured) {
                 _dropAirplay(null);
                 lastAction = "drop-only";
-                busy = false;
+                _finishBusy();
                 return;
             }
             _checkAndTransfer(gen, false);
@@ -566,21 +797,21 @@ Singleton {
             if (gen !== _gen)
                 return;
             if (isMultiroomSink(Audio.sink)) {
-                busy = false;
+                _finishBusy();
                 return;
             }
             if (!tokOk) {
                 _dropAirplay(null);
                 lastAction = "drop-after-error";
                 lastError = tokErr;
-                busy = false;
+                _finishBusy();
                 return;
             }
             _request(gen, "GET", `${apiBaseUrl}/me/player`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
                 if (gen !== _gen)
                     return;
                 if (isMultiroomSink(Audio.sink)) {
-                    busy = false;
+                    _finishBusy();
                     return;
                 }
                 if (status === 401 && !retriedAuth) {
@@ -592,14 +823,14 @@ Singleton {
                 if (status === 204) {
                     _dropAirplay(null);
                     lastAction = "drop-non-spotify";
-                    busy = false;
+                    _finishBusy();
                     return;
                 }
                 if (status !== 200 || !data) {
                     _dropAirplay(null);
                     lastAction = "drop-after-error";
                     lastError = err || `player-http-${status}`;
-                    busy = false;
+                    _finishBusy();
                     return;
                 }
                 const playing = data.is_playing === true;
@@ -608,21 +839,21 @@ Singleton {
                 if (!playing || (activeName !== "" && activeName === targetLower)) {
                     _dropAirplay(null);
                     lastAction = "drop-non-spotify";
-                    busy = false;
+                    _finishBusy();
                     return;
                 }
                 if (!spotifyOpen || targetLower === "") {
                     _dropAirplay(null);
                     lastAction = "drop-only";
-                    busy = false;
+                    _finishBusy();
                     return;
                 }
-                // Attendre la fin de `DropSession` avant de transférer la lecture Spotify en local.
+                // Attendre la fin de l'arrêt AirPlay avant de transférer la lecture Spotify en local.
                 _dropAirplay(() => {
                     if (gen !== _gen)
                         return;
                     if (isMultiroomSink(Audio.sink)) {
-                        busy = false;
+                        _finishBusy();
                         return;
                     }
                     _transferToLocalDevice(gen, targetLower, false);
@@ -636,7 +867,7 @@ Singleton {
             if (gen !== _gen)
                 return;
             if (isMultiroomSink(Audio.sink)) {
-                busy = false;
+                _finishBusy();
                 return;
             }
             if (status === 401 && !retriedAuth) {
@@ -646,13 +877,13 @@ Singleton {
                     if (gen !== _gen)
                         return;
                     if (isMultiroomSink(Audio.sink)) {
-                        busy = false;
+                        _finishBusy();
                         return;
                     }
                     if (!ok) {
                         lastAction = "drop-transfer-failed";
                         lastError = tokErr;
-                        busy = false;
+                        _finishBusy();
                         return;
                     }
                     _transferToLocalDevice(gen, targetLower, true);
@@ -662,7 +893,7 @@ Singleton {
             if (status !== 200 || !data || !Array.isArray(data.devices)) {
                 lastAction = "drop-transfer-failed";
                 lastError = err || `devices-http-${status}`;
-                busy = false;
+                _finishBusy();
                 return;
             }
             const dev = data.devices.find(d => d && !d.is_restricted && String(d.name ?? "").trim().toLowerCase() === targetLower)
@@ -671,7 +902,7 @@ Singleton {
             if (devId === "") {
                 lastAction = "drop-device-missing";
                 lastError = `Device not found: ${deviceName}`;
-                busy = false;
+                _finishBusy();
                 return;
             }
             const body = JSON.stringify({ device_ids: [devId], play: true });
@@ -683,7 +914,7 @@ Singleton {
                     if (gen !== _gen)
                         return;
                     if (isMultiroomSink(Audio.sink)) {
-                        busy = false;
+                        _finishBusy();
                         return;
                     }
                     if (putStatus === 401 && !retriedAuth) {
@@ -693,13 +924,13 @@ Singleton {
                             if (gen !== _gen)
                                 return;
                             if (isMultiroomSink(Audio.sink)) {
-                                busy = false;
+                                _finishBusy();
                                 return;
                             }
                             if (!ok) {
                                 lastAction = "drop-transfer-failed";
                                 lastError = tokErr;
-                                busy = false;
+                                _finishBusy();
                                 return;
                             }
                             _transferToLocalDevice(gen, targetLower, true);
@@ -713,7 +944,7 @@ Singleton {
                         lastAction = "drop-transfer-failed";
                         lastError = putErr || `transfer-http-${putStatus}`;
                     }
-                    busy = false;
+                    _finishBusy();
                 }
             );
         });

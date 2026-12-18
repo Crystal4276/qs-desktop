@@ -299,6 +299,7 @@ MPRIS_XML = """<node>
   </interface>
   <interface name="org.test.Ctl">
     <method name="SetStatus"><arg name="s" type="s" direction="in"/></method>
+    <method name="SetActive"><arg name="a" type="b" direction="in"/></method>
     <method name="GetDrops"><arg name="n" type="i" direction="out"/></method>
   </interface>
 </node>"""
@@ -312,6 +313,7 @@ SPS_XML = """<node>
 
 event_log_path = sys.argv[1]
 status = ["Stopped"]
+active_override = [None]
 drops = [0]
 conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 
@@ -342,7 +344,11 @@ def mpris_get(c, sender, path, iface, prop):
 def mpris_call(c, sender, path, iface, method, params, inv):
     if method == "SetStatus":
         status[0] = params.unpack()[0]
+        active_override[0] = None
         emit_status()
+        inv.return_value(None)
+    elif method == "SetActive":
+        active_override[0] = bool(params.unpack()[0])
         inv.return_value(None)
     elif method == "GetDrops":
         inv.return_value(GLib.Variant("(i)", (drops[0],)))
@@ -350,7 +356,8 @@ def mpris_call(c, sender, path, iface, method, params, inv):
 
 def sps_get(c, sender, path, iface, prop):
     if prop == "Active":
-        return GLib.Variant("b", status[0] != "Stopped")
+        val = (status[0] != "Stopped") if active_override[0] is None else active_override[0]
+        return GLib.Variant("b", val)
     return None
 
 
@@ -360,6 +367,7 @@ def sps_call(c, sender, path, iface, method, params, inv):
         with open(event_log_path, "a") as f:
             f.write(f"{time.monotonic():.6f} DROP\n")
         status[0] = "Stopped"
+        active_override[0] = None
         emit_status()
         inv.return_value(None)
 
@@ -393,9 +401,12 @@ XML = """<node>
     <property name="CanPause" type="b" access="read"/>
     <property name="CanControl" type="b" access="read"/>
   </interface>
+  <interface name="org.test.Ctl">
+    <method name="SetStatus"><arg name="s" type="s" direction="in"/></method>
+  </interface>
 </node>"""
 
-status = sys.argv[1] if len(sys.argv) > 1 else "Playing"
+status = [sys.argv[1] if len(sys.argv) > 1 else "Playing"]
 conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 node = Gio.DBusNodeInfo.new_for_xml(XML)
 
@@ -404,14 +415,30 @@ def get_prop(c, sender, path, iface, prop):
     if prop == "Identity":
         return GLib.Variant("s", "Spotify")
     if prop == "PlaybackStatus":
-        return GLib.Variant("s", status)
+        return GLib.Variant("s", status[0])
     if prop == "Metadata":
         return GLib.Variant("a{sv}", {"xesam:title": GLib.Variant("s", "Spotify Song")})
     return GLib.Variant("b", True)
 
 
+def on_call(c, sender, path, iface, method, params, inv):
+    if method == "SetStatus":
+        status[0] = params.unpack()[0]
+        c.emit_signal(
+            None,
+            "/org/mpris/MediaPlayer2",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            GLib.Variant(
+                "(sa{sv}as)",
+                ("org.mpris.MediaPlayer2.Player", {"PlaybackStatus": GLib.Variant("s", status[0])}, []),
+            ),
+        )
+        inv.return_value(None)
+
+
 for inf in node.interfaces:
-    conn.register_object("/org/mpris/MediaPlayer2", inf, None, get_prop, None)
+    conn.register_object("/org/mpris/MediaPlayer2", inf, on_call, get_prop, None)
 Gio.bus_own_name_on_connection(conn, "org.mpris.MediaPlayer2.spotify", Gio.BusNameOwnerFlags.NONE, None, None)
 GLib.MainLoop().run()
 '''
@@ -540,11 +567,16 @@ class FakeSpotifyServer:
                 raw = self.rfile.read(length).decode("utf-8")
                 body = json.loads(raw) if raw else {}
                 auth = self.headers.get("Authorization", "")
+                parsed = urllib.parse.urlsplit(self.path)
+                qs_params = urllib.parse.parse_qs(parsed.query)
                 with parent.lock:
                     valid_tok = parent.valid_token
                     put_mode = parent.put_mode
-                    parent.put_calls.append(body)
-                self._log_event("PUT /v1/me/player")
+                    if parsed.path == "/v1/me/player/play":
+                        parent.play_calls.append({"device_id": qs_params.get("device_id", [""])[0], "body": body})
+                    else:
+                        parent.put_calls.append(body)
+                self._log_event(f"PUT {parsed.path}")
                 if auth != f"Bearer {valid_tok}":
                     self._write_json(401, {"error": "unauthorized"})
                     return
@@ -567,6 +599,7 @@ class FakeSpotifyServer:
             self.player_calls = 0
             self.devices_calls = 0
             self.put_calls = []
+            self.play_calls = []
             self.token_mode = "ok"
             self.player_mode = "ok"
             self.put_mode = "ok"
@@ -634,10 +667,19 @@ def run_qml_bench(source: Path):
         )
         bindir = work / "bin"
         bindir.mkdir()
-        for name in ("nordvpn", "systemctl", "brightnessctl", "notify-send"):
+        for name in ("nordvpn", "brightnessctl", "notify-send"):
             t = bindir / name
             t.write_text("#!/bin/sh\nexit 1\n")
             t.chmod(0o755)
+        sc = bindir / "systemctl"
+        sc.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$#\" -eq 3 ] && [ \"$1\" = \"--user\" ] && [ \"$2\" = \"restart\" ] && [ \"$3\" = \"shairport-sync\" ]; then\n"
+            "  exec busctl --user call org.gnome.ShairportSync /org/gnome/ShairportSync org.gnome.ShairportSync DropSession\n"
+            "fi\n"
+            "exit 1\n"
+        )
+        sc.chmod(0o755)
 
         # Start WITHOUT spotify.json to verify absent-at-startup creation & reload!
         spotify_cfg = work / "local-private" / "spotify.json"
@@ -664,6 +706,7 @@ def run_qml_bench(source: Path):
             QS_SPOTIFY_API_URL=f"http://127.0.0.1:{srv.port}/v1",
             QS_HANDOFF_COOLDOWN_MS="450",
             QS_HANDOFF_TIMEOUT_MS="900",
+            QS_HANDOFF_RESUME_MS="200",
             GIO_USE_VFS="local",
             GVFS_DISABLE_FUSE="1",
             PATH=str(bindir) + ":" + os.environ["PATH"],
@@ -733,6 +776,12 @@ def run_qml_bench(source: Path):
 
         def set_airplay(state):
             run("busctl", "--user", "call", "org.mpris.MediaPlayer2.ShairportSync", "/org/mpris/MediaPlayer2", "org.test.Ctl", "SetStatus", "s", state, env=env)
+
+        def set_airplay_active(val):
+            run("busctl", "--user", "call", "org.mpris.MediaPlayer2.ShairportSync", "/org/mpris/MediaPlayer2", "org.test.Ctl", "SetActive", "b", "true" if val else "false", env=env)
+
+        def set_spotify(state):
+            run("busctl", "--user", "call", "org.mpris.MediaPlayer2.spotify", "/org/mpris/MediaPlayer2", "org.test.Ctl", "SetStatus", "s", state, env=env)
 
         def drop_count():
             out = run("busctl", "--user", "call", "org.mpris.MediaPlayer2.ShairportSync", "/org/mpris/MediaPlayer2", "org.test.Ctl", "GetDrops", env=env)
@@ -1022,7 +1071,141 @@ def run_qml_bench(source: Path):
             f"token_calls={srv.token_calls} puts={srv.put_calls}",
         )
 
-        # 16. Zero QML warnings and ZERO leaked tokens (checking every minted access & refresh token)
+        # 16. Step 4 auto-resume (from local_dac): Spotify playing on terrier, then iPhone connects AirPlay
+        #     (Active=true, MPRIS Stopped) and iOS pauses Spotify (Playing -> Paused, GET /v1/me/player =
+        #     is_playing:false on iPhone) -> PUT /v1/me/player/play?device_id=iphone-1 + switch to Multiroom!
+        #     Also verifies subsequent Stopped -> Paused does NOT fire a duplicate PUT /play (Finding 2).
+        time.sleep(0.55)
+        select_sink("local_dac")
+        set_spotify("Playing")
+        time.sleep(0.1)
+        srv.play_calls.clear()
+        srv.player_payload = {"is_playing": False, "device": {"id": "iphone-1", "name": "iPhone"}}
+        set_airplay_active(True)
+        set_spotify("Paused")
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "resumed-airplay")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        # Immediate Stopped -> Paused within 5s must NOT trigger a duplicate resume
+        set_airplay("Paused")
+        time.sleep(0.45)
+        check(
+            "16-step4-airplay-connect-pauses-spotify-auto-resumes-once-and-switches-sink",
+            srv.play_calls == [{"device_id": "iphone-1", "body": {}}] and sink() == "SnapcastMultiroom",
+            f"play_calls={srv.play_calls} sink={sink()}",
+        )
+
+        # 17. Manual pause on terrier (AirPlay NOT active, AND AirPlay Active=true but device is TestHost) -> ZERO PUT /play
+        set_airplay_active(False)
+        set_airplay("Stopped")
+        wait_for(lambda: not handoff_status()["airplayActive"])
+        set_spotify("Playing")
+        time.sleep(0.1)
+        srv.play_calls.clear()
+        set_spotify("Paused")
+        time.sleep(0.55)
+        ok_inactive = len(srv.play_calls) == 0
+
+        set_airplay_active(True)
+        srv.player_payload = {"is_playing": False, "device": {"id": "pc-local-1", "name": "TestHost"}}
+        set_spotify("Playing")
+        time.sleep(0.1)
+        set_spotify("Paused")
+        time.sleep(0.55)
+        ok_local_dev = len(srv.play_calls) == 0
+        check(
+            "17-manual-local-pause-does-not-auto-resume",
+            ok_inactive and ok_local_dev,
+            f"play_calls={srv.play_calls} inactive={ok_inactive} local_dev={ok_local_dev}",
+        )
+
+        # 18. Delayed AirPlay handshake (Active turns true after 1st check, caught by bounded retry)
+        set_airplay_active(False)
+        set_spotify("Playing")
+        time.sleep(0.1)
+        srv.play_calls.clear()
+        srv.player_payload = {"is_playing": False, "device": {"id": "iphone-1", "name": "iPhone"}}
+        set_spotify("Paused")
+        time.sleep(0.25)
+        set_airplay_active(True)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.play_calls) == 1)
+        check(
+            "18-step4-delayed-airplay-active-caught-by-retry",
+            srv.play_calls == [{"device_id": "iphone-1", "body": {}}] and handoff_status()["lastAction"] == "resumed-airplay",
+            f"play_calls={srv.play_calls} st={handoff_status()}",
+        )
+
+        # 19. `_airplayPlayedThisSession` guard: after AirPlay Played -> Paused, even a `spJustPaused` trigger
+        #     with Active=true and iPhone paused MUST NOT auto-resume!
+        set_airplay("Playing")
+        wait_for(lambda: handoff_status()["airplayPlaying"])
+        set_spotify("Playing")
+        time.sleep(0.05)
+        srv.play_calls.clear()
+        srv.player_payload = {"is_playing": False, "device": {"id": "iphone-1", "name": "iPhone"}}
+        set_airplay("Paused")
+        wait_for(lambda: not handoff_status()["airplayPlaying"])
+        set_spotify("Paused")
+        time.sleep(0.55)
+        check("19-airplay-played-this-session-blocks-auto-resume", len(srv.play_calls) == 0, f"play_calls={srv.play_calls}")
+
+        # 20. `airplayJustConnected` trigger path (Stopped -> Paused while/right after desktop Spotify playing)
+        set_airplay_active(False)
+        set_airplay("Stopped")
+        wait_for(lambda: not handoff_status()["airplayActive"])
+        set_spotify("Playing")
+        time.sleep(0.1)
+        srv.play_calls.clear()
+        srv.player_payload = {"is_playing": False, "device": {"id": "iphone-1", "name": "iPhone"}}
+        set_airplay_active(True)
+        set_airplay("Paused")
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.play_calls) == 1)
+        check(
+            "20-airplay-just-connected-path-auto-resumes",
+            srv.play_calls == [{"device_id": "iphone-1", "body": {}}] and handoff_status()["lastAction"] == "resumed-airplay",
+            f"play_calls={srv.play_calls} st={handoff_status()}",
+        )
+
+        # 21. In-flight Step 4 sink-switch races (Finding 1):
+        #     (a) Leaving Multiroom while Step 4 HTTP is in flight (MPRIS Stopped) MUST abort Step 4 & stay on local_dac.
+        #     (b) Manually clicking Multiroom from local_dac while Step 4 HTTP is in flight MUST NOT cancel Step 4.
+        set_airplay("Stopped")
+        wait_for(lambda: not handoff_status()["airplayActive"])
+        select_sink("SnapcastMultiroom")
+        set_spotify("Playing")
+        time.sleep(0.1)
+        srv.play_calls.clear()
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        srv.player_payload = {"is_playing": False, "device": {"id": "iphone-1", "name": "iPhone"}}
+        set_airplay_active(True)
+        set_spotify("Paused")
+        assert srv.player_started.wait(timeout=5.0), "Step 4 GET /v1/me/player did not start (21a)"
+        select_sink("local_dac")
+        srv.player_release.set()
+        time.sleep(0.35)
+        ok_abort_leave = sink() == "local_dac" and len(srv.play_calls) == 0 and not handoff_status()["busy"]
+
+        #     (b) From local_dac, start Step 4, then manually select SnapcastMultiroom while in flight -> still resumes!
+        set_spotify("Playing")
+        time.sleep(0.1)
+        srv.play_calls.clear()
+        srv.player_started.clear()
+        srv.player_release.clear()
+        set_spotify("Paused")
+        assert srv.player_started.wait(timeout=5.0), "Step 4 GET /v1/me/player did not start (21b)"
+        select_sink("SnapcastMultiroom")
+        srv.player_release.set()
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.play_calls) == 1)
+        srv.player_mode = "ok"
+        ok_keep_on_multi = handoff_status()["lastAction"] == "resumed-airplay" and len(srv.play_calls) == 1
+        check(
+            "21-step4-in-flight-sink-switch-races",
+            ok_abort_leave and ok_keep_on_multi,
+            f"abort_leave={ok_abort_leave} keep_multi={ok_keep_on_multi} sink={sink()} play_calls={srv.play_calls} st={handoff_status()}",
+        )
+
+        # 22. Zero QML warnings and ZERO leaked tokens (checking every minted access & refresh token)
         stop_proc(spotify_proc)
         log = (work / "qs.log").read_text()
         qs_bad = [
@@ -1031,11 +1214,11 @@ def run_qml_bench(source: Path):
         ]
         all_secrets = ["ref-init", "ref-rotated-2", "ref-atomic-3", "ref-rotated-4"] + [f"acc-{i}" for i in range(1, srv.token_counter + 1)]
         leaked = [t for t in all_secrets if t in log]
-        check("16-zero-qml-warnings-and-no-token-leak", not qs_bad and not leaked, f"bad={qs_bad} leaked={leaked}")
+        check("22-zero-qml-warnings-and-no-token-leak", not qs_bad and not leaked, f"bad={qs_bad} leaked={leaked}")
 
         if failures:
             raise SystemExit(f"{len(failures)} bench check(s) FAILED")
-        print("ALL 17 HANDOFF BENCH CHECKS PASSED!")
+        print("ALL 23 HANDOFF BENCH CHECKS PASSED!")
     finally:
         srv.stop()
         for p in reversed(procs):

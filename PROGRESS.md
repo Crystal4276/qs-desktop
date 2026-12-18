@@ -28,7 +28,11 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
   - `python3 scripts/test-multiroom-handoff.py` : **24/24 PASS** (7 tests PKCE/sécurité + 17 scénarios sur banc Sway/PipeWire/D-Bus/Spotify isolé dont rechargement à chaud sur `Multiroom` avec reprise de jeton rotatif, timeout HTTP + soubresauts, `os.replace()`, 0 avertissement QML, 0 fuite de jeton) ;
   - `python3 scripts/test-media.py` (**6/6 PASS**), `python3 scripts/test-install.py` (**0 échec**) ;
   - bureau réel relancé (`scripts/dev.sh`, PID `1822077`, `scripts/ipc.sh handoff status` OK, 0 avertissement QML).
-- À faire à la main : créer l'app sur `developer.spotify.com/dashboard` (Redirect URI `http://127.0.0.1:8888/callback`) puis lancer `scripts/spotify-auth.py` pour activer le transfert Spotify Connect automatique ; tester ensuite le cycle complet iPhone AirPlay ↔ `SMSL` ↔ `Multiroom` ↔ casque.
+- Retour de test réel (étapes 1–4 validées, 2 correctifs appliqués) :
+  - **Coupure AirPlay sans crash** : `busctl --user call … DropSession` provoquait un `SIGSEGV` amont dans `shairport-sync 5.0.4` (`rtsp.c:412` sur `conn == NULL`, coredump + 3 s d'indisponibilité) ; remplacé par `timeout 5s systemctl --user restart shairport-sync` (~0,2 s, zéro crash).
+  - **Reprise continue à l'étape 4 (Spotify local → AirPlay iPhone)** : lors de la reprise AirPlay depuis l'iPhone, Spotify iOS transférait la lecture en état `Paused` (et `shairport-sync 5.0.4` peut émettre `PlaybackStatus = "Not Available"` côté MPRIS). `MultiroomHandoff` vérifie désormais `org.gnome.ShairportSync.Active` (avec 1 retry borné), confirme via `GET /v1/me/player` que la lecture est en pause sur un appareil distant, puis appelle `PUT /v1/me/player/play?device_id=…` et bascule la sortie sur `Multiroom` — sans jamais relancer une pause manuelle locale ni une pause manuelle en cours de session AirPlay.
+  - Revue indépendante (`code-reviewer`, 2 passes) : **APPROVE** (3 courses sur `_busyKind` / `Stopped → Paused` / `PUT` en vol et garde `_airplayPlayedThisSession` corrigés et couverts).
+  - Vérifié : `python3 scripts/test-multiroom-handoff.py` (**30/30 PASS** : 7 PKCE/sécurité + 23 scénarios isolés, 0 avertissement QML, 0 fuite de jeton), `python3 scripts/test-media.py` (**6/6 PASS**), rechargement à chaud en direct sur le bureau actif (`PID 1822077`, `scripts/ipc.sh handoff status` OK, `configured: true`, 0 avertissement QML).
 
 ## Multiroom : découplage d'horloge PipeWire pour Snapcast (`Dummy-Driver`) (2026-12-17)
 
