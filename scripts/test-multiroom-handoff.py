@@ -1,0 +1,1064 @@
+#!/usr/bin/env python3
+"""Tests for scripts/spotify-auth.py and isolated bench for services/MultiroomHandoff.qml."""
+import argparse
+import base64
+import hashlib
+import http.server
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import socket
+import socketserver
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def load_auth_module():
+    path = REPO / "scripts" / "spotify-auth.py"
+    if not path.exists():
+        raise FileNotFoundError(f"Missing {path}")
+    spec = importlib.util.spec_from_file_location("spotify_auth", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def run(*args, **kwargs):
+    return subprocess.check_output(args, text=True, stderr=subprocess.PIPE, timeout=10, **kwargs).strip()
+
+
+def wait_for(pred, timeout=15):
+    end = time.monotonic() + timeout
+    last_err = None
+    while time.monotonic() < end:
+        try:
+            v = pred()
+            if v:
+                return v
+        except Exception as e:
+            last_err = e
+        time.sleep(0.05)
+    raise AssertionError(f"Timed out waiting for predicate (last_err={last_err})")
+
+
+def run_auth_tests():
+    mod = load_auth_module()
+    failures = []
+
+    def check(name, cond, detail=""):
+        if cond:
+            print(f"PASS {name}")
+        else:
+            print(f"FAIL {name}: {detail}")
+            failures.append(f"{name}: {detail}")
+
+    verifier, challenge = mod.generate_pkce()
+    expected_challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+    check(
+        "auth-1-pkce-s256",
+        43 <= len(verifier) <= 128 and challenge == expected_challenge and "=" not in challenge,
+        f"len={len(verifier)} ch={challenge} exp={expected_challenge}",
+    )
+
+    url = mod.build_authorize_url("cid123", "http://127.0.0.1:8888/callback", challenge, "st999")
+    parsed = urllib.parse.urlparse(url)
+    qs = urllib.parse.parse_qs(parsed.query)
+    scopes = set(qs.get("scope", [""])[0].split())
+    check(
+        "auth-2-authorize-url",
+        parsed.scheme == "https"
+        and parsed.netloc == "accounts.spotify.com"
+        and qs.get("client_id") == ["cid123"]
+        and qs.get("response_type") == ["code"]
+        and qs.get("redirect_uri") == ["http://127.0.0.1:8888/callback"]
+        and qs.get("code_challenge_method") == ["S256"]
+        and qs.get("code_challenge") == [challenge]
+        and qs.get("state") == ["st999"]
+        and scopes == {"user-read-playback-state", "user-modify-playback-state"},
+        f"url={url}",
+    )
+
+    work = Path(tempfile.mkdtemp(prefix="qs-spotify-auth-test-"))
+    try:
+        victim = work / "victim.json"
+        victim.write_text("do-not-touch")
+        link = work / "creds.json"
+        link.symlink_to(victim)
+        refused = False
+        try:
+            mod.save_credentials(link, "cid", "rtok")
+        except (OSError, ValueError):
+            refused = True
+        check("auth-3-refuse-symlink-target", refused and victim.read_text() == "do-not-touch", f"refused={refused}")
+
+        # Symlink parent dir refusal
+        real_dir = work / "real_dir"
+        real_dir.mkdir()
+        link_dir = work / "link_dir"
+        link_dir.symlink_to(real_dir)
+        parent_refused = False
+        try:
+            mod.save_credentials(link_dir / "spotify.json", "cid", "rtok")
+        except (OSError, ValueError):
+            parent_refused = True
+        check("auth-4-refuse-symlink-parent", parent_refused and not (real_dir / "spotify.json").exists(), f"refused={parent_refused}")
+
+        # Endpoint URL and --port validation
+        bad_urls_rejected = True
+        for bad in ("file:///etc/passwd", "http://evil.example/api/token", "ftp://127.0.0.1/x"):
+            try:
+                mod.validate_endpoint_url(bad)
+                bad_urls_rejected = False
+            except ValueError:
+                pass
+        bad_port_rc = mod.main(["--client-id", "cid", "--port", "0", "--no-browser"])
+        check("auth-5-validate-url-and-port", bad_urls_rejected and bad_port_rc == 1, f"bad_urls={bad_urls_rejected} rc={bad_port_rc}")
+
+        # XSS escaping on error callback & 404 on unknown path
+        err_port = free_port()
+        srv_err, res_err = mod.create_callback_server(err_port, "st-xss")
+        t_err = threading.Thread(target=lambda: _swallow(mod.wait_for_callback, srv_err, res_err, 5.0), daemon=True)
+        t_err.start()
+        st_404 = 0
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{err_port}/other", timeout=5)
+        except urllib.error.HTTPError as e:
+            st_404 = e.code
+        xss_body = ""
+        st_xss = 0
+        try:
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{err_port}/callback?error=%3Cscript%3Ealert(1)%3C/script%3E&state=st-xss",
+                timeout=5,
+            )
+        except urllib.error.HTTPError as e:
+            st_xss = e.code
+            xss_body = e.read().decode("utf-8")
+        t_err.join(timeout=5)
+        check(
+            "auth-6-xss-escaped-and-404",
+            st_404 == 404 and st_xss == 400 and "<script>" not in xss_body and "&lt;script&gt;" in xss_body,
+            f"st_404={st_404} st_xss={st_xss} body={xss_body}",
+        )
+
+        # Full loopback OAuth callback + state mismatch rejection + token exchange + 0700/0600 save
+        token_requests = []
+
+        class FakeTokenHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(length).decode("utf-8")
+                form = urllib.parse.parse_qs(body)
+                token_requests.append(form)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                payload = json.dumps({
+                    "access_token": "acc-1",
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": "ref-1",
+                    "scope": "user-read-playback-state user-modify-playback-state",
+                }).encode("utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        token_port = free_port()
+        cb_port = free_port()
+        out_path = work / "private" / "spotify.json"
+
+        class ReuseTCPServer(socketserver.TCPServer):
+            allow_reuse_address = True
+
+        token_srv = ReuseTCPServer(("127.0.0.1", token_port), FakeTokenHandler)
+        threading.Thread(target=token_srv.serve_forever, daemon=True).start()
+        cli_proc = None
+        try:
+            cli_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    str(REPO / "scripts" / "spotify-auth.py"),
+                    "--client-id", "my-client-id",
+                    "--device-name", "my-pc",
+                    "--port", str(cb_port),
+                    "--output", str(out_path),
+                    "--no-browser",
+                    "--token-url", f"http://127.0.0.1:{token_port}/api/token",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+
+            auth_line = ""
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                line = cli_proc.stdout.readline()
+                if not line:
+                    break
+                if "https://accounts.spotify.com/authorize?" in line:
+                    auth_line = line.strip()
+                    break
+            state = urllib.parse.parse_qs(urllib.parse.urlparse(auth_line).query).get("state", [""])[0]
+
+            # Callback listener MUST already be bound by the time the URL was printed.
+            bad_status = 0
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{cb_port}/callback?code=bad&state=wrong", timeout=5)
+            except urllib.error.HTTPError as e:
+                bad_status = e.code
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{cb_port}/callback?code=goodcode&state={state}", timeout=5) as resp:
+                good_status = resp.status
+
+            rc = cli_proc.wait(timeout=10)
+        finally:
+            if cli_proc and cli_proc.poll() is None:
+                cli_proc.terminate()
+                try:
+                    cli_proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    cli_proc.kill()
+            token_srv.shutdown()
+            token_srv.server_close()
+
+        saved = json.loads(out_path.read_text()) if out_path.exists() else {}
+        dir_mode = stat.S_IMODE(out_path.parent.stat().st_mode) if out_path.exists() else 0
+        file_mode = stat.S_IMODE(out_path.stat().st_mode) if out_path.exists() else 0
+
+        check(
+            "auth-7-loopback-pkce-flow",
+            rc == 0
+            and bad_status == 400
+            and good_status == 200
+            and len(token_requests) == 1
+            and token_requests[0].get("grant_type") == ["authorization_code"]
+            and token_requests[0].get("code") == ["goodcode"]
+            and token_requests[0].get("client_id") == ["my-client-id"]
+            and saved.get("client_id") == "my-client-id"
+            and saved.get("refresh_token") == "ref-1"
+            and saved.get("device_name") == "my-pc"
+            and bool(saved.get("created_at"))
+            and dir_mode == 0o700
+            and file_mode == 0o600,
+            f"rc={rc} bad={bad_status} good={good_status} reqs={token_requests} saved={saved} dir={oct(dir_mode)} file={oct(file_mode)}",
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    if failures:
+        raise SystemExit(f"{len(failures)} auth test(s) FAILED")
+    print("ALL AUTH TESTS PASSED!")
+
+
+def _swallow(fn, *args):
+    try:
+        fn(*args)
+    except Exception:
+        pass
+
+
+FAKE_SHAIRPORT = r'''import sys, time
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+MPRIS_XML = """<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <property name="Identity" type="s" access="read"/>
+    <property name="CanQuit" type="b" access="read"/>
+    <property name="CanRaise" type="b" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+    <property name="CanPlay" type="b" access="read"/>
+    <property name="CanPause" type="b" access="read"/>
+    <property name="CanControl" type="b" access="read"/>
+  </interface>
+  <interface name="org.test.Ctl">
+    <method name="SetStatus"><arg name="s" type="s" direction="in"/></method>
+    <method name="GetDrops"><arg name="n" type="i" direction="out"/></method>
+  </interface>
+</node>"""
+
+SPS_XML = """<node>
+  <interface name="org.gnome.ShairportSync">
+    <method name="DropSession"/>
+    <property name="Active" type="b" access="read"/>
+  </interface>
+</node>"""
+
+event_log_path = sys.argv[1]
+status = ["Stopped"]
+drops = [0]
+conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def emit_status():
+    conn.emit_signal(
+        None,
+        "/org/mpris/MediaPlayer2",
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        GLib.Variant(
+            "(sa{sv}as)",
+            ("org.mpris.MediaPlayer2.Player", {"PlaybackStatus": GLib.Variant("s", status[0])}, []),
+        ),
+    )
+
+
+def mpris_get(c, sender, path, iface, prop):
+    if prop == "Identity":
+        return GLib.Variant("s", "Shairport Sync")
+    if prop == "PlaybackStatus":
+        return GLib.Variant("s", status[0])
+    if prop == "Metadata":
+        return GLib.Variant("a{sv}", {} if status[0] == "Stopped" else {"xesam:title": GLib.Variant("s", "AirPlay Song")})
+    return GLib.Variant("b", True)
+
+
+def mpris_call(c, sender, path, iface, method, params, inv):
+    if method == "SetStatus":
+        status[0] = params.unpack()[0]
+        emit_status()
+        inv.return_value(None)
+    elif method == "GetDrops":
+        inv.return_value(GLib.Variant("(i)", (drops[0],)))
+
+
+def sps_get(c, sender, path, iface, prop):
+    if prop == "Active":
+        return GLib.Variant("b", status[0] != "Stopped")
+    return None
+
+
+def sps_call(c, sender, path, iface, method, params, inv):
+    if method == "DropSession":
+        drops[0] += 1
+        with open(event_log_path, "a") as f:
+            f.write(f"{time.monotonic():.6f} DROP\n")
+        status[0] = "Stopped"
+        emit_status()
+        inv.return_value(None)
+
+
+for inf in Gio.DBusNodeInfo.new_for_xml(MPRIS_XML).interfaces:
+    conn.register_object("/org/mpris/MediaPlayer2", inf, mpris_call, mpris_get, None)
+for inf in Gio.DBusNodeInfo.new_for_xml(SPS_XML).interfaces:
+    conn.register_object("/org/gnome/ShairportSync", inf, sps_call, sps_get, None)
+
+Gio.bus_own_name_on_connection(conn, "org.mpris.MediaPlayer2.ShairportSync", Gio.BusNameOwnerFlags.NONE, None, None)
+Gio.bus_own_name_on_connection(conn, "org.gnome.ShairportSync", Gio.BusNameOwnerFlags.NONE, None, None)
+GLib.MainLoop().run()
+'''
+
+
+FAKE_SPOTIFY_MPRIS = r'''import sys
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+XML = """<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <property name="Identity" type="s" access="read"/>
+    <property name="CanQuit" type="b" access="read"/>
+    <property name="CanRaise" type="b" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+    <property name="CanPlay" type="b" access="read"/>
+    <property name="CanPause" type="b" access="read"/>
+    <property name="CanControl" type="b" access="read"/>
+  </interface>
+</node>"""
+
+status = sys.argv[1] if len(sys.argv) > 1 else "Playing"
+conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+node = Gio.DBusNodeInfo.new_for_xml(XML)
+
+
+def get_prop(c, sender, path, iface, prop):
+    if prop == "Identity":
+        return GLib.Variant("s", "Spotify")
+    if prop == "PlaybackStatus":
+        return GLib.Variant("s", status)
+    if prop == "Metadata":
+        return GLib.Variant("a{sv}", {"xesam:title": GLib.Variant("s", "Spotify Song")})
+    return GLib.Variant("b", True)
+
+
+for inf in node.interfaces:
+    conn.register_object("/org/mpris/MediaPlayer2", inf, None, get_prop, None)
+Gio.bus_own_name_on_connection(conn, "org.mpris.MediaPlayer2.spotify", Gio.BusNameOwnerFlags.NONE, None, None)
+GLib.MainLoop().run()
+'''
+
+
+TEST_SHELL = r'''import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.services
+
+ShellRoot {
+    readonly property var bg: [Audio, MultiroomHandoff]
+
+    IpcHandler {
+        target: "bench"
+        function sinkName(): string { return Audio.sink ? Audio.sink.name : ""; }
+        function sinkNames(): string { return JSON.stringify(Audio.sinks.map(s => s.name)); }
+        function selectSink(name: string): bool {
+            const s = Audio.sinks.find(n => n.name === name);
+            if (!s) return false;
+            Audio.setDefaultSink(s);
+            return true;
+        }
+    }
+}
+'''
+
+
+class FakeSpotifyServer:
+    def __init__(self, event_log_path: Path):
+        self.lock = threading.Lock()
+        self.event_log_path = event_log_path
+        self.reset()
+        self.player_started = threading.Event()
+        self.player_release = threading.Event()
+        self.player_release.set()
+        parent = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _write_json(self, code, payload):
+                try:
+                    if payload is None:
+                        self.send_response(code)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    body = json.dumps(payload).encode("utf-8")
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+
+            def _log_event(self, label):
+                with open(parent.event_log_path, "a") as f:
+                    f.write(f"{time.monotonic():.6f} {label}\n")
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length).decode("utf-8")
+                form = urllib.parse.parse_qs(raw)
+                with parent.lock:
+                    parent.token_calls.append(form)
+                    mode = parent.token_mode
+                    rotate_to = parent.rotate_refresh_to
+                    parent.rotate_refresh_to = None
+                    parent.token_counter += 1
+                    tok = f"acc-{parent.token_counter}"
+                    parent.valid_token = tok
+                self._log_event("POST /api/token")
+                if mode == "fail":
+                    self._write_json(500, {"error": "server_error"})
+                    return
+                if mode == "hang":
+                    parent.player_started.set()
+                    parent.player_release.wait(timeout=10.0)
+                    self._write_json(504, {"error": "timeout"})
+                    return
+                resp = {"access_token": tok, "token_type": "Bearer", "expires_in": 3600}
+                if rotate_to:
+                    resp["refresh_token"] = rotate_to
+                self._write_json(200, resp)
+
+            def do_GET(self):
+                auth = self.headers.get("Authorization", "")
+                with parent.lock:
+                    valid_tok = parent.valid_token
+                    fail_401 = parent.fail_next_401
+                    if fail_401:
+                        parent.fail_next_401 = False
+                    player_mode = parent.player_mode
+                    player_payload = dict(parent.player_payload)
+                    devices = [dict(d) for d in parent.devices]
+                self._log_event(f"GET {self.path}")
+                if fail_401 or auth != f"Bearer {valid_tok}":
+                    self._write_json(401, {"error": {"status": 401, "message": "expired"}})
+                    return
+                if self.path == "/v1/me/player":
+                    with parent.lock:
+                        parent.player_calls += 1
+                    if player_mode == "hold":
+                        parent.player_started.set()
+                        parent.player_release.wait(timeout=10.0)
+                    if player_mode == "fail":
+                        self._write_json(500, {"error": "boom"})
+                        return
+                    if player_mode == "empty":
+                        self._write_json(204, None)
+                        return
+                    self._write_json(200, player_payload)
+                    return
+                if self.path == "/v1/me/player/devices":
+                    with parent.lock:
+                        parent.devices_calls += 1
+                    self._write_json(200, {"devices": devices})
+                    return
+                self._write_json(404, {"error": "not_found"})
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length).decode("utf-8")
+                body = json.loads(raw) if raw else {}
+                auth = self.headers.get("Authorization", "")
+                with parent.lock:
+                    valid_tok = parent.valid_token
+                    put_mode = parent.put_mode
+                    parent.put_calls.append(body)
+                self._log_event("PUT /v1/me/player")
+                if auth != f"Bearer {valid_tok}":
+                    self._write_json(401, {"error": "unauthorized"})
+                    return
+                if put_mode == "fail":
+                    self._write_json(500, {"error": "transfer_failed"})
+                    return
+                self._write_json(204, None)
+
+        class ThreadedHTTP(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+        self.httpd = ThreadedHTTP(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def reset(self):
+        with self.lock:
+            self.token_calls = []
+            self.player_calls = 0
+            self.devices_calls = 0
+            self.put_calls = []
+            self.token_mode = "ok"
+            self.player_mode = "ok"
+            self.put_mode = "ok"
+            self.fail_next_401 = False
+            self.rotate_refresh_to = None
+            self.token_counter = 0
+            self.valid_token = ""
+            self.player_payload = {
+                "is_playing": True,
+                "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            }
+            self.devices = [
+                {"id": "iphone-1", "name": "iPhone", "is_active": True, "is_restricted": False},
+                {"id": "pc-local-1", "name": "TestHost", "is_active": False, "is_restricted": False},
+            ]
+
+    def stop(self):
+        self.player_release.set()
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def run_qml_bench(source: Path):
+    auth_mod = load_auth_module()
+    work = Path(tempfile.mkdtemp(prefix="qs-handoff-bench-"))
+    event_log = work / "events.log"
+    event_log.write_text("")
+    srv = FakeSpotifyServer(event_log)
+    procs = []
+    logs = []
+    failures = []
+
+    def spawn(cmd, name, env):
+        log = (work / f"{name}.log").open("w")
+        logs.append(log)
+        p = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        procs.append(p)
+        return p
+
+    def stop_proc(p):
+        if p and p.poll() is None:
+            try:
+                os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+                p.wait(timeout=5)
+            except Exception:
+                try:
+                    os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                except Exception:
+                    pass
+
+    try:
+        root = work / "shell"
+        shutil.copytree(source, root, ignore=shutil.ignore_patterns(".git", ".shots", "__pycache__"))
+        (root / "shell.qml").write_text(TEST_SHELL)
+
+        runtime = work / "r"
+        runtime.mkdir(mode=0o700)
+        wp_dir = work / "config/wireplumber/wireplumber.conf.d"
+        wp_dir.mkdir(parents=True, exist_ok=True)
+        (wp_dir / "90-test.conf").write_text(
+            "wireplumber.profiles = { main = {\n"
+            "  monitor.alsa = disabled\n  monitor.bluez = disabled\n"
+            "  monitor.bluez-midi = disabled\n  monitor.v4l2 = disabled\n"
+            "  monitor.libcamera = disabled\n} }\n"
+        )
+        bindir = work / "bin"
+        bindir.mkdir()
+        for name in ("nordvpn", "systemctl", "brightnessctl", "notify-send"):
+            t = bindir / name
+            t.write_text("#!/bin/sh\nexit 1\n")
+            t.chmod(0o755)
+
+        # Start WITHOUT spotify.json to verify absent-at-startup creation & reload!
+        spotify_cfg = work / "local-private" / "spotify.json"
+        spotify_state = work / "state" / "qs-desktop" / "spotify-token.json"
+
+        bus_path = runtime / "bus"
+        env = dict(
+            os.environ,
+            HOME=str(work),
+            XDG_RUNTIME_DIR=str(runtime),
+            PIPEWIRE_RUNTIME_DIR=str(runtime),
+            XDG_CONFIG_HOME=str(work / "config"),
+            XDG_STATE_HOME=str(work / "state"),
+            XDG_CACHE_HOME=str(work / "cache"),
+            DBUS_SESSION_BUS_ADDRESS=f"unix:path={bus_path}",
+            WLR_BACKENDS="headless",
+            WLR_RENDERER="pixman",
+            WLR_LIBINPUT_NO_DEVICES="1",
+            QS_TEST="1",
+            QS_HANDOFF_TEST="1",
+            QS_SPOTIFY_CONFIG=str(spotify_cfg),
+            QS_SPOTIFY_STATE=str(spotify_state),
+            QS_SPOTIFY_ACCOUNTS_URL=f"http://127.0.0.1:{srv.port}/api/token",
+            QS_SPOTIFY_API_URL=f"http://127.0.0.1:{srv.port}/v1",
+            QS_HANDOFF_COOLDOWN_MS="450",
+            QS_HANDOFF_TIMEOUT_MS="900",
+            GIO_USE_VFS="local",
+            GVFS_DISABLE_FUSE="1",
+            PATH=str(bindir) + ":" + os.environ["PATH"],
+        )
+        for k in ("PIPEWIRE_REMOTE", "PULSE_SERVER", "PULSE_PROP", "SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "QS_IDLE_SOCKET", "QS_LOCK_STATE"):
+            env.pop(k, None)
+
+        spawn(["dbus-daemon", "--session", "--nofork", f"--address=unix:path={bus_path}"], "dbus", env)
+        wait_for(lambda: bus_path.exists())
+
+        spawn(["pipewire"], "pipewire", env)
+        wait_for(lambda: (runtime / "pipewire-0").exists())
+        spawn(["pipewire-pulse"], "pipewire-pulse", env)
+        wait_for(lambda: (runtime / "pulse/native").exists())
+        spawn(["wireplumber"], "wireplumber", env)
+        wait_for(lambda: run("pw-metadata", "-l", env=env) is not None)
+
+        def pw_node(name):
+            for n in json.loads(run("pw-dump", env=env)):
+                if n.get("info", {}).get("props", {}).get("node.name") == name:
+                    return n
+            return None
+
+        run("pw-cli", "create-node", "adapter",
+            '{ factory.name=support.null-audio-sink node.name=local_dac node.description="USB DAC" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }',
+            env=env)
+        run("pw-cli", "create-node", "adapter",
+            '{ factory.name=support.null-audio-sink node.name=local_headset node.description="Headset" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }',
+            env=env)
+        dac_node = wait_for(lambda: pw_node("local_dac"))
+        wait_for(lambda: pw_node("local_headset"))
+        run("wpctl", "set-default", str(dac_node["id"]), env=env)
+
+        sps_script = work / "fake_shairport.py"
+        sps_script.write_text(FAKE_SHAIRPORT)
+        spawn(["python3", str(sps_script), str(event_log)], "shairport", env)
+        wait_for(lambda: "org.gnome.ShairportSync" in run("busctl", "--user", "list", env=env))
+
+        sp_script = work / "fake_spotify.py"
+        sp_script.write_text(FAKE_SPOTIFY_MPRIS)
+
+        cfg = work / "sway.conf"
+        cfg.write_text("xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode 1920x1080 scale 1\n")
+        sway = spawn(["sway", "-c", str(cfg)], "sway", env)
+        sock = runtime / f"sway-ipc.{os.getuid()}.{sway.pid}.sock"
+        wait_for(lambda: sock.exists())
+        env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))
+        display = wait_for(lambda: next((p for p in runtime.glob("wayland-*") if p.is_socket()), None))
+        env.update(WAYLAND_DISPLAY=display.name, QT_QPA_PLATFORM="wayland")
+
+        qs = spawn(["qs", "-p", str(root)], "qs", env)
+        pid = str(qs.pid)
+        wait_for(lambda: "target handoff" in run("qs", "ipc", "--pid", pid, "show", env=env))
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "sinkName", env=env) == "local_dac")
+        # Wait past startupSettle (150ms in testMode)
+        time.sleep(0.25)
+
+        def sink():
+            return run("qs", "ipc", "--pid", pid, "call", "bench", "sinkName", env=env)
+
+        def select_sink(name):
+            assert run("qs", "ipc", "--pid", pid, "call", "bench", "selectSink", name, env=env) == "true"
+            wait_for(lambda: sink() == name)
+
+        def handoff_status():
+            return json.loads(run("qs", "ipc", "--pid", pid, "call", "handoff", "status", env=env))
+
+        def set_airplay(state):
+            run("busctl", "--user", "call", "org.mpris.MediaPlayer2.ShairportSync", "/org/mpris/MediaPlayer2", "org.test.Ctl", "SetStatus", "s", state, env=env)
+
+        def drop_count():
+            out = run("busctl", "--user", "call", "org.mpris.MediaPlayer2.ShairportSync", "/org/mpris/MediaPlayer2", "org.test.Ctl", "GetDrops", env=env)
+            return int(out.split()[-1])
+
+        def check(name, cond, detail=""):
+            if cond:
+                print(f"PASS {name}")
+            else:
+                print(f"FAIL {name}: {detail}")
+                failures.append(f"{name}: {detail}")
+
+        # 0. Dormant without SnapcastMultiroom sink
+        set_airplay("Playing")
+        time.sleep(0.25)
+        check("0-dormant-without-multiroom-sink", sink() == "local_dac" and drop_count() == 0, f"sink={sink()}")
+        set_airplay("Stopped")
+        wait_for(lambda: not handoff_status()["airplayActive"])
+
+        # Add SnapcastMultiroom sink
+        run("pw-cli", "create-node", "adapter",
+            '{ factory.name=support.null-audio-sink node.name=SnapcastMultiroom node.description="Multiroom" application.name="Snapcast" media.class=Audio/Sink object.linger=true audio.position=[ FL FR ] }',
+            env=env)
+        wait_for(lambda: "SnapcastMultiroom" in json.loads(run("qs", "ipc", "--pid", pid, "call", "bench", "sinkNames", env=env)))
+
+        # 1. AirPlay starts from local_dac -> switches to SnapcastMultiroom
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        check("1-airplay-from-dac-switches-to-multiroom", sink() == "SnapcastMultiroom", sink())
+
+        # 2. Switch Multiroom -> local_dac with Spotify CLOSED -> DropSession called, ZERO Spotify HTTP
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1)
+        time.sleep(0.2)
+        st = handoff_status()
+        check(
+            "2-drop-when-spotify-closed-zero-http",
+            drop_count() == drops_before + 1 and len(srv.token_calls) == 0 and srv.player_calls == 0 and len(srv.put_calls) == 0 and st["lastAction"] == "drop-only",
+            f"drops={drop_count()} tokens={len(srv.token_calls)} st={st}",
+        )
+
+        # 3. Anti-loop cooldown: immediate ShairportSync Playing flicker right after DropSession does NOT bounce back
+        set_airplay("Playing")
+        time.sleep(0.15)
+        bounced = sink() == "SnapcastMultiroom"
+        set_airplay("Stopped")
+        wait_for(lambda: not handoff_status()["airplayActive"])
+        check("3-cooldown-blocks-flicker-bounce", not bounced and sink() == "local_dac", f"sink={sink()}")
+        time.sleep(0.55)
+
+        # 4. AirPlay starts while on local_headset -> switches to SnapcastMultiroom
+        select_sink("local_headset")
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        check("4-airplay-from-headset-switches-to-multiroom", sink() == "SnapcastMultiroom", sink())
+
+        # Start fake Spotify MPRIS while spotify.json is STILL absent -> drop-only, 0 HTTP
+        spotify_proc = spawn(["python3", str(sp_script), "Playing"], "spotify-mpris", env)
+        wait_for(lambda: handoff_status()["spotifyOpen"])
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"])
+        check("5-absent-config-drops-cleanly", not handoff_status()["configured"] and len(srv.token_calls) == 0, handoff_status())
+
+        # Now create spotify.json AFTER startup via save_credentials() (atomic os.replace)
+        auth_mod.save_credentials(spotify_cfg, "test-cid", "ref-init", device_name="testhost")
+        time.sleep(0.55)
+
+        # 6. Non-Spotify AirPlay (204) with Spotify open & freshly created config -> DropSession, NO PUT
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        srv.reset()
+        srv.player_mode = "empty"
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"])
+        st = handoff_status()
+        check(
+            "6-created-after-startup-and-non-spotify-204",
+            st["configured"] and srv.player_calls == 1 and len(srv.put_calls) == 0 and st["lastAction"] == "drop-non-spotify",
+            f"put={srv.put_calls} st={st}",
+        )
+
+        # 7. Switch local_dac -> Multiroom -> NO DropSession, NO Spotify HTTP
+        time.sleep(0.55)
+        drops_before = drop_count()
+        p_before = srv.player_calls
+        select_sink("SnapcastMultiroom")
+        time.sleep(0.2)
+        check("7-local-to-multiroom-no-drop-no-http", drop_count() == drops_before and srv.player_calls == p_before, f"drops={drop_count()}")
+
+        # 8. Spotify playing on iPhone over AirPlay + click local_dac:
+        #    GET /v1/me/player BEFORE DropSession, then DropSession, then GET devices + PUT /v1/me/player (play: true)
+        #    Also tests PKCE refresh_token rotation -> persisted 0600 in 0700 dir without touching spotify.json!
+        select_sink("local_dac")
+        time.sleep(0.1)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        srv.reset()
+        srv.rotate_refresh_to = "ref-rotated-2"
+        event_log.write_text("")
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "transferred")
+        events = [l.split(" ", 1)[1] for l in event_log.read_text().splitlines() if l.strip()]
+        idx_player = events.index("GET /v1/me/player") if "GET /v1/me/player" in events else -1
+        idx_drop = events.index("DROP") if "DROP" in events else -1
+        idx_put = events.index("PUT /v1/me/player") if "PUT /v1/me/player" in events else -1
+        wait_for(lambda: spotify_state.exists())
+        state_data = json.loads(spotify_state.read_text())
+        state_dir_mode = stat.S_IMODE(spotify_state.parent.stat().st_mode)
+        state_file_mode = stat.S_IMODE(spotify_state.stat().st_mode)
+        orig_cfg = json.loads(spotify_cfg.read_text())
+        check(
+            "8-spotify-handoff-order-and-pkce-rotation",
+            drop_count() == drops_before + 1
+            and 0 <= idx_player < idx_drop < idx_put
+            and srv.put_calls == [{"device_ids": ["pc-local-1"], "play": True}]
+            and state_data.get("refresh_token") == "ref-rotated-2"
+            and bool(state_data.get("source_hash"))
+            and state_dir_mode == 0o700
+            and state_file_mode == 0o600
+            and orig_cfg["refresh_token"] == "ref-init",
+            f"events={events} puts={srv.put_calls} state={state_data} modes={oct(state_dir_mode)}/{oct(state_file_mode)}",
+        )
+
+        # 9. 401 token expired retry uses rotated refresh_token ("ref-rotated-2") and succeeds
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        srv.token_calls.clear()
+        srv.put_calls.clear()
+        srv.fail_next_401 = True
+        select_sink("local_headset")
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "transferred")
+        used_refresh = srv.token_calls[-1].get("refresh_token", [""])[0] if srv.token_calls else ""
+        check(
+            "9-401-refresh-uses-rotated-token",
+            used_refresh == "ref-rotated-2" and srv.put_calls == [{"device_ids": ["pc-local-1"], "play": True}],
+            f"token_calls={srv.token_calls} puts={srv.put_calls}",
+        )
+
+        # 10. HTTP timeout (> dropCooldownMs) + mid-busy Playing flicker + post-DropSession flicker:
+        #     Must NOT bounce back to Multiroom during busy OR after DropSession, and MUST still drop AirPlay!
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        srv.token_mode = "hang"
+        srv.fail_next_401 = True
+        srv.player_started.clear()
+        srv.player_release.clear()
+        srv.put_calls.clear()
+        drops_before = drop_count()
+        select_sink("local_dac")
+        assert srv.player_started.wait(timeout=5.0), "Hanging token request did not start"
+        # Wait past dropCooldownMs (450ms) while still busy, then trigger Playing flicker
+        time.sleep(0.55)
+        set_airplay("Paused")
+        time.sleep(0.05)
+        set_airplay("Playing")
+        time.sleep(0.1)
+        bounced_during_busy = sink() == "SnapcastMultiroom"
+        # Wait for httpTimeoutMs (900ms) to trigger -> DropSession runs and restarts dropCooldown
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"])
+        # Flicker right after DropSession must ALSO be blocked by restarted dropCooldown
+        set_airplay("Playing")
+        time.sleep(0.15)
+        bounced_after_drop = sink() == "SnapcastMultiroom"
+        set_airplay("Stopped")
+        srv.player_release.set()
+        srv.token_mode = "ok"
+        wait_for(lambda: not handoff_status()["airplayActive"])
+        check(
+            "10-http-timeout-drops-and-blocks-busy-and-post-drop-flickers",
+            not bounced_during_busy and not bounced_after_drop and drop_count() == drops_before + 1 and handoff_status()["lastError"] == "timeout",
+            f"during={bounced_during_busy} after={bounced_after_drop} st={handoff_status()}",
+        )
+
+        # 11. 200 with is_playing=false, then 200 with active device already local -> drop-non-spotify (no PUT)
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        srv.player_mode = "ok"
+        srv.player_payload = {"is_playing": False, "device": {"id": "iphone-1", "name": "iPhone"}}
+        srv.put_calls.clear()
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"])
+        ok_not_playing = handoff_status()["lastAction"] == "drop-non-spotify" and len(srv.put_calls) == 0
+
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        srv.player_payload = {"is_playing": True, "device": {"id": "pc-local-1", "name": "TestHost"}}
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"])
+        ok_already_local = handoff_status()["lastAction"] == "drop-non-spotify" and len(srv.put_calls) == 0
+        check("11-200-not-playing-and-already-local-skip-transfer", ok_not_playing and ok_already_local, handoff_status())
+
+        # 12. Device missing & PUT 500 error -> DropSession still ran, clean status
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        srv.player_payload = {"is_playing": True, "device": {"id": "iphone-1", "name": "iPhone"}}
+        saved_devices = list(srv.devices)
+        srv.devices = [{"id": "iphone-1", "name": "iPhone", "is_restricted": False}]
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"])
+        ok_missing = handoff_status()["lastAction"] == "drop-device-missing"
+
+        srv.devices = saved_devices
+        srv.put_mode = "fail"
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"])
+        ok_put_fail = handoff_status()["lastAction"] == "drop-transfer-failed"
+        srv.put_mode = "ok"
+        check("12-device-missing-and-put-500", ok_missing and ok_put_fail, handoff_status())
+
+        # 13. Mid-handoff switch back to Multiroom -> aborts stale handoff, NO DropSession, NO PUT
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        srv.put_calls.clear()
+        drops_before = drop_count()
+        select_sink("local_dac")
+        assert srv.player_started.wait(timeout=5.0), "GET /v1/me/player did not start"
+        select_sink("SnapcastMultiroom")
+        srv.player_release.set()
+        time.sleep(0.3)
+        st = handoff_status()
+        check(
+            "13-mid-handoff-cancel-on-return-to-multiroom",
+            drop_count() == drops_before and len(srv.put_calls) == 0 and not st["busy"],
+            f"drops={drop_count()} puts={srv.put_calls} st={st}",
+        )
+
+        # 14. Atomic os.replace() via save_credentials() + Paused AirPlay drop + rotate to ref-rotated-4
+        srv.player_mode = "ok"
+        srv.token_calls.clear()
+        srv.put_calls.clear()
+        srv.fail_next_401 = True
+        srv.rotate_refresh_to = "ref-rotated-4"
+        auth_mod.save_credentials(spotify_cfg, "test-cid", "ref-atomic-3", device_name="testhost")
+        set_airplay("Paused")
+        wait_for(lambda: handoff_status()["airplayActive"] and not handoff_status()["airplayPlaying"])
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "transferred")
+        first_refresh = srv.token_calls[0].get("refresh_token", [""])[0] if srv.token_calls else ""
+        second_refresh = srv.token_calls[-1].get("refresh_token", [""])[0] if len(srv.token_calls) >= 2 else ""
+        wait_for(lambda: spotify_state.exists() and json.loads(spotify_state.read_text()).get("refresh_token") == "ref-rotated-4")
+        check(
+            "14-atomic-os-replace-and-paused-airplay-handoff",
+            first_refresh == "ref-atomic-3" and second_refresh == "ref-rotated-4" and srv.put_calls == [{"device_ids": ["pc-local-1"], "play": True}],
+            f"token_calls={srv.token_calls} puts={srv.put_calls}",
+        )
+
+        # 15. Hot-reload while default sink IS SnapcastMultiroom & ShairportSync is Playing:
+        #     Verifies PipeWire hydration + teardown-safe Connections + persisted rotated token ("ref-rotated-4") loaded by stateFile!
+        time.sleep(0.55)
+        set_airplay("Playing")
+        wait_for(lambda: sink() == "SnapcastMultiroom")
+        log_before = (work / "qs.log").read_text().count("Configuration Loaded")
+        (root / "shell.qml").write_text(TEST_SHELL + "\n// hot-reload marker\n")
+        wait_for(lambda: (work / "qs.log").read_text().count("Configuration Loaded") > log_before)
+        wait_for(lambda: handoff_status()["multiroomActive"] and handoff_status()["airplayPlaying"])
+        # Now leave Multiroom after hot-reload -> MUST still trigger DropSession + transfer using persisted ref-rotated-4!
+        srv.token_calls.clear()
+        srv.put_calls.clear()
+        drops_before = drop_count()
+        select_sink("local_dac")
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "transferred")
+        reload_refresh = srv.token_calls[-1].get("refresh_token", [""])[0] if srv.token_calls else ""
+        check(
+            "15-hot-reload-on-multiroom-preserves-handoff-and-rotated-token",
+            reload_refresh == "ref-rotated-4" and srv.put_calls == [{"device_ids": ["pc-local-1"], "play": True}],
+            f"token_calls={srv.token_calls} puts={srv.put_calls}",
+        )
+
+        # 16. Zero QML warnings and ZERO leaked tokens (checking every minted access & refresh token)
+        stop_proc(spotify_proc)
+        log = (work / "qs.log").read_text()
+        qs_bad = [
+            l for l in log.splitlines()
+            if any(k in l for k in ("MultiroomHandoff.qml", "ReferenceError", "TypeError", "Binding loop", "Unable to assign"))
+        ]
+        all_secrets = ["ref-init", "ref-rotated-2", "ref-atomic-3", "ref-rotated-4"] + [f"acc-{i}" for i in range(1, srv.token_counter + 1)]
+        leaked = [t for t in all_secrets if t in log]
+        check("16-zero-qml-warnings-and-no-token-leak", not qs_bad and not leaked, f"bad={qs_bad} leaked={leaked}")
+
+        if failures:
+            raise SystemExit(f"{len(failures)} bench check(s) FAILED")
+        print("ALL 17 HANDOFF BENCH CHECKS PASSED!")
+    finally:
+        srv.stop()
+        for p in reversed(procs):
+            stop_proc(p)
+        for log in logs:
+            try:
+                log.close()
+            except Exception:
+                pass
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--auth-only", action="store_true")
+    parser.add_argument("--bench-only", action="store_true")
+    parser.add_argument("--source", type=Path, default=REPO)
+    args = parser.parse_args()
+    if not args.bench_only:
+        run_auth_tests()
+    if not args.auth_only:
+        run_qml_bench(args.source)
+
+
+if __name__ == "__main__":
+    main()

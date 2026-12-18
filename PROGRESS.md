@@ -10,6 +10,26 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Multiroom : bascule automatique AirPlay ↔ Multiroom ↔ local (Spotify Connect) (2026-12-18)
+
+- Ta demande : quand AirPlay démarre sur l'iPhone, le poste bascule automatiquement sa sortie en `Multiroom` (même depuis le casque) ; quand on repasse sur une sortie locale (`SMSL`, casque…), AirPlay se coupe aussitôt (Salon silencieux) et, uniquement si Spotify est déjà ouvert sur le poste et en cours de lecture sur un autre appareil, la lecture Spotify est transférée en local via l'API Web Spotify (OAuth PKCE).
+- Correctifs préalables hors Git sur `terrier` :
+  - Retrait de l'épinglage forcé de Spotify sur `SnapcastMultiroom` (`~/.config/pipewire/client.conf.d/60-multiroom.conf`, suppression de `pipewire-pulse.conf.d/60-spotify-multiroom.conf`) afin que Spotify suive librement la sortie active (`SMSL` / casque / `Multiroom`) tandis que `Snapclient`, `SnapcastMultiroom` et `AirPlayMultiroom` restent épinglés.
+  - Fiabilisation AirPlay 2 (`nqptp` + Avahi) : redémarrage de `nqptp` (n'écoutait plus que sur `127.0.0.1:9000` alors que `shairport-sync` envoie ses commandes sur `[::1]:9000` ; écoute maintenant sur `[::1]:9000` et `127.0.0.1:9000`), désactivation d'IPv6/`publish-aaaa-on-ipv4` dans `/etc/avahi/avahi-daemon.conf` et métrique `100` sur `fe80::/64` de `bridge0` (avant `tailscale0`).
+- Spec et plan : `docs/superpowers/specs/2026-12-18-multiroom-handoff-design.md` et `docs/superpowers/plans/2026-12-18-multiroom-handoff.md`.
+- Implémentation (zéro démon, zéro paquet supplémentaire, zéro nom machine/DAC en dur, zéro changement UI/`Theme.qml`) :
+  - `services/MultiroomHandoff.qml` (enregistré dans `shell.qml`) : observe `Audio.sink`/`Audio.sinks` et `Mpris.players` via `Connections` (sûr au démontage Quickshell 0.3.2), bascule sur `Multiroom` au démarrage de `ShairportSync`, coupe AirPlay par `busctl --user --timeout=3s call … DropSession` avant tout transfert Spotify, interroge `GET /v1/me/player` avant `DropSession` pour ne jamais démarrer Spotify sur une autre source AirPlay ni l'ouvrir s'il est fermé, rafraîchit et persiste en `0700`/`0600` (via `stdin` + `python3 -I`, jamais en `argv`) toute rotation de `refresh_token` PKCE sans toucher à `~/.config/qs-desktop.local/spotify.json`, isole strictement les surcharges de test derrière `QS_TEST` + `QS_HANDOFF_TEST=1`.
+  - `scripts/spotify-auth.py` : assistant OAuth 2.0 PKCE S256 ponctuel (Python stdlib seul, `127.0.0.1:8888/callback`, écoute liée avant ouverture navigateur, `hmac.compare_digest` sur `state`, échappement HTML, écriture atomique `0700`/`0600` refusant les liens symboliques).
+  - `docs/ARCHITECTURE.md` et `deps/README.md` mis à jour.
+- Revue de code indépendante (`code-reviewer`, contexte frais, 2 passes) :
+  - Passe 1 : 5 bloquants + 5 importants + 5 mineurs (race cooldown/timeout HTTP, hydratation `PwNode`, isolation env production, `Connections` anti-démontage, bind-before-open/timeout/XSS dans `spotify-auth.py`, rechargement après `os.replace()`) → tous corrigés et couverts par tests.
+  - Passe 2 : **APPROVE** (0 bloquant, 0 important) + 5 mineurs et 4 négligeables appliqués et retestés.
+- Vérifié :
+  - `python3 scripts/test-multiroom-handoff.py` : **24/24 PASS** (7 tests PKCE/sécurité + 17 scénarios sur banc Sway/PipeWire/D-Bus/Spotify isolé dont rechargement à chaud sur `Multiroom` avec reprise de jeton rotatif, timeout HTTP + soubresauts, `os.replace()`, 0 avertissement QML, 0 fuite de jeton) ;
+  - `python3 scripts/test-media.py` (**6/6 PASS**), `python3 scripts/test-install.py` (**0 échec**) ;
+  - bureau réel relancé (`scripts/dev.sh`, PID `1822077`, `scripts/ipc.sh handoff status` OK, 0 avertissement QML).
+- À faire à la main : créer l'app sur `developer.spotify.com/dashboard` (Redirect URI `http://127.0.0.1:8888/callback`) puis lancer `scripts/spotify-auth.py` pour activer le transfert Spotify Connect automatique ; tester ensuite le cycle complet iPhone AirPlay ↔ `SMSL` ↔ `Multiroom` ↔ casque.
+
 ## Multiroom : découplage d'horloge PipeWire pour Snapcast (`Dummy-Driver`) (2026-12-17)
 
 - Constat : coupure nette du son en lecture AirPlay après ~5 min alors que `shairport-sync` et `snapserver` continuaient de tourner (`snapclient` rejetait tous les paquets avec `No chunks available`).
