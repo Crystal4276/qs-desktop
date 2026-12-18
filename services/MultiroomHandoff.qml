@@ -43,6 +43,7 @@ Singleton {
         ? Math.max(500, Number(Quickshell.env("QS_HANDOFF_TIMEOUT_MS"))) : 5000
     readonly property int resumeDelayMs: _testMode && Number(Quickshell.env("QS_HANDOFF_RESUME_MS")) > 0
         ? Math.max(50, Number(Quickshell.env("QS_HANDOFF_RESUME_MS"))) : 800
+    readonly property int fastResumeMs: Math.min(resumeDelayMs, _testMode ? 50 : 150)
     readonly property int localConfirmMs: _testMode && Number(Quickshell.env("QS_HANDOFF_CONFIRM_MS")) > 0
         ? Math.max(20, Number(Quickshell.env("QS_HANDOFF_CONFIRM_MS"))) : 1500
     readonly property int airplayReleaseMs: _testMode && Number(Quickshell.env("QS_HANDOFF_RELEASE_MS")) > 0
@@ -152,6 +153,11 @@ Singleton {
             if (root.spotifyPlaying && !root._localSpotifyActive)
                 localSpotifyConfirmTimer.restart();
         }
+    }
+
+    function _scheduleAirplayResume(delayMs: int): void {
+        airplayResumeTimer.interval = delayMs;
+        airplayResumeTimer.restart();
     }
 
     function _ensureAirplayRelease(): void {
@@ -402,10 +408,13 @@ Singleton {
                 }
                 if (!busy) {
                     _resumeRetriesLeft = airplayJustConnected ? 3 : 2;
-                    airplayResumeTimer.restart();
+                    _scheduleAirplayResume(localSpJustPaused ? fastResumeMs : resumeDelayMs);
                 }
             }
         }
+        // Si la vérification en coup unique de l'étape 4 est déjà armée, accélère le délai dès que Spotify desktop passe en pause.
+        if (wasSpPlaying && !spPlaying && airplayResumeTimer.running && airplayResumeTimer.interval > fastResumeMs)
+            _scheduleAirplayResume(fastResumeMs);
 
         if (!enabled || !_sinkInitialized || !playing || wasPlaying || _busyKind === "local" || dropProc.running || dropCooldown.running)
             return;
@@ -533,7 +542,7 @@ Singleton {
                     root._lastAirplayTitle = "";
                 if (root._resumeRetriesLeft > 0) {
                     root._resumeRetriesLeft--;
-                    airplayResumeTimer.restart();
+                    root._scheduleAirplayResume(root.resumeDelayMs);
                 } else {
                     root._ensureAirplayRelease();
                     console.info(`MultiroomHandoff: resume-skip (airplay-inactive exit=${exitCode})`);
@@ -836,7 +845,7 @@ Singleton {
                     }
                     if (_resumeRetriesLeft > 0) {
                         _resumeRetriesLeft--;
-                        airplayResumeTimer.restart();
+                        _scheduleAirplayResume(resumeDelayMs);
                     } else {
                         _localSpotifyLastMs = 0;
                         console.info("MultiroomHandoff: resume-skip (already-playing)");
@@ -847,7 +856,7 @@ Singleton {
                 if (activeName === "" || activeName === targetLower) {
                     if (_resumeRetriesLeft > 0) {
                         _resumeRetriesLeft--;
-                        airplayResumeTimer.restart();
+                        _scheduleAirplayResume(resumeDelayMs);
                     } else {
                         console.info("MultiroomHandoff: resume-skip (local-device)");
                     }
