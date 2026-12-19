@@ -627,6 +627,25 @@ Singleton {
         return !comparable(a) || !comparable(b) || a === b;
     }
 
+    // Décodage URI sûr : un pourcentage isolé ou une séquence UTF-8 invalide (ex. `file:///tmp/100%.png`) ne doit jamais
+    // interrompre le traitement de la notification ; renvoie `null` en cas d'encodage incorrect.
+    function safeDecodeUri(value: string): var {
+        try {
+            return decodeURIComponent(value);
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function safeFileUrl(uri: string): string {
+        if (!uri.startsWith("file://"))
+            return "";
+        const decoded = safeDecodeUri(uri.slice(7));
+        if (decoded === null || !decoded.startsWith("/"))
+            return "";
+        return Icons.fileUrl(decoded);
+    }
+
     // Icône : image fournie (données, chemin ou nom d'icône), sinon icône de l'application (chemin ou nom dans le thème).
     // Fichiers locaux, images servies par Quickshell et icônes du thème seulement, comme Dunst : une adresse http(s) envoyée
     // par une application ferait télécharger l'image à chaque affichage (pixel espion ; revue de code).
@@ -634,20 +653,26 @@ Singleton {
         let source = "";
         // Servi par le fournisseur d'icônes : un chemin passe en file://, pour qu'un fichier absent soit une erreur (repli sur
         // l'icône de l'application) et non le damier de Quickshell ; un nom absent du thème donne "" (repli aussi).
-        if (image.startsWith("image://icon//"))
-            source = Icons.fileUrl(decodeURIComponent(image.slice(13).split("?")[0]));
-        else if (image.startsWith("image://icon/"))
-            source = Icons.iconSource(decodeURIComponent(image.slice(13).split("?")[0]));
-        else if (image.startsWith("image://") || image.startsWith("file:"))
+        if (image.startsWith("image://icon//")) {
+            const raw = image.slice(13).split("?")[0];
+            const decoded = safeDecodeUri(raw);
+            source = Icons.fileUrl(decoded !== null ? decoded : raw);
+        } else if (image.startsWith("image://icon/")) {
+            const decoded = safeDecodeUri(image.slice(13).split("?")[0]);
+            source = decoded !== null ? Icons.iconSource(decoded) : "";
+        } else if (image.startsWith("image://")) {
             source = image;
-        else if (image !== "" && !image.includes("://"))
+        } else if (image.startsWith("file:")) {
+            source = safeFileUrl(image);
+        } else if (image !== "" && !image.includes("://")) {
             source = Icons.iconSource(image);   // chemin absolu ou nom d'icône du thème (image-path de la spécification)
+        }
         if (source !== "")
             return source;
         if (appIcon === "" || (appIcon.includes("://") && !appIcon.startsWith("file:")))
             return "";
         if (appIcon.startsWith("file:"))
-            return appIcon;
+            return safeFileUrl(appIcon);
         return Icons.iconSource(appIcon);
     }
 
@@ -701,8 +726,8 @@ Singleton {
     }
 
     function keepIcon(source: string, id: int): string {
-        const path = source.startsWith("file://") ? decodeURIComponent(source.slice(7)) : "";   // iconSource : chemins en file://
-        if (path === "" || path.startsWith(`${iconRoot}/`) || !volatileDirs.some(d => path.startsWith(d)))
+        const path = source.startsWith("file://") ? safeDecodeUri(source.slice(7)) : null;   // iconSource : chemins en file://
+        if (!path || path.startsWith(`${iconRoot}/`) || !volatileDirs.some(d => path.startsWith(d)))
             return source;
         const key = `${id}|${source}`;
         const reader = iconFile.createObject(root, { path });
@@ -745,7 +770,11 @@ Singleton {
                 kept[key] = f;
         }
         iconFiles = kept;
-        Quickshell.execDetached(["rm", "-f", "--", ...unused.map(f => decodeURIComponent(f.slice(7)))]);
+        const paths = unused
+            .map(f => typeof f === "string" && f.startsWith("file://") ? safeDecodeUri(f.slice(7)) : null)
+            .filter(p => p && p.startsWith(`${iconRoot}/`));
+        if (paths.length > 0)
+            Quickshell.execDetached(["rm", "-f", "--", ...paths]);
     }
 
     // Indice « value » : progression 0–100, -1 sans barre.

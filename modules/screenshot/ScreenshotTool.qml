@@ -107,18 +107,30 @@ LazyLoader {
 
             Connections {
                 target: Screenshot
-                function onCaptureRequested(rect, screens) {
-                    if (!screens.includes(win.modelData?.name))
+                function onCapturingChanged() {
+                    if (!Screenshot.capturing)
+                        stitch.places = [];
+                }
+
+                function onCaptureRequested(captureId, rect, screens) {
+                    const screenName = win.modelData?.name ?? "";
+                    if (screenName === "" || !screens.includes(screenName))
+                        return;
+                    if (!Screenshot.isCurrentCapture(captureId, "grab"))
                         return;
                     // Part de cet écran en pixels de son image figée, arrondie vers l'extérieur (copie 1:1, sans
                     // rééchantillonnage ; l'assemblage la recoupe au cadre de l'écran).
-                    const scale = view.sourceSize.width / view.width;
+                    const scale = view.width > 0 ? view.sourceSize.width / view.width : 0;
+                    if (!win.output || !view.hasContent || view.width <= 0 || scale <= 0) {
+                        Screenshot.abortCapture(captureId);
+                        return;
+                    }
                     const px = Math.max(0, Math.floor((rect.x - win.ox) * scale + 1e-6));
                     const py = Math.max(0, Math.floor((rect.y - win.oy) * scale + 1e-6));
                     const pw = Math.min(view.sourceSize.width, Math.ceil((rect.x + rect.width - win.ox) * scale - 1e-6)) - px;
                     const ph = Math.min(view.sourceSize.height, Math.ceil((rect.y + rect.height - win.oy) * scale - 1e-6)) - py;
-                    if (!view.hasContent || view.width <= 0 || pw <= 0 || ph <= 0) {
-                        Screenshot.close();
+                    if (pw <= 0 || ph <= 0) {
+                        Screenshot.abortCapture(captureId);
                         return;
                     }
                     // grabToImage rend une taille logique entière × l'échelle : la plus petite qui contient la part, le surplus
@@ -129,12 +141,20 @@ LazyLoader {
                     crop.width = tw / scale;
                     crop.height = th / scale;
                     crop.textureSize = Qt.size(tw, th);
-                    const started = crop.grabToImage(result => Screenshot.addPiece({
-                        grab: result, screen: win.modelData.name, scale, crop: `${pw}x${ph}`,
-                        x: win.ox + px / scale, y: win.oy + py / scale, width: tw / scale, height: th / scale
-                    }), target);
+                    const id = captureId;
+                    const pieceCrop = `${pw}x${ph}`;
+                    const pieceX = win.ox + px / scale, pieceY = win.oy + py / scale;
+                    const pieceW = tw / scale, pieceH = th / scale;
+                    const started = crop.grabToImage(result => {
+                        if (!Screenshot.isCurrentCapture(id, "grab"))
+                            return;
+                        Screenshot.addPiece(id, {
+                            grab: result, screen: screenName, scale, crop: pieceCrop,
+                            x: pieceX, y: pieceY, width: pieceW, height: pieceH
+                        });
+                    }, target);
                     if (!started)
-                        Screenshot.close();
+                        Screenshot.abortCapture(id);
                 }
 
                 // Parts de plusieurs écrans : assemblées à l'échelle la plus haute S, par la fenêtre d'un écran de cette
@@ -142,12 +162,15 @@ LazyLoader {
                 // cadre arrondi (cadres jointifs), découpé à la zone ; les écrans d'échelle S copiés 1:1 (décalés sur leur
                 // cadre), les autres agrandis.
                 // Taille rendue par grabToImage : comme une part.
-                function onStitchRequested(pieces) {
-                    const s = Math.max(...pieces.map(p => p.scale));
-                    if (pieces.find(p => p.scale === s).screen !== win.modelData?.name)
+                function onStitchRequested(captureId, pieces, stitchScreen) {
+                    const screenName = win.modelData?.name ?? "";
+                    if (screenName === "" || stitchScreen !== screenName)
                         return;
+                    if (!Screenshot.isCurrentCapture(captureId, "stitch"))
+                        return;
+                    const s = Math.max(...pieces.map(p => p.scale));
                     if (pieces.some(p => !Compositor.output(p.screen))) {
-                        Screenshot.close();
+                        Screenshot.abortCapture(captureId);
                         return;
                     }
                     const z = Screenshot.captureRect, g = Screenshot.captureOrigin;
@@ -167,12 +190,19 @@ LazyLoader {
                     const target = Qt.size(Math.ceil((zr - zl) / s - 1e-9), Math.ceil((zb - zt) / s - 1e-9));
                     stitch.width = Math.round(target.width * s) / s;
                     stitch.height = Math.round(target.height * s) / s;
+                    const id = captureId;
+                    const raw = Screenshot.rawPath;
+                    const finalCrop = `${zr - zl}x${zb - zt}`;
                     const started = stitch.grabToImage(result => {
-                        if (Screenshot.capturing)   // pas après Échap ou le verrouillage
-                            Screenshot.finish(result.saveToFile(Screenshot.rawPath), `${zr - zl}x${zb - zt}`);
+                        if (!Screenshot.isCurrentCapture(id, "stitch"))
+                            return;
+                        stitch.places = [];
+                        Screenshot.finish(id, result.saveToFile(raw), finalCrop, raw);
                     }, target);
-                    if (!started)
-                        Screenshot.close();
+                    if (!started) {
+                        stitch.places = [];
+                        Screenshot.abortCapture(id);
+                    }
                 }
             }
 

@@ -26,33 +26,46 @@ Singleton {
     readonly property string appName: "Screenshot"   // notification de capture : affichée même en « ne pas déranger » (Notifs)
     readonly property string pictures: Places.pictures !== "" ? Places.pictures : `${Quickshell.env("HOME")}/Pictures`
 
-    // Pas pendant le verrouillage : l'outil prendrait le clavier de l'écran de verrouillage (fermé au verrouillage ; capture déjà
-    // demandée : laissée finir, l'outil se ferme de lui-même une fois l'image enregistrée, au plus 500 ms).
+    // Pas pendant le verrouillage : l'outil prendrait le clavier de l'écran de verrouillage. Le verrouillage ou la fermeture
+    // invalide immédiatement toute capture en cours et nettoie les images temporaires.
     property bool capturing: false
+    property int nextCaptureId: 0
+    property int activeCaptureId: 0
+    property string capturePhase: ""       // "" | "grab" | "stitch"
+    property var captureScreens: []        // noms figés des écrans participants pour `activeCaptureId`
+    property int captureTimeoutMs: 3000    // délai maximal par étape (récupération ou assemblage)
 
     Connections {
         target: Session
         function onLockActiveChanged() {
-            if (Session.lockActive && !root.capturing)
+            if (Session.lockActive && (root.active || root.capturing))
                 root.close();
         }
     }
-    // Écran de départ retiré (câble, capot) : barre d'outils, clavier et assemblage y vivaient ; outil fermé.
+    // Écran de départ ou écran participant retiré (câble, capot) : capture en cours annulée, outil fermé.
     Connections {
         target: Quickshell
         function onScreensChanged() {
-            if (root.active && !Quickshell.screens.some(s => s.name === root.startScreen))
+            const names = Quickshell.screens.map(s => s.name);
+            if (root.capturing && root.captureScreens.some(name => !names.includes(name))) {
+                root.abortCapture(root.activeCaptureId);
+                return;
+            }
+            if (root.active && !names.includes(root.startScreen))
                 root.close();
         }
     }
     Timer {
-        running: Session.lockActive && root.capturing
-        interval: 500
-        onTriggered: root.close()
+        id: captureTimeout
+        interval: root.captureTimeoutMs
+        onTriggered: {
+            if (root.capturing)
+                root.abortCapture(root.activeCaptureId);
+        }
     }
 
     function open(startMode: string): void {
-        if (active || Session.lockActive)
+        if (active || capturing || Session.lockActive)
             return;
         mode = startMode;
         // Écran focalisé, sinon le premier : barre d'outils et clavier (Échap) ont toujours un écran.
@@ -71,13 +84,38 @@ Singleton {
         active = true;
     }
 
+    function cleanupTempFile(path: string): void {
+        if (path !== "")
+            Quickshell.execDetached(["rm", "-f", "--", path]);
+    }
+
+    function isCurrentCapture(captureId: int, phase: string): bool {
+        return capturing && activeCaptureId !== 0 && captureId === activeCaptureId && (phase === "" || capturePhase === phase);
+    }
+
+    function abortCapture(captureId: int): void {
+        if (captureId !== 0 && captureId !== activeCaptureId)
+            return;
+        close();
+    }
+
     function close(): void {
+        const pendingRaw = rawPath;
+        rawPath = "";
+        captureTimeout.stop();
         active = false;
         capturing = false;
+        activeCaptureId = 0;
+        capturePhase = "";
+        captureScreens = [];
+        expected = 0;
         selection = null;
         pieces = [];
         nudge.stop();
         settle.stop();
+        if (windowList.running)
+            windowList.running = false;
+        cleanupTempFile(pendingRaw);
     }
 
     // Curseur logiciel (Sway sur Nvidia) hors des images figées : les surfaces de l'outil demandent un curseur vide, la capture
@@ -125,8 +163,8 @@ Singleton {
     // (modules/screenshot/ScreenshotTool.qml), puis addPiece ; une seule part est enregistrée telle quelle, plusieurs sont
     // assemblées en une image par un écran de la plus haute échelle (stitchRequested), à cette échelle (comme grim : la partie d'un
     // écran moins dense est agrandie). Sur aucun écran : outil fermé.
-    signal captureRequested(var rect, var screens)
-    signal stitchRequested(var pieces)
+    signal captureRequested(int captureId, var rect, var screens)
+    signal stitchRequested(int captureId, var pieces, string stitchScreen)
 
     property string capturePath: ""
     // Image brute (BMP, ~10 ms) écrite par Quickshell, encodée en PNG hors de lui (encode) : l'encodeur PNG de Qt bloquait tout
@@ -140,7 +178,7 @@ Singleton {
 
     function capture(): void {
         const s = selection;
-        if (!active || !s || s.width <= 0 || s.height <= 0 || capturing)
+        if (!active || !s || s.width <= 0 || s.height <= 0 || capturing || Session.lockActive)
             return;
         const names = Quickshell.screens.map(q => q.name);
         // Moins de Theme.screenshot.snap px sur un écran (fenêtre flottante qui dépasse un peu, arrondi d'une largeur
@@ -149,6 +187,10 @@ Singleton {
         const overlap = o => Math.min(Math.min(s.x + s.width, o.x + o.width) - Math.max(s.x, o.x),
             Math.min(s.y + s.height, o.y + o.height) - Math.max(s.y, o.y));
         const outs = Compositor.outputs.filter(o => names.includes(o.name));
+        if (outs.length === 0) {
+            close();
+            return;
+        }
         const limit = Math.min(Theme.screenshot.snap, Math.max(...outs.map(overlap)));
         const used = outs.filter(o => overlap(o) > 0 && overlap(o) >= limit);
         if (used.length === 0) {
@@ -168,33 +210,70 @@ Singleton {
             close();
             return;
         }
+        const screens = [...new Set(used.map(o => o.name))];
+        const id = ++nextCaptureId;
         captureRect = { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
         captureOrigin = Qt.point(ref.x, ref.y);
-        capturing = true;
+        activeCaptureId = id;
+        capturePhase = "grab";
+        captureScreens = screens;
         capturePath = nextPath();
-        rawPath = `${Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"}/qs-screenshot-${capturePath.split("/").pop()}.bmp`;
-        expected = used.length;
+        rawPath = `${Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"}/qs-screenshot-${Quickshell.instanceId}-${id}-${capturePath.split("/").pop()}.bmp`;
+        expected = screens.length;
         pieces = [];
-        captureRequested(captureRect, used.map(o => o.name));
+        capturing = true;
+        captureTimeout.restart();
+        captureRequested(id, captureRect, screens);
     }
 
-    function addPiece(piece): void {
-        if (!capturing)
+    function addPiece(captureId: int, piece: var): void {
+        if (!isCurrentCapture(captureId, "grab"))
+            return;
+        if (!piece || !piece.grab || typeof piece.screen !== "string" || !captureScreens.includes(piece.screen))
+            return;
+        if (pieces.some(p => p.screen === piece.screen))
             return;
         pieces = [...pieces, piece];
         if (pieces.length < expected)
             return;
-        if (pieces.length === 1)
-            finish(piece.grab.saveToFile(rawPath), piece.crop);
-        else
-            stitchRequested(pieces);
+        const liveNames = Quickshell.screens.map(s => s.name);
+        if (captureScreens.some(name => !liveNames.includes(name))) {
+            abortCapture(captureId);
+            return;
+        }
+        if (expected === 1) {
+            const raw = rawPath;
+            finish(captureId, piece.grab.saveToFile(raw), piece.crop, raw);
+            return;
+        }
+        const maxScale = Math.max(...pieces.map(p => p.scale));
+        const target = pieces.find(p => p.scale === maxScale);
+        if (!target || !Compositor.output(target.screen)) {
+            abortCapture(captureId);
+            return;
+        }
+        capturePhase = "stitch";
+        captureTimeout.restart();
+        stitchRequested(captureId, pieces, target.screen);
     }
 
     // Image brute écrite (ok) : encodée en PNG, recadrée à `crop` (« LxH » en pixels : grabToImage ne rend que des tailles
-    // logiques entières) ; dans tous les cas, outil fermé.
-    function finish(ok: bool, crop: string): void {
-        if (ok)
-            encode(rawPath, capturePath, crop);
+    // logiques entières) ; dans tous les cas, outil fermé et fichier temporaire nettoyé.
+    function finish(captureId: int, ok: bool, crop: string, rawFile: string): void {
+        const file = rawFile ?? "";
+        if (!capturing || captureId !== activeCaptureId) {
+            if (file !== "" && file !== rawPath)
+                cleanupTempFile(file);
+            return;
+        }
+        const raw = file !== "" ? file : rawPath;
+        const dest = capturePath;
+        rawPath = "";
+        captureTimeout.stop();
+        if (ok && raw !== "")
+            encode(raw, dest, crop);
+        else
+            cleanupTempFile(raw);
         close();
     }
 
@@ -217,8 +296,9 @@ Singleton {
     // image-path ; icône du thème en repli) ; un clic (action « default ») montre le fichier dans le gestionnaire de fichiers
     // (org.freedesktop.FileManager1, Nemo ici). `notify-send --wait` vit jusqu'à la fermeture de la notification.
     function encode(raw: string, path: string, crop: string): void {
+        const safeCrop = /^\d+x\d+$/.test(crop) ? crop : "";
         const uri = "file://" + path.split("/").map(encodeURIComponent).join("/");
-        Quickshell.execDetached(["sh", "-c", `magick "$0" ${crop !== "" ? `-crop ${crop}+0+0 +repage` : ""} -define png:compression-level=3 "$1"; s=$?; rm -f "$0"; [ $s = 0 ] || exit 1
+        Quickshell.execDetached(["sh", "-c", `magick "$0" ${safeCrop !== "" ? `-crop ${safeCrop}+0+0 +repage` : ""} -define png:compression-level=3 "$1"; s=$?; rm -f -- "$0"; [ $s = 0 ] || exit 1
             c=; wl-copy --type image/png < "$1" && c=" · copied to clipboard"
             a=$(notify-send --app-name=${root.appName} --icon=${Theme.screenshot.notificationIcon} --hint="string:image-path:$1" \
                 --action=default=Open --wait "Screenshot saved" "$2$c") && [ "$a" = default ] && gdbus call --session \
@@ -275,6 +355,8 @@ Singleton {
         id: windowList
         stdout: StdioCollector {
             onStreamFinished: {
+                if (!root.active)
+                    return;
                 let data;
                 try {
                     data = JSON.parse(text);

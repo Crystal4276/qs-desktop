@@ -326,11 +326,12 @@ class Observer:
                     except (ValueError,KeyError):pass
             else:
                 path=Path(os.environ['XDG_RUNTIME_DIR'])/'hypr'/os.environ['HYPRLAND_INSTANCE_SIGNATURE']/'.socket2.sock'
-                sock=socket.socket(socket.AF_UNIX);sock.connect(str(path));stream=sock.makefile()
-                for line in stream:
-                    if line.startswith(('monitoradded>>','monitorremoved>>','configreloaded>>')):
-                        GLib.timeout_add(1000,self.refresh_primary)
-                    if line.startswith('openwindow>>'):GLib.idle_add(self.new_window,'0x'+line.split('>>',1)[1].split(',')[0].removeprefix('0x'))
+                with socket.socket(socket.AF_UNIX) as sock:
+                    sock.connect(str(path))
+                    with sock.makefile() as stream:
+                        for line in stream:
+                            if line.startswith(('monitoradded>>','monitorremoved>>','configreloaded>>')):
+                                GLib.timeout_add(1000,self.refresh_primary)
         threading.Thread(target=observe,daemon=True).start()
 
     def refresh_primary(self):
@@ -340,9 +341,10 @@ class Observer:
         return False
 
     def new_window(self,identifier):
+        if not self.desktop.sway:return False
         try:
             window=next((w for w in self.desktop.windows() if w['id']==identifier),None)
-            if window and self.desktop.sway:self.policy.opened(window)
+            if window:self.policy.opened(window)
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
         return False
 

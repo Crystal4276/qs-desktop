@@ -3,6 +3,9 @@
 import importlib.util
 import os
 from pathlib import Path
+import socket
+import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -119,6 +122,82 @@ class Policy(unittest.TestCase):
         with patch.object(m,'identity',side_effect=lambda pid:rows.get(pid)):
             self.assertEqual(m.source_of(20,m.GAME_BARRIERS),'')
             self.assertEqual(m.source_of(20),'steam')  # Links opened by a game keep their origin.
+
+    def test_hyprland_new_window_skips_client_enumeration(self):
+        calls={'windows':0,'opened':0}
+        class FakeDesktop:
+            sway=False
+            def windows(inner):
+                calls['windows']+=1
+                return [self.window('0xabc')]
+        class FakePolicy:
+            def opened(inner,w):
+                calls['opened']+=1
+        observer=m.Observer.__new__(m.Observer)
+        observer.desktop=FakeDesktop()
+        observer.policy=FakePolicy()
+        self.assertFalse(observer.new_window('0xabc'))
+        self.assertEqual(calls,{'windows':0,'opened':0})
+
+        # Sway preserves client enumeration and policy.opened().
+        observer.desktop.sway=True
+        self.assertFalse(observer.new_window('0xabc'))
+        self.assertEqual(calls,{'windows':1,'opened':1})
+
+    def test_hyprland_socket2_ignores_openwindow_and_watches_monitors(self):
+        with tempfile.TemporaryDirectory(prefix='qsoo-',dir='/tmp') as tmp:
+            sig='test-sig'
+            sock_dir=Path(tmp)/'hypr'/sig
+            sock_dir.mkdir(parents=True)
+            sock_path=sock_dir/'.socket2.sock'
+            server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            server.bind(str(sock_path))
+            server.listen(1)
+            done=threading.Event()
+            def feed():
+                conn,_=server.accept()
+                try:
+                    conn.sendall(
+                        b'openwindow>>1234,1,foot,Terminal\n'
+                        b'openwindow>>5678,2,firefox,Browser\n'
+                        b'monitoradded>>DP-3\n'
+                        b'monitorremoved>>DP-3\n'
+                        b'configreloaded>>\n'
+                    )
+                finally:
+                    conn.close()
+                    done.set()
+            feeder=threading.Thread(target=feed,daemon=True)
+            feeder.start()
+            observer=m.Observer.__new__(m.Observer)
+            class FakeDesktop:
+                sway=False
+                def windows(inner):
+                    raise AssertionError('hyprctl clients must not be queried on openwindow')
+            observer.desktop=FakeDesktop()
+            observer.policy=self.policy
+            idle_calls=[]
+            timeout_calls=[]
+            all_monitors=threading.Event()
+            def fake_timeout(ms,cb,*args):
+                timeout_calls.append((ms,cb))
+                if len(timeout_calls)>=3:
+                    all_monitors.set()
+                return 1
+            try:
+                with patch.dict(os.environ,{'XDG_RUNTIME_DIR':tmp,'HYPRLAND_INSTANCE_SIGNATURE':sig}), \
+                     patch.object(m.GLib,'idle_add',side_effect=lambda *a: idle_calls.append(a)), \
+                     patch.object(m.GLib,'timeout_add',side_effect=fake_timeout):
+                    observer.watch_windows()
+                    self.assertTrue(done.wait(3))
+                    self.assertTrue(all_monitors.wait(3))
+                    time.sleep(0.05)
+            finally:
+                server.close()
+                feeder.join(3)
+            self.assertEqual(idle_calls,[])
+            self.assertEqual(len(timeout_calls),3)
+            self.assertTrue(all(ms==1000 and cb==observer.refresh_primary for ms,cb in timeout_calls))
 
 
 if __name__=='__main__':unittest.main()
