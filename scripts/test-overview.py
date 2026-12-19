@@ -5,18 +5,17 @@ Fenêtres GTK factices, clavier et pointeur virtuels : Super seul / Super+W, rec
 centre), clic sur une fenêtre, clic sur le vide d'un espace, Tab, Échap ; captures dans le dossier donné.
 Usage : scripts/test-overview.py [sway|hyprland] [dossier des captures]
 Dépendances : sway ou hyprland, quickshell, dbus, grim, python-pywayland, python-gobject + gtk3, xkbcommon (`xkbcli`)."""
-import importlib, json, os, shlex, shutil, subprocess, sys, tempfile, time
+import json, os, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TESTS = REPO / "scripts/tests"
+if str(REPO / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO / "scripts"))
+from tests.wayland_input import attach_virtual_devices, compile_keymap, disconnect_display, stop_proc_group, unmount_portal_doc
+
 kind = sys.argv[1] if len(sys.argv) > 1 else "sway"
 shots = Path(sys.argv[2]) if len(sys.argv) > 2 else None
-work = Path(tempfile.mkdtemp(prefix="qs-overview-"))
-copy = work / "shell"
-shutil.copytree(REPO, copy, ignore=shutil.ignore_patterns(".git", ".shots", "__pycache__"))
-# Dossier d'exécution court : Hyprland refuse un chemin de socket de plus de 108 caractères.
-runtime = Path(tempfile.mkdtemp(prefix="q", dir=os.environ["XDG_RUNTIME_DIR"]))
 
 
 def run(*a, **k):
@@ -42,17 +41,28 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + ("" if ok else f" — {detail}"), flush=True)
 
 
-env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), QS_TEST="1", GIO_USE_VFS="local", GVFS_DISABLE_FUSE="1",
-           XDG_STATE_HOME=str(work / "state"), XDG_CACHE_HOME=str(work / "cache"), GDK_BACKEND="wayland")
-for k in ("SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "QS_IDLE_SOCKET", "QS_LOCK_STATE"):
-    env.pop(k, None)
+work = runtime = None
 session = shell = display = None
+client_procs = []
 try:
+    # Compiler la disposition avant d'ouvrir le compositeur ou les ressources Wayland.
+    keymap = compile_keymap()
+    work = Path(tempfile.mkdtemp(prefix="qs-overview-"))
+    copy = work / "shell"
+    shutil.copytree(REPO, copy, ignore=shutil.ignore_patterns(".git", ".shots", "__pycache__"))
+    # Dossier d'exécution court : Hyprland refuse un chemin de socket de plus de 108 caractères.
+    runtime = Path(tempfile.mkdtemp(prefix="q", dir=os.environ.get("XDG_RUNTIME_DIR") or "/tmp"))
+    runtime.chmod(0o700)
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), QS_TEST="1", GIO_USE_VFS="local", GVFS_DISABLE_FUSE="1",
+               XDG_STATE_HOME=str(work / "state"), XDG_CACHE_HOME=str(work / "cache"), GDK_BACKEND="wayland")
+    for k in ("SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "QS_IDLE_SOCKET", "QS_LOCK_STATE"):
+        env.pop(k, None)
     if kind == "sway":
         (work / "sway.conf").write_text("xwayland disable\nswaybg_command -\n")
-        session = subprocess.Popen(["sway", "-c", str(work / "sway.conf")], stdout=(work / "session.log").open("w"),
-                                   env=dict(env, WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="3", WLR_RENDERER="pixman",
-                                            WLR_LIBINPUT_NO_DEVICES="1"), stderr=subprocess.STDOUT, start_new_session=True)
+        with (work / "session.log").open("w") as session_log:
+            session = subprocess.Popen(["sway", "-c", str(work / "sway.conf")], stdout=session_log,
+                                       env=dict(env, WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="3", WLR_RENDERER="pixman",
+                                                WLR_LIBINPUT_NO_DEVICES="1"), stderr=subprocess.STDOUT, start_new_session=True)
         sock = runtime / f"sway-ipc.{os.getuid()}.{session.pid}.sock"
         until(sock.exists)
         env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))   # les deux : Quickshell.I3 lit I3SOCK d'abord
@@ -68,9 +78,10 @@ try:
             "disable_autoreload=true,on_focus_under_fullscreen=0},ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},"
             "cursor={no_warps=true}})\n")   # on_focus_under_fullscreen=0 et no_warps : comme la vraie config
         parent = dict(os.environ)
-        session = subprocess.Popen(["Hyprland", "-c", str(work / "hyprland.lua")], stdout=(work / "session.log").open("w"),
-                                   env=dict(env, AQ_BACKEND="wayland", WAYLAND_DISPLAY=str(Path(parent["XDG_RUNTIME_DIR"]) / parent["WAYLAND_DISPLAY"])),
-                                   stderr=subprocess.STDOUT, start_new_session=True)
+        with (work / "session.log").open("w") as session_log:
+            session = subprocess.Popen(["Hyprland", "-c", str(work / "hyprland.lua")], stdout=session_log,
+                                       env=dict(env, AQ_BACKEND="wayland", WAYLAND_DISPLAY=str(Path(parent["XDG_RUNTIME_DIR"]) / parent["WAYLAND_DISPLAY"])),
+                                       stderr=subprocess.STDOUT, start_new_session=True)
         signature = until(lambda: list((runtime / "hypr").glob("*/.socket.sock")))[0].parent.name
         env.update(HYPRLAND_INSTANCE_SIGNATURE=signature, WAYLAND_DISPLAY=until(lambda: [p for p in runtime.glob("wayland-*") if p.is_socket()])[0].name)
         time.sleep(1)
@@ -88,33 +99,7 @@ try:
     env["QT_QPA_PLATFORM"] = "wayland"
 
     # Clavier et pointeur virtuels (focus clavier réel de la surface Overlay ; mouvements et clics du pointeur).
-    from pywayland.client import Display
-    protocols = work / "protocols"
-    protocols.mkdir()
-    run(sys.executable, "-m", "pywayland.scanner", "-i", "/usr/share/wayland/wayland.xml",
-        str(TESTS / "charging/virtual-keyboard-unstable-v1.xml"), str(TESTS / "overview/wlr-virtual-pointer-unstable-v1.xml"),
-        "-o", str(protocols))
-    sys.path.insert(0, str(work))
-    WlSeat = importlib.import_module("protocols.wayland").WlSeat
-    KeyboardManager = importlib.import_module("protocols.virtual_keyboard_unstable_v1").ZwpVirtualKeyboardManagerV1
-    PointerManager = importlib.import_module("protocols.wlr_virtual_pointer_unstable_v1").ZwlrVirtualPointerManagerV1
-    display = Display(str(runtime / env["WAYLAND_DISPLAY"]))
-    display.connect()
-    found = {}
-    def added(registry, name, interface, version):
-        for wanted, v in ((WlSeat, 7), (KeyboardManager, 1), (PointerManager, 1)):
-            if interface == wanted.name:
-                found[wanted] = registry.bind(name, wanted, min(version, v))
-    registry = display.get_registry()
-    registry.dispatcher["global"] = added
-    display.roundtrip()
-    keyboard = found[KeyboardManager].create_virtual_keyboard(found[WlSeat])
-    pointer = found[PointerManager].create_virtual_pointer(found[WlSeat])
-    keymap = run("xkbcli", "compile-keymap").encode() + b"\0"
-    with tempfile.TemporaryFile() as f:
-        f.write(keymap); f.flush()
-        keyboard.keymap(1, f.fileno(), len(keymap))
-        display.roundtrip()
+    display, keyboard, pointer = attach_virtual_devices(work, runtime / env["WAYLAND_DISPLAY"], with_pointer=True, keymap=keymap)
     codes = {"esc": 1, "tab": 15, "enter": 28, "shift": 42, " ": 57, "super": 125}
     for i, ch in enumerate("1234567890"):
         codes[ch] = 2 + i
@@ -145,8 +130,9 @@ try:
     def move(dx):
         pointer.motion(ms(), dx, 0); pointer.frame(); display.roundtrip(); time.sleep(.3)
 
-    shell = subprocess.Popen(["dbus-run-session", "--", "qs", "-p", str(copy)], env=env, stdout=(work / "qs.log").open("w"),
-                             stderr=subprocess.STDOUT, start_new_session=True)
+    with (work / "qs.log").open("w") as qs_log:
+        shell = subprocess.Popen(["dbus-run-session", "--", "qs", "-p", str(copy)], env=env, stdout=qs_log,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
     pid = until(lambda: run("pgrep", "-P", str(shell.pid), "-x", "qs"))
     ipc = lambda *a: run("qs", "ipc", "--pid", pid, "call", *a, env=env)
     until(lambda: set(json.loads(ipc("outputs", "blocks"))) == set(outs), 20)   # garde-fou : l'instance voit le banc
@@ -266,8 +252,8 @@ try:
     for n, title in [(first, "Terminal alpha"), (first, "Notes beta"), (second, "Outlook Inbox"),
                      (third, "Left pane"), (third, "Windows 11 on QEMU")]:
         focus_workspace(n)
-        subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), title, title.split()[0].lower()], env=env,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        client_procs.append(subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), title, title.split()[0].lower()], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         until(lambda: any(w["title"] == title for w in windows()))
     focus_workspace(first)
 
@@ -446,6 +432,7 @@ try:
     ipc("overview", "open"); time.sleep(.8)
     late_proc = subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), "Late window", "late"], env=env,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    client_procs.append(late_proc)
     try:
         until(lambda: any(w["title"] == "Late window" for w in view()["windows"]), 8)
         check("vue ouverte : fenêtre nouvelle ajoutée", True)
@@ -724,8 +711,10 @@ try:
     close_procs = []
     for n, title in [(first, "Close alpha"), (first, "Close beta"), (second, "Close gamma")]:
         focus_workspace(n)
-        close_procs.append(subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), title, title.split()[0].lower()],
-                                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        proc = subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), title, title.split()[0].lower()],
+                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        close_procs.append(proc)
+        client_procs.append(proc)
         until(lambda t=title: any(w["title"] == t for w in windows()))
     focus_workspace(first)
     vis_before_close = visible_workspaces()
@@ -815,8 +804,10 @@ try:
     # Fenêtre seule sur un espace (framed == false) : marge 12 px symétrique avec la pastille, puis fermeture par croix -> espace vide.
     key("esc"); time.sleep(.3)
     focus_workspace(empty)
-    close_procs.append(subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), "Close solo", "close"],
-                                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    proc = subprocess.Popen([sys.executable, "-I", str(TESTS / "overview/win.py"), "Close solo", "close"],
+                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    close_procs.append(proc)
+    client_procs.append(proc)
     until(lambda: any(w["title"] == "Close solo" for w in windows()))
     focus_workspace(first)
     ipc("overview", "open"); time.sleep(.8)
@@ -1069,16 +1060,25 @@ try:
     print("--- WARN / ERROR de Quickshell ---")
     print("\n".join(l for l in (work / "qs.log").read_text().splitlines() if " WARN" in l or "ERROR" in l) or "(aucun)")
 finally:
-    if display:
-        display.disconnect()
-    for process in (shell, session):
-        if process:
+    disconnect_display(display)
+    display = None
+    for proc in client_procs:
+        if proc.poll() is None:
             try:
-                os.killpg(process.pid, 15)
-            except ProcessLookupError:
-                pass
-    time.sleep(.5)
-    shutil.rmtree(runtime, ignore_errors=True)
-    shutil.rmtree(work, ignore_errors=True)
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+    stop_proc_group(shell)
+    stop_proc_group(session)
+    unmount_portal_doc(runtime)
+    if runtime is not None:
+        shutil.rmtree(runtime, ignore_errors=True)
+    if work is not None:
+        shutil.rmtree(work, ignore_errors=True)
 print(f"{results.count(True)}/{len(results)} PASS")
 sys.exit(0 if results and all(results) else 1)

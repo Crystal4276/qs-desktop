@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Notification panel geometry and interaction on isolated Wayland benches."""
-import argparse, json, os, re, shutil, signal, subprocess, tempfile, time
+import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 REPO=Path(__file__).resolve().parents[1]
+if str(REPO / 'scripts') not in sys.path:
+    sys.path.insert(0, str(REPO / 'scripts'))
+from tests.wayland_input import stop_proc_group, unmount_portal_doc
 def run(*args, **kwargs):
     return subprocess.check_output(args,text=True,stderr=subprocess.PIPE,timeout=10,**kwargs).strip()
 def wait_for(predicate, timeout=15):
@@ -23,7 +26,7 @@ def test(work, compositor, scale, shots, height):
     p=root/'modules/bar/NotificationsPanel.qml'
     p.write_text(p.read_text().replace('    id: root','    id: root\n    readonly property alias testList: historyList\n    readonly property alias testControls: controls\n    readonly property alias testScrollbar: scrollbar',1))
     (root/'services/Session.qml').write_text('pragma Singleton\nimport QtQuick\nQtObject { property bool lockActive: false }')
-    (root/'services/Media.qml').write_text('pragma Singleton\nimport QtQuick\nQtObject { property var player: null; property real length: 0; property real position: 0; function refreshPosition() {} }')
+    shutil.copy2(REPO/'scripts/tests/services/Media.qml',root/'services/Media.qml')
     runtime = work / 'r'
     runtime.mkdir(mode=0o700)
     bindir = work / 'bin'
@@ -35,7 +38,7 @@ def test(work, compositor, scale, shots, height):
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), WLR_BACKENDS='headless', WLR_RENDERER='pixman',
                WLR_LIBINPUT_NO_DEVICES='1', QS_TEST='1', GIO_USE_VFS='local', GVFS_DISABLE_FUSE='1',
                XDG_STATE_HOME=str(work / 'state'), XDG_CACHE_HOME=str(work / 'cache'),
-               PATH=str(bindir) + ':' + os.environ['PATH'])
+               NO_COLOR='1', PATH=str(bindir) + ':' + os.environ['PATH'])
     for key in ('SWAYSOCK', 'I3SOCK', 'HYPRLAND_INSTANCE_SIGNATURE', 'WAYLAND_DISPLAY', 'DISPLAY', 'QS_IDLE_SOCKET', 'QS_LOCK_STATE'):
         env.pop(key, None)
     shell = None
@@ -46,7 +49,8 @@ def test(work, compositor, scale, shots, height):
             config.write_text('hl.config({misc={disable_hyprland_logo=true,disable_splash_rendering=true,disable_autoreload=true},ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},cursor={no_warps=true}})\n')
             parent=dict(os.environ)
             nested=dict(env,AQ_BACKEND='wayland',WAYLAND_DISPLAY=str(Path(parent['XDG_RUNTIME_DIR'])/parent['WAYLAND_DISPLAY']))
-            sway=subprocess.Popen(['Hyprland','-c',str(config)],env=nested,stdout=(work/'sway.log').open('w'),stderr=subprocess.STDOUT)
+            with (work/'sway.log').open('w') as comp_log:
+                sway=subprocess.Popen(['Hyprland','-c',str(config)],env=nested,stdout=comp_log,stderr=subprocess.STDOUT,start_new_session=True)
             for _ in range(100):
                 ipc_sockets=list((runtime/'hypr').glob('*/.socket.sock'))
                 sockets=[p for p in runtime.glob('wayland-*') if p.is_socket()]
@@ -65,7 +69,8 @@ def test(work, compositor, scale, shots, height):
         else:
             config = work / 'sway.conf'
             config.write_text(f'xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode {round(1920*scale)}x{round(height*scale)} scale {scale}\n')
-            sway = subprocess.Popen(['sway', '-c', str(config)], env=env, stdout=(work / 'sway.log').open('w'), stderr=subprocess.STDOUT)
+            with (work / 'sway.log').open('w') as comp_log:
+                sway = subprocess.Popen(['sway', '-c', str(config)], env=env, stdout=comp_log, stderr=subprocess.STDOUT, start_new_session=True)
             sock = runtime / f'sway-ipc.{os.getuid()}.{sway.pid}.sock'
             for _ in range(60):
                 if sock.exists(): break
@@ -79,10 +84,11 @@ def test(work, compositor, scale, shots, height):
                 if (work / 'wayland').exists(): break
                 time.sleep(.1)
             env.update(WAYLAND_DISPLAY=(work / 'wayland').read_text().strip(), QT_QPA_PLATFORM='wayland')
-        shell = subprocess.Popen(['dbus-run-session', '--', 'sh', '-c',
-             'printf \'%s\' "$DBUS_SESSION_BUS_ADDRESS" > "$1"; exec qs -p "$2"',
-             'sh', str(work/'bus-address'), str(root)], env=env,
-                                 stdout=(work / 'qs.log').open('w'), stderr=subprocess.STDOUT, start_new_session=True)
+        with (work / 'qs.log').open('w') as qs_log:
+            shell = subprocess.Popen(['dbus-run-session', '--', 'sh', '-c',
+                 'printf \'%s\' "$DBUS_SESSION_BUS_ADDRESS" > "$1"; exec qs -p "$2"',
+                 'sh', str(work/'bus-address'), str(root)], env=env,
+                                     stdout=qs_log, stderr=subprocess.STDOUT, start_new_session=True)
         pid = wait_for(lambda: run('pgrep', '-P', str(shell.pid), 'qs'))
         wait_for(lambda: 'target notification-test' in run('qs','ipc','--pid',pid,'show',env=env))
         env['DBUS_SESSION_BUS_ADDRESS']=(work/'bus-address').read_text()
@@ -144,14 +150,13 @@ def test(work, compositor, scale, shots, height):
         ipc('open'); ipc('close'); assert state()['seen'],state()
         ipc('open'); ipc('end'); ipc('clear'); s=state()
         assert s['count']==0 and s['y']==0 and not s['scrollbar'] and s['height']<s['max'],s
-        log=(work/'qs.log').read_text()
-        assert not re.search(r'WARN scene:|ERROR|TypeError|ReferenceError|Failed to load',log),log
+        log=re.sub(r'\x1b\[[0-9;]*m','',(work/'qs.log').read_text())
+        assert not re.search(r'WARN scene:|ERROR|TypeError|ReferenceError|Failed to load|Unable to assign|[Bb]inding loop',log),log
         print(f'PASS {compositor} scale {scale}: geometry, wheel/drag, expansion, keyboard to last row/Escape, 105 native notifications on verified private bus, cap/eviction/clear, reload, preview/seen')
     finally:
-        if shell:
-            os.killpg(shell.pid,signal.SIGTERM);shell.wait(timeout=5)
-        if sway:
-            sway.terminate();sway.wait(timeout=5)
+        stop_proc_group(shell)
+        stop_proc_group(sway)
+        unmount_portal_doc(runtime)
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--compositor',choices=['sway','hyprland'],default='sway')

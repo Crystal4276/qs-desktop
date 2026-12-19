@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Service and UI tests for Thunderbird calendar reminders on isolated Sway benches."""
 import argparse
-import importlib
 import json
 import os
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -16,6 +14,9 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO / 'scripts') not in sys.path:
+    sys.path.insert(0, str(REPO / 'scripts'))
+from tests.wayland_input import attach_virtual_devices, compile_keymap, disconnect_display, stop_proc_group, unmount_portal_doc
 
 SERVICE_SHELL_QML = """import QtQuick
 import Quickshell
@@ -799,12 +800,7 @@ def stub_services(root: Path) -> None:
         'pragma Singleton\nimport QtQuick\n'
         'QtObject { property bool lockActive: false; property bool locked: false; signal lockRequested() }\n'
     )
-    (root / 'services/Media.qml').write_text(
-        'pragma Singleton\nimport QtQuick\n'
-        'QtObject { property var player: null; property real length: 0; property real position: 0; '
-        'function refreshPosition() {} function previous() {} function togglePlaying() {} '
-        'function next() {} function seek(p) {} function step(s) {} }\n'
-    )
+    shutil.copy2(REPO / 'scripts/tests/services/Media.qml', root / 'services/Media.qml')
 
 
 def start_bench(work: Path, width: int = 1280, height: int = 800):
@@ -856,96 +852,54 @@ def start_bench(work: Path, width: int = 1280, height: int = 800):
 
     config = work / 'sway.conf'
     config.write_text(f'xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode {width}x{height}\n')
-    sway = subprocess.Popen(
-        ['sway', '-c', str(config)],
-        env=env,
-        stdout=(work / 'sway.log').open('w'),
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-    sock = runtime / f'sway-ipc.{os.getuid()}.{sway.pid}.sock'
-    wait_for(sock.exists, 'isolated Sway socket')
-    env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))
-    run('swaymsg', 'exec', f'echo $WAYLAND_DISPLAY > {work}/wayland', env=env)
-    wait_for(lambda: (work / 'wayland').exists() and (work / 'wayland').read_text().strip(), 'Wayland display')
-    env.update(WAYLAND_DISPLAY=(work / 'wayland').read_text().strip(), QT_QPA_PLATFORM='wayland')
+    with (work / 'sway.log').open('w') as sway_log:
+        sway = subprocess.Popen(
+            ['sway', '-c', str(config)],
+            env=env,
+            stdout=sway_log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    try:
+        sock = runtime / f'sway-ipc.{os.getuid()}.{sway.pid}.sock'
+        wait_for(sock.exists, 'isolated Sway socket')
+        env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))
+        run('swaymsg', 'exec', f'echo $WAYLAND_DISPLAY > {work}/wayland', env=env)
+        wait_for(lambda: (work / 'wayland').exists() and (work / 'wayland').read_text().strip(), 'Wayland display')
+        env.update(WAYLAND_DISPLAY=(work / 'wayland').read_text().strip(), QT_QPA_PLATFORM='wayland')
+    except BaseException:
+        stop_proc_group(sway)
+        raise
     return sway, env, runtime, xdg_log
 
 
 def start_qs(root: Path, env: dict, log_path: Path, expected_target: str = 'reminder-test'):
     bus_file = log_path.parent / f'{log_path.stem}.bus'
-    bus_proc = subprocess.Popen(
-        ['dbus-run-session', '--', 'sh', '-c', 'printf "%s" "$DBUS_SESSION_BUS_ADDRESS" > "$1"; exec qs -p "$2"', 'sh', str(bus_file), str(root)],
-        env=env,
-        stdout=log_path.open('w'),
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-    pid = wait_for(lambda: run('pgrep', '-P', str(bus_proc.pid), 'qs'), 'qs child pid')
-    wait_for(lambda: f'target {expected_target}' in run('qs', 'ipc', '--pid', pid, 'show', env=env), f'{expected_target} IPC')
-    wait_for(lambda: 'target reminders' in run('qs', 'ipc', '--pid', pid, 'show', env=env), 'reminders IPC')
-    wait_for(lambda: bus_file.exists() and bus_file.read_text().strip(), 'private D-Bus address')
-    env['DBUS_SESSION_BUS_ADDRESS'] = bus_file.read_text().strip()
-    if env['DBUS_SESSION_BUS_ADDRESS'] == os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
-        raise RuntimeError('Refusing to use inherited session D-Bus')
+    with log_path.open('w') as qs_log:
+        bus_proc = subprocess.Popen(
+            ['dbus-run-session', '--', 'sh', '-c', 'printf "%s" "$DBUS_SESSION_BUS_ADDRESS" > "$1"; exec qs -p "$2"', 'sh', str(bus_file), str(root)],
+            env=env,
+            stdout=qs_log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    try:
+        pid = wait_for(lambda: run('pgrep', '-P', str(bus_proc.pid), 'qs'), 'qs child pid')
+        wait_for(lambda: f'target {expected_target}' in run('qs', 'ipc', '--pid', pid, 'show', env=env), f'{expected_target} IPC')
+        wait_for(lambda: 'target reminders' in run('qs', 'ipc', '--pid', pid, 'show', env=env), 'reminders IPC')
+        wait_for(lambda: bus_file.exists() and bus_file.read_text().strip(), 'private D-Bus address')
+        env['DBUS_SESSION_BUS_ADDRESS'] = bus_file.read_text().strip()
+        if env['DBUS_SESSION_BUS_ADDRESS'] == os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+            raise RuntimeError('Refusing to use inherited session D-Bus')
+    except BaseException:
+        stop_proc_group(bus_proc)
+        raise
     return bus_proc, pid
 
 
-def attach_virtual_keyboard(work: Path, runtime: Path, env: dict):
+def attach_virtual_keyboard(work: Path, runtime: Path, env: dict, keymap: bytes | None = None):
     """Attach a virtual Wayland keyboard so headless Sway emits wl_keyboard.enter (Window.active)."""
-    from pywayland.client import Display
-
-    protocols = work / 'protocols'
-    protocols.mkdir(exist_ok=True)
-    run(
-        sys.executable, '-m', 'pywayland.scanner',
-        '-i', '/usr/share/wayland/wayland.xml',
-        str(REPO / 'scripts/tests/charging/virtual-keyboard-unstable-v1.xml'),
-        '-o', str(protocols),
-    )
-    sys.path.insert(0, str(work))
-    importlib.invalidate_caches()
-    wl_seat_cls = importlib.import_module('protocols.wayland').WlSeat
-    mgr_cls = importlib.import_module('protocols.virtual_keyboard_unstable_v1').ZwpVirtualKeyboardManagerV1
-    display = Display(str(runtime / env['WAYLAND_DISPLAY']))
-    display.connect()
-    registry = display.get_registry()
-    objects = {}
-
-    def global_added(reg, name, interface, version):
-        if interface == wl_seat_cls.name:
-            objects['seat'] = reg.bind(name, wl_seat_cls, min(version, 7))
-        elif interface == mgr_cls.name:
-            objects['manager'] = reg.bind(name, mgr_cls, 1)
-
-    registry.dispatcher['global'] = global_added
-    display.roundtrip()
-    keyboard = objects['manager'].create_virtual_keyboard(objects['seat'])
-    keymap = run('xkbcli', 'compile-keymap').encode() + b'\0'
-    with tempfile.TemporaryFile() as mapping:
-        mapping.write(keymap)
-        mapping.flush()
-        keyboard.keymap(1, mapping.fileno(), len(keymap))
-        display.roundtrip()
-    return display, keyboard
-
-
-def stop_proc_group(proc):
-    if proc is None:
-        return
-    if proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait(timeout=5)
+    return attach_virtual_devices(work, runtime / env['WAYLAND_DISPLAY'], with_pointer=False, keymap=keymap)
 
 
 def make_reminder(
@@ -986,8 +940,8 @@ def make_reminder(
 
 
 def assert_clean_log(log_path: Path) -> None:
-    log = log_path.read_text()
-    bad = re.findall(r'^.*(?:WARN scene:|ERROR|TypeError|ReferenceError|Failed to load|[Bb]inding loop).*$', log, re.M)
+    log = re.sub(r'\x1b\[[0-9;]*m', '', log_path.read_text())
+    bad = re.findall(r'^.*(?:WARN scene:|Unable to assign|ERROR|TypeError|ReferenceError|Failed to load|[Bb]inding loop).*$', log, re.M)
     assert not bad, f'Unexpected QML diagnostics in {log_path.name}:\n' + '\n'.join(bad)
 
 
@@ -1604,9 +1558,9 @@ def test_service_only(work: Path) -> None:
         server.push_json(snap1)
         wait_for(lambda: json.loads(run('qs', 'ipc', '--pid', full_pid, 'call', 'reminders', 'state', env=env))['popupCount'] == 2, 'full shell restores 2 reminders after reload')
         time.sleep(0.25)
-        full_log = (sub / 'qs-full.log').read_text()
+        full_log = re.sub(r'\x1b\[[0-9;]*m', '', (sub / 'qs-full.log').read_text())
         full_bad = re.findall(
-            r'^.*(?:Failed to load|TypeError|ReferenceError|[Bb]inding loop|(?:WARN scene:|ERROR).*(?:Reminders|SnoozePicker|NotificationPopups|NotificationsPanel|Tray|Settings|shell\.qml)).*$',
+            r'^.*(?:Failed to load|TypeError|ReferenceError|Unable to assign|[Bb]inding loop|(?:WARN scene:|ERROR).*(?:Reminders|SnoozePicker|NotificationPopups|NotificationsPanel|MediaCard|Mpris|Tray|Settings|shell\.qml)).*$',
             full_log,
             re.M,
         )
@@ -1622,6 +1576,7 @@ def test_service_only(work: Path) -> None:
             decoy.stop()
         stop_proc_group(qs_proc)
         stop_proc_group(sway)
+        unmount_portal_doc(sub / 'r')
 
 
 def test_ui_interactions(work: Path, shots: Path | None) -> None:
@@ -1648,8 +1603,9 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
     kb_display = None
     _kb_handle = None
     try:
+        keymap = compile_keymap()
         sway, base_env, runtime, xdg_log = start_bench(sub, width=1280, height=800)
-        kb_display, _kb_handle = attach_virtual_keyboard(sub, runtime, base_env)
+        kb_display, _kb_handle = attach_virtual_keyboard(sub, runtime, base_env, keymap=keymap)
         sock_path = sub / 'reminders.sock'
         env = dict(base_env, QS_REMINDERS_SOCKET=str(sock_path))
         server = FakeReminderServer(sock_path, mode='v012')
@@ -2142,6 +2098,9 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         assert_clean_log(sub / 'qs-ui.log')
         stop_proc_group(qs_proc)
         qs_proc = None
+        disconnect_display(kb_display)
+        kb_display = None
+        _kb_handle = None
         stop_proc_group(sway)
         sway = None
 
@@ -2250,14 +2209,17 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         print('PASS UI suite: lazy Loaders, popup & bell card, PlainText & URL safety, DND breakthrough, clock timer gating, keyboardFocus, SnoozePicker validation/cap/reset/error, Escape & focus restore, remote dismiss, tuck/scoped/filtered bulk, proto/__all__ keys, multiline location, Details & locationUrl close, right-click coexistence, reload persistence, 720p popup cap & in-place update & scroll, 0 warnings')
     finally:
         if server is not None:
-            server.stop()
-        if kb_display is not None:
             try:
-                kb_display.disconnect()
+                server.stop()
             except Exception:
                 pass
+        disconnect_display(kb_display)
+        kb_display = None
+        _kb_handle = None
         stop_proc_group(qs_proc)
         stop_proc_group(sway)
+        unmount_portal_doc(sub / 'r')
+        unmount_portal_doc(work / 'ui720/r')
 
 
 def main():

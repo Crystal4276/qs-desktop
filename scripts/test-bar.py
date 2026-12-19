@@ -48,7 +48,7 @@ def test(work):
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), WLR_BACKENDS='headless', WLR_RENDERER='pixman',
                WLR_LIBINPUT_NO_DEVICES='1', QS_TEST='1', GIO_USE_VFS='local', GVFS_DISABLE_FUSE='1',
                XDG_STATE_HOME=str(work / 'state'), XDG_CACHE_HOME=str(work / 'cache'),
-               PATH=str(bindir) + ':' + os.environ['PATH'])
+               NO_COLOR='1', PATH=str(bindir) + ':' + os.environ['PATH'])
     for key in ('SWAYSOCK', 'I3SOCK', 'HYPRLAND_INSTANCE_SIGNATURE', 'WAYLAND_DISPLAY', 'DISPLAY', 'QS_IDLE_SOCKET', 'QS_LOCK_STATE'):
         env.pop(key, None)
     config = work / 'sway.conf'
@@ -140,8 +140,15 @@ def test(work):
         ipc('absent')
         value = state()
         assert all(not s['wanted'] for s in value['slots'] if s['name'] in ('mpris', 'battery', 'backlight')), value
-        log = (work / 'qs.log').read_text()
-        assert 'WARN scene:' not in log and not re.search(r'^\s*ERROR\b', log, re.MULTILINE), log
+        log = re.sub(r'\x1b\[[0-9;]*m', '', (work / 'qs.log').read_text())
+        bad = [
+            line for line in log.splitlines()
+            if ('WARN scene:' in line or 'Unable to assign' in line or 'TypeError' in line
+                or 'ReferenceError' in line or re.search(r'\b[Bb]inding loop\b', line)
+                # Temporary until REV-07 isolates PipeWire in test-bar.py.
+                or (re.search(r'^\s*ERROR\b', line) and 'quickshell.service.pipewire.loop' not in line))
+        ]
+        assert not bad, '\n'.join(bad)
         print('PASS bar: player present at startup, 98 metadata/update/pause/resize cases, tight-room sweep, tray growth, hardware/media absence; '
               'media label always inside its module; no QML warnings')
     finally:

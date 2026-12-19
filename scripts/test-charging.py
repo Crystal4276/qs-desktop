@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Charging policy and real card on an isolated Wayland bench. Never writes real hardware."""
 import argparse
-import importlib
 import importlib.util
 import sys
 import json
@@ -9,13 +8,15 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import subprocess
 import tempfile
 import time
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO / "scripts"))
+from tests.wayland_input import attach_virtual_devices, compile_keymap, disconnect_display, stop_proc_group, unmount_portal_doc
 
 
 def run(*args, **kwargs):
@@ -327,7 +328,7 @@ def card_test(work, shots, scale, compositor_kind="sway", native_keyboard=True):
                   "hardware": {"charge_control_start_threshold": "50", "charge_control_end_threshold": "90", "charge_types": "[Adaptive]"}}
     (work / "controller.json").write_text(json.dumps(controller))
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), WLR_BACKENDS="headless", WLR_RENDERER="pixman",
-               WLR_LIBINPUT_NO_DEVICES="1", QS_TEST="1", GIO_USE_VFS="local", GVFS_DISABLE_FUSE="1",
+               WLR_LIBINPUT_NO_DEVICES="1", QS_TEST="1", NO_COLOR="1", GIO_USE_VFS="local", GVFS_DISABLE_FUSE="1",
                XDG_STATE_HOME=str(work / "state"), XDG_CACHE_HOME=str(work / "cache"), CHARGING_BENCH=str(work),
                PATH=str(bindir) + ":" + os.environ["PATH"])
     for key in ("SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "QS_IDLE_SOCKET", "QS_LOCK_STATE"):
@@ -336,14 +337,18 @@ def card_test(work, shots, scale, compositor_kind="sway", native_keyboard=True):
     config.write_text(f"xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode {round(1920*scale)}x{round(1200*scale)} scale {scale}\n")
     shell = None
     keyboard_display = None
+    _keyboard = None
     compositor = None
     try:
+        # Compile keymap before opening compositor or Wayland display resources.
+        keymap = compile_keymap() if native_keyboard else None
         if compositor_kind == "hyprland":
             config = work / "hyprland.lua"
             config.write_text('hl.config({misc={disable_hyprland_logo=true,disable_splash_rendering=true,disable_autoreload=true},ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},cursor={no_warps=true}})\n')
             parent = dict(os.environ)
             nested = dict(env,AQ_BACKEND="wayland",WAYLAND_DISPLAY=str(Path(parent["XDG_RUNTIME_DIR"])/parent["WAYLAND_DISPLAY"]))
-            compositor = subprocess.Popen(["Hyprland","-c",str(config)],env=nested,stdout=(work/"sway.log").open("w"),stderr=subprocess.STDOUT)
+            with (work/"sway.log").open("w") as comp_log:
+                compositor = subprocess.Popen(["Hyprland","-c",str(config)],env=nested,stdout=comp_log,stderr=subprocess.STDOUT,start_new_session=True)
             until(lambda: list((runtime/"hypr").glob("*/.socket.sock")))
             sockets = until(lambda: [p for p in runtime.glob("wayland-*") if p.is_socket()])
             env.update(HYPRLAND_INSTANCE_SIGNATURE=list((runtime/"hypr").glob("*/.socket.sock"))[0].parent.name,WAYLAND_DISPLAY=sockets[0].name,QT_QPA_PLATFORM="wayland")
@@ -354,7 +359,8 @@ def card_test(work, shots, scale, compositor_kind="sway", native_keyboard=True):
             run("hyprctl","eval",f'hl.monitor({{output="HEADLESS-1",mode="{round(1920*scale)}x{round(1200*scale)}@60",position="0x0",scale={scale}}}); hl.monitor({{output="WAYLAND-1",disabled=true}})',env=env)
             time.sleep(.5)
         else:
-            compositor = subprocess.Popen(["sway", "-c", str(config)], env=env, stdout=(work / "sway.log").open("w"), stderr=subprocess.STDOUT)
+            with (work / "sway.log").open("w") as comp_log:
+                compositor = subprocess.Popen(["sway", "-c", str(config)], env=env, stdout=comp_log, stderr=subprocess.STDOUT, start_new_session=True)
             sock = runtime / f"sway-ipc.{os.getuid()}.{compositor.pid}.sock"
             until(sock.exists)
             env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))
@@ -364,32 +370,12 @@ def card_test(work, shots, scale, compositor_kind="sway", native_keyboard=True):
 
         if native_keyboard:
             # A real Wayland keyboard is needed for keyboard-enter and native window activation.
-            from pywayland.client import Display
-            protocols = work / "protocols"
-            protocols.mkdir()
-            run(sys.executable,"-m","pywayland.scanner","-i","/usr/share/wayland/wayland.xml",str(REPO/"scripts/tests/charging/virtual-keyboard-unstable-v1.xml"),"-o",str(protocols))
-            sys.path.insert(0,str(work))
-            WlSeat = importlib.import_module("protocols.wayland").WlSeat
-            manager_type = importlib.import_module("protocols.virtual_keyboard_unstable_v1").ZwpVirtualKeyboardManagerV1
-            keyboard_display = Display(str(runtime/env["WAYLAND_DISPLAY"]))
-            keyboard_display.connect()
-            registry = keyboard_display.get_registry()
-            objects = {}
-            def global_added(reg,name,interface,version):
-                if interface == WlSeat.name: objects["seat"] = reg.bind(name,WlSeat,min(version,7))
-                if interface == manager_type.name: objects["manager"] = reg.bind(name,manager_type,1)
-            registry.dispatcher["global"] = global_added
-            keyboard_display.roundtrip()
-            keyboard = objects["manager"].create_virtual_keyboard(objects["seat"])
-            keymap = run("xkbcli","compile-keymap").encode()+b"\0"
-            with tempfile.TemporaryFile() as mapping:
-                mapping.write(keymap);mapping.flush()
-                keyboard.keymap(1,mapping.fileno(),len(keymap))
-                keyboard_display.roundtrip()
+            keyboard_display, _keyboard = attach_virtual_devices(work, runtime / env["WAYLAND_DISPLAY"], with_pointer=False, keymap=keymap)
 
         def start():
-            return subprocess.Popen(["dbus-run-session", "--", "qs", "-p", str(root)], env=env,
-                stdout=(work / "qs.log").open("a"), stderr=subprocess.STDOUT, start_new_session=True)
+            with (work / "qs.log").open("a") as qs_log:
+                return subprocess.Popen(["dbus-run-session", "--", "qs", "-p", str(root)], env=env,
+                    stdout=qs_log, stderr=subprocess.STDOUT, start_new_session=True)
 
         shell = start()
         pid = until(lambda: run("pgrep", "-P", str(shell.pid), "qs"))
@@ -473,8 +459,8 @@ def card_test(work, shots, scale, compositor_kind="sway", native_keyboard=True):
         assert update(onBattery=False)["wanted"] == "full"
         # Full restart, not just a hot reload: departure persists without another write.
         before = (work / "writes").read_text()
-        os.killpg(shell.pid, signal.SIGTERM)
-        shell.wait(timeout=5)
+        stop_proc_group(shell)
+        shell = None
         shell = start()
         pid = until(lambda: run("pgrep", "-P", str(shell.pid), "qs"))
         until(lambda: state()["applied"] and not state()["busy"])
@@ -568,23 +554,21 @@ def card_test(work, shots, scale, compositor_kind="sway", native_keyboard=True):
         ipc("absent", "true")
         assert not state()["barShown"]
         assert (work / "writes").read_text() == before
-        log = (work / "qs.log").read_text()
-        warnings = [line for line in log.splitlines() if re.search(r"WARN|ERROR|TypeError|ReferenceError", line)
+        log = re.sub(r"\x1b\[[0-9;]*m", "", (work / "qs.log").read_text())
+        warnings = [line for line in log.splitlines() if re.search(r"WARN|ERROR|TypeError|ReferenceError|Unable to assign|[Bb]inding loop", line)
                     and "UPower" not in line and not any(term in line for term in
-                        ("xdg-desktop-portal", "qt.qpa.services:", "atk-bridge:", "AT-SPI:")
+                        ("xdg-desktop-portal", "qt.qpa.services:", "atk-bridge:", "AT-SPI:", "Quickshell was built against Qt")
                         ) and not ("qt.qpa.wayland.textinput:" in line and "Trying to disable" in line) # Qt diagnostic also seen on the real desktop
                     ]
         assert not warnings, "\n".join(warnings)
         print(f"PASS real card {compositor_kind} {scale}× (native keyboard: {native_keyboard}): real bar/settings/lazy loader, mouse, {'native window focus and keys' if native_keyboard else 'synthetic keys only'}, Tab/Enter/Space, outside click, keyboard/preview/Escape, preservation/full/AC-return, off-AC arming, restart persistence, authorization failure/no retry loop, rapid AC return during reads/writes, read recovery, unavailable configuration")
     finally:
-        if shell and shell.poll() is None:
-            os.killpg(shell.pid, signal.SIGTERM)
-            shell.wait(timeout=5)
-        if keyboard_display:
-            keyboard_display.disconnect()
-        if compositor:
-            compositor.terminate()
-            compositor.wait(timeout=5)
+        stop_proc_group(shell)
+        disconnect_display(keyboard_display)
+        keyboard_display = None
+        _keyboard = None
+        stop_proc_group(compositor)
+        unmount_portal_doc(runtime)
 
 
 if __name__ == "__main__":

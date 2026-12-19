@@ -10,6 +10,25 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Bancs de test : simulations Media/Battery et fiabilité clavier Wayland (2026-12-19)
+
+- Constats reproduits sur clone isolé avant correction :
+  - Les simulations `Media` (`test-notifications.py`, `test-reminders.py`, `scripts/tests/bar/Media.qml`) et `Battery` (`scripts/tests/bar/Battery.qml`) avaient divergé de `services/Media.qml` (`canGoPrevious`, `canTogglePlaying`, `canGoNext`) et `services/Battery.qml` (`plugged`), déclenchant `Unable to assign [undefined] to bool` dans `MediaCard.qml` et `BatteryModule.qml` ; de plus, les séquences ANSI de Quickshell contournaient les assertions `WARN scene:` dans `test-notifications.py`, `test-bar.py` et le filtre `qt.qpa.services:` dans `test-charging.py`.
+  - `xkbcli compile-keymap` dans `test-reminders.py`, `test-overview.py` et `test-charging.py` échouait (code 1) avec entrée par tube vide (processus automatisé sans terminal), et l'échec après `Display.connect()` dans `test-reminders.py` provoquait un `SIGSEGV` (`-11`) au ramasse-miettes CFFI de `pywayland` faute de `display.disconnect()` avant libération des proxies enfants.
+- Correctifs (aucun fichier QML de production modifié) :
+  - `scripts/tests/services/Media.qml` : simulation minimale mutualisée alignée sur l'interface complète de `services/Media.qml`, utilisée par `test-notifications.py` et `test-reminders.py`.
+  - `scripts/tests/bar/Media.qml` et `scripts/tests/bar/Battery.qml` : variantes configurables conservées pour les tests de dimensionnement de la barre et complétées avec l'ensemble des propriétés/méthodes exposées (`canGoPrevious`, `canTogglePlaying`, `canGoNext`, `plugged`, `ready`, `discharging`, `criticalLevel`, `levelOf`, etc.).
+  - `scripts/tests/wayland_input.py` (+ `scripts/tests/__init__.py`) : `compile_keymap()` avec `stdin=subprocess.DEVNULL` exécuté avant l'ouverture du compositeur/de Wayland, `attach_virtual_devices()` avec contrôle de `display.roundtrip()` et `disconnect_display()` garanti sous `BaseException` (avec repli détruisant les proxies avant `wl_display`), `stop_proc_group()` et `unmount_portal_doc()` (avec repli `fusermount3 -uz`) intégrés dans `test-reminders.py`, `test-overview.py` et `test-charging.py` ; nettoyage ANSI (`NO_COLOR=1` + suppression des codes ANSI) dans les vérifications de journaux.
+- Tests de régression : `scripts/test-service-mocks.py` (parité statique des interfaces `services/{Media,Battery}.qml` + rendu réel `MediaCard.qml`/`Mpris.qml`/`BatteryModule.qml` sur les 9 états requis et variante barre, 0 avertissement QML) et `scripts/test-wayland-input.py` (4 modes d'entrée standard dont tube vide et PTY interactif, compilation avant `Display.connect()`, erreur post-proxy sans `SIGSEGV` ni Sway orphelin, fail-fast de `test-overview.py`).
+- Revue de code indépendante (`code-reviewer`, 2 passes) : passe 1 (0 bloquant, 5 importants : `BaseException` + démontage `r/doc` en échec de démarrage, repli `fusermount3 -uz`, `Unable to assign` + ANSI dans `test-reminders.py`, `scripts/tests/__init__.py`, imports inutilisés, et 7 mineurs) → tous corrigés ; passe 2 : **APPROVE** (0 bloquant, 0 important, 0 mineur).
+- Vérifié (tous lancés avec entrée par tube vide) :
+  - `python3 -m py_compile` sur tous les scripts créés/modifiés ;
+  - `scripts/test-service-mocks.py` (**PASS**, 0 avertissement QML), `scripts/test-wayland-input.py` (**PASS**) ;
+  - `scripts/test-notifications.py` (**PASS**, 0 avertissement), `scripts/test-reminders.py` (**PASS** service + UI, 0 avertissement), `scripts/test-charging.py --compositor sway` (**PASS** clavier natif, 0 avertissement QML), `scripts/test-overview.py sway` (**87/87 PASS**) ;
+  - `scripts/test-bar.py` (**0 avertissement QML** `MediaCard`/`BatteryModule`/`Mpris` ; seule l'assertion de largeur `1480` préexistante, hors périmètre de cette étape, subsiste) ;
+  - tests voisins : `scripts/test-media.py` (**7/7 PASS**), `scripts/test-battery.py` (**PASS**) ;
+  - bureau réel inchangé (`PID 2107072`, 3 écrans intacts, `ipc outputs blocks` OK, aucun QML de production modifié, aucun montage FUSE résiduel).
+
 ## Installateur & publication : TOML Codex, fichiers privés `hosts/` et SSH `sync_repo` (2026-12-19)
 
 - Constats reproduits sur clone isolé avant correction :
