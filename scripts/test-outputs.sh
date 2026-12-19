@@ -21,9 +21,17 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-work="$(mktemp -d)"
 compositor=""
 verbose=""
+failures=0
+work=""
+runtime_dir=""
+session_pid=""
+qs_pid=""
+bus_pid=""
+instance=""
+wayland=""
+
 for arg in "$@"; do
     case "$arg" in
         sway|hyprland) compositor="$arg" ;;
@@ -31,29 +39,72 @@ for arg in "$@"; do
         *) echo "Usage : $0 [sway|hyprland] [-v]" >&2; exit 2 ;;
     esac
 done
-[[ -n "$compositor" ]] || { [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && compositor=hyprland || compositor=sway; }
-if [[ "$compositor" == hyprland && -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
-    echo "Hyprland : à lancer depuis une session Hyprland (Hyprland imbriqué)." >&2
-    exit 2
+
+# Adresses de la session parente conservées séparément avant d'isoler XDG_RUNTIME_DIR et les variables de session.
+parent_runtime="${XDG_RUNTIME_DIR:-}"
+parent_runtime="${parent_runtime%/}"
+parent_hypr_sig="${HYPRLAND_INSTANCE_SIGNATURE:-}"
+parent_wayland_raw="${WAYLAND_DISPLAY:-}"
+parent_wayland=""
+if [[ -n "$parent_wayland_raw" ]]; then
+    if [[ "$parent_wayland_raw" == /* ]]; then
+        parent_wayland="$parent_wayland_raw"
+    elif [[ -n "$parent_runtime" ]]; then
+        parent_wayland="$parent_runtime/$parent_wayland_raw"
+    fi
 fi
-failures=0
-session_pid=""
-qs_pid=""
-bus_pid=""
+
+[[ -n "$compositor" ]] || { [[ -n "$parent_hypr_sig" ]] && compositor=hyprland || compositor=sway; }
+if [[ "$compositor" == hyprland ]]; then
+    if [[ -z "$parent_hypr_sig" ]]; then
+        echo "Hyprland : à lancer depuis une session Hyprland (Hyprland imbriqué)." >&2
+        exit 2
+    fi
+    if [[ -z "$parent_wayland" || ! -S "$parent_wayland" ]]; then
+        echo "Hyprland : socket Wayland parente introuvable (${parent_wayland:-WAYLAND_DISPLAY absent})." >&2
+        exit 2
+    fi
+fi
+
+pid_alive() {
+    local pid="$1" st
+    [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] || return 1
+    st="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ')"
+    [[ -n "$st" && "$st" != Z* ]]
+}
+
+kill_group() {
+    local pid="$1"
+    [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] || return 0
+    kill -TERM -- -"$pid" 2>/dev/null
+    kill -TERM "$pid" 2>/dev/null
+    for _ in $(seq 1 30); do
+        if ! pid_alive "$pid"; then
+            wait "$pid" 2>/dev/null
+            kill -0 -- -"$pid" 2>/dev/null || return 0
+        fi
+        sleep 0.05
+    done
+    kill -KILL -- -"$pid" 2>/dev/null
+    kill -KILL "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+}
 
 cleanup() {
     local status=$?
     set +e
-    # Tout le groupe de l'instance : Quickshell, son bus privé et leurs enfants (sinon orphelins : vu, un bus et un
-    # `gdbus monitor` sur le vrai bus système par passage).
-    [[ -n "$bus_pid" ]] && kill -- -"$bus_pid" 2>/dev/null
-    [[ -n "$session_pid" ]] && kill "$session_pid" 2>/dev/null
-    wait 2>/dev/null
-    [[ -n "${instance:-}" ]] && rm -rf -- "$XDG_RUNTIME_DIR/hypr/$instance"   # Hyprland ne l'efface pas
-    if [[ "$verbose" == "-v" ]]; then
-        echo "Journaux : $work"
-    else
-        rm -rf -- "$work"
+    trap '' INT TERM
+    trap - EXIT
+    # Ne tue et ne supprime que les processus et répertoires privés créés par ce banc.
+    kill_group "$bus_pid"
+    kill_group "$session_pid"
+    [[ -n "$runtime_dir" && -d "$runtime_dir" ]] && rm -rf -- "$runtime_dir"
+    if [[ -n "$work" && -d "$work" ]]; then
+        if [[ "$verbose" == "-v" ]]; then
+            echo "Journaux : $work"
+        else
+            rm -rf -- "$work"
+        fi
     fi
     # Arrêt avant la fin (session ou instance qui ne démarre pas) : pas de faux « 0 échec ».
     [[ $status -eq 0 ]] || { echo "--- test interrompu (code $status)"; exit "$status"; }
@@ -61,6 +112,23 @@ cleanup() {
     [[ $failures -eq 0 ]] || exit 1
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+work="$(mktemp -d)"
+# Chemin court obligatoire : Hyprland refuse un chemin de socket AF_UNIX de plus de 108 octets.
+if [[ -n "$parent_runtime" && "$parent_runtime" != "/" && -d "$parent_runtime" && -w "$parent_runtime" && ${#parent_runtime} -le 15 ]]; then
+    runtime_dir="$(mktemp -d "$parent_runtime/qXXXXXX")"
+else
+    runtime_dir="$(mktemp -d "/tmp/qXXXXXX")"
+fi
+chmod 700 "$runtime_dir"
+export XDG_RUNTIME_DIR="$runtime_dir"
+unset SWAYSOCK I3SOCK HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY \
+    DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID DBUS_SESSION_BUS_WINDOWID DBUS_SYSTEM_BUS_ADDRESS \
+    QS_LOCK_STATE QS_IDLE_SOCKET QS_DESKTOP_HOME QS_GREETER_DIR \
+    QS_HANDOFF_TEST QS_SNAPCAST_URL QS_REMINDERS_SOCKET QS_AGENT_USAGE_SCRIPT \
+    QS_SLEEP_ROOT QS_SYSFS_ROOT
 
 # --- Actions et lectures du compositeur -----------------------------------------------------------------
 # Même forme pour les deux. c_ws : [{ num, output, focused, visible }] ; c_outs : [{ name, active, x, y, width, height }] (px
@@ -87,7 +155,19 @@ if [[ "$compositor" == sway ]]; then
     c_set_output() { swaymsg output "$1" mode "$2" scale "$3" pos "${4%x*}" "${4#*x}" >/dev/null; }
 else
     declare -A output_rules
-    h() { HYPRLAND_INSTANCE_SIGNATURE="$instance" hyprctl "$@"; }
+    parent_hyprctl() {
+        [[ -n "$parent_hypr_sig" && "$parent_hypr_sig" != */* && "$parent_hypr_sig" != "." && "$parent_hypr_sig" != ".." \
+            && -n "$parent_runtime" && -S "$parent_runtime/hypr/$parent_hypr_sig/.socket.sock" ]] || return 1
+        XDG_RUNTIME_DIR="$parent_runtime" HYPRLAND_INSTANCE_SIGNATURE="$parent_hypr_sig" hyprctl "$@"
+    }
+    h() {
+        [[ -n "$instance" && "$instance" != */* && "$instance" != "." && "$instance" != ".." \
+            && -S "$runtime_dir/hypr/$instance/.socket.sock" ]] || {
+            echo "Instance Hyprland de test invalide ou socket absente." >&2
+            return 1
+        }
+        XDG_RUNTIME_DIR="$runtime_dir" HYPRLAND_INSTANCE_SIGNATURE="$instance" hyprctl "$@"
+    }
     dsp() { [[ "$(h dispatch "$1")" == ok ]] || { echo "Action refusée : $1" >&2; failures=$((failures + 1)); }; }
     c_ws() {
         jq -cn --argjson w "$(h workspaces -j)" --argjson m "$(h monitors -j)" --argjson a "$(h activeworkspace -j)" \
@@ -144,23 +224,126 @@ fi
 
 output_names() { c_outs | jq -r '.[].name' | sort; }
 
+find_hypr_instance() {
+    local pid="$1" lock dir cand lock_pid lock_wl
+    for lock in "$runtime_dir"/hypr/*/hyprland.lock; do
+        [[ -f "$lock" && ! -L "$lock" ]] || continue
+        dir="${lock%/hyprland.lock}"
+        [[ -d "$dir" && ! -L "$dir" ]] || continue
+        cand="${dir##*/}"
+        [[ -n "$cand" && "$cand" != "." && "$cand" != ".." && "$cand" != "$parent_hypr_sig" ]] || continue
+        lock_pid=""
+        lock_wl=""
+        { read -r lock_pid || true; read -r lock_wl || true; } < "$lock"
+        [[ "$lock_pid" == "$pid" ]] || continue
+        [[ -n "$lock_wl" && "$lock_wl" != */* && "$lock_wl" != "." && "$lock_wl" != ".." ]] || continue
+        [[ -S "$dir/.socket.sock" && -S "$dir/.socket2.sock" && -S "$runtime_dir/$lock_wl" ]] || continue
+        instance="$cand"
+        wayland="$lock_wl"
+        return 0
+    done
+    return 1
+}
+
+verify_child_session() {
+    pid_alive "$session_pid" || {
+        echo "Processus compositeur de test arrêté avant validation." >&2
+        exit 2
+    }
+    [[ -n "$wayland" && "$wayland" != */* && "$wayland" != "." && "$wayland" != ".." && -S "$runtime_dir/$wayland" ]] || {
+        echo "Socket Wayland de la session de test introuvable dans $runtime_dir : arrêt." >&2
+        exit 2
+    }
+    if [[ "$compositor" == sway ]]; then
+        [[ "$SWAYSOCK" == "$runtime_dir/sway-ipc.$UID.$session_pid.sock" && -S "$SWAYSOCK" ]] || {
+            echo "Socket IPC Sway de test invalide : arrêt." >&2
+            exit 2
+        }
+        local init_outs
+        init_outs="$(c_outs)" || { echo "Lecture des sorties Sway impossible : arrêt." >&2; exit 2; }
+        jq -e 'length >= 3 and all(.[]; .name | startswith("HEADLESS-"))' <<<"$init_outs" >/dev/null || {
+            echo "Sorties Sway inattendues (session non isolée ?) : $init_outs" >&2
+            exit 2
+        }
+    else
+        [[ -n "$instance" && "$instance" != */* && "$instance" != "." && "$instance" != ".." && "$instance" != "$parent_hypr_sig" ]] || {
+            echo "Identifiant d'instance Hyprland invalide : arrêt." >&2
+            exit 2
+        }
+        [[ -S "$runtime_dir/hypr/$instance/.socket.sock" && -S "$runtime_dir/hypr/$instance/.socket2.sock" ]] || {
+            echo "Sockets IPC Hyprland absentes pour $instance : arrêt." >&2
+            exit 2
+        }
+        h instances -j | jq -e --arg i "$instance" --arg w "$wayland" --argjson p "$session_pid" \
+            'any(.instance == $i and .pid == $p and .wl_socket == $w)' >/dev/null || {
+            echo "Identité Hyprland non confirmée pour PID $session_pid ($instance / $wayland) : arrêt." >&2
+            exit 2
+        }
+        local init_mons
+        init_mons="$(h monitors all -j)" || { echo "Lecture des écrans Hyprland impossible : arrêt." >&2; exit 2; }
+        jq -e 'all(.[]; .name | test("^(WAYLAND|HEADLESS|FALLBACK)"))' <<<"$init_mons" >/dev/null || {
+            echo "Écrans Hyprland physiques détectés (session non isolée ?) : $init_mons" >&2
+            exit 2
+        }
+    fi
+}
+
+create_service_stubs() {
+    local bin="$work/bin" cmd
+    mkdir -p "$bin" "$work/empty-sys"
+    for cmd in nordvpn systemctl brightnessctl rfkill nmcli bluetoothctl udisksctl wpctl pw-dump \
+        pkexec tailscale zerotier-cli openconnect secret-tool busctl nvidia-smi intel_gpu_top; do
+        printf '#!/bin/sh\nexit 1\n' > "$bin/$cmd"
+        chmod 755 "$bin/$cmd"
+    done
+    printf '#!/bin/sh\nexit 2\n' > "$bin/checkupdates"
+    chmod 755 "$bin/checkupdates"
+    for cmd in notify-send xdg-open wl-copy; do
+        printf '#!/bin/sh\nexit 0\n' > "$bin/$cmd"
+        chmod 755 "$bin/$cmd"
+    done
+    for cmd in systemd-inhibit gammastep hyprsunset; do
+        printf '#!/bin/sh\nexec sleep 3600\n' > "$bin/$cmd"
+        chmod 755 "$bin/$cmd"
+    done
+    printf '#!/bin/sh\n[ "${1:-}" = monitor ] && exec sleep 3600\nexit 1\n' > "$bin/gdbus"
+    chmod 755 "$bin/gdbus"
+}
+
 # --- Session isolée -------------------------------------------------------------------------------------
 if [[ "$compositor" == sway ]]; then
     printf 'xwayland disable\nswaybg_command -\n' >"$work/sway.conf"
-    env -u SWAYSOCK -u I3SOCK -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+    (exec setsid env -u SWAYSOCK -u I3SOCK -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+        -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SESSION_BUS_PID -u DBUS_SESSION_BUS_WINDOWID -u DBUS_SYSTEM_BUS_ADDRESS \
+        -u QS_LOCK_STATE -u QS_IDLE_SOCKET -u QS_DESKTOP_HOME -u QS_GREETER_DIR \
+        XDG_RUNTIME_DIR="$runtime_dir" \
         WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=3 WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-        sway -c "$work/sway.conf" >"$work/session.log" 2>&1 &
+        sway -c "$work/sway.conf" >"$work/session.log" 2>&1) &
     session_pid=$!
     # Les deux variables : swaymsg et Quickshell.I3 lisent I3SOCK en priorité ; sans elle, ils parleraient à ta session.
-    export SWAYSOCK="$XDG_RUNTIME_DIR/sway-ipc.$UID.$session_pid.sock"
+    export SWAYSOCK="$runtime_dir/sway-ipc.$UID.$session_pid.sock"
     export I3SOCK="$SWAYSOCK"
-    for _ in $(seq 1 50); do [[ -S "$SWAYSOCK" ]] && break; sleep 0.1; done
-    [[ -S "$SWAYSOCK" ]] || { echo "La session Sway de test n'a pas démarré :" >&2; cat "$work/session.log" >&2; exit 2; }
+    for _ in $(seq 1 50); do
+        [[ -S "$SWAYSOCK" ]] && break
+        pid_alive "$session_pid" || break
+        sleep 0.1
+    done
+    if ! pid_alive "$session_pid" || [[ ! -S "$SWAYSOCK" ]]; then
+        echo "La session Sway de test n'a pas démarré :" >&2
+        cat "$work/session.log" >&2
+        exit 2
+    fi
     # Socket Wayland de la session de test (Sway le donne aux programmes qu'il lance).
-    swaymsg "exec echo \$WAYLAND_DISPLAY > $work/wayland" >/dev/null
-    for _ in $(seq 1 50); do [[ -s "$work/wayland" ]] && break; sleep 0.1; done
-    wayland="$(cat "$work/wayland")"
-    session_env=(-u QS_LOCK_STATE -u HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK="$SWAYSOCK" I3SOCK="$SWAYSOCK")
+    swaymsg "exec echo \$WAYLAND_DISPLAY > $(printf '%q' "$work/wayland")" >/dev/null
+    for _ in $(seq 1 50); do
+        [[ -s "$work/wayland" ]] && break
+        pid_alive "$session_pid" || break
+        sleep 0.1
+    done
+    wayland="$(tr -d '\r\n' < "$work/wayland" 2>/dev/null || true)"
+    verify_child_session
+    session_env=(-u QS_LOCK_STATE -u QS_IDLE_SOCKET -u QS_DESKTOP_HOME -u QS_GREETER_DIR
+        -u HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK="$SWAYSOCK" I3SOCK="$SWAYSOCK")
 else
     # no_warps : comme ta config. Sinon, chaque focus d'écran du placement déplace le pointeur, et `follow_mouse` rend ensuite le
     # focus à l'écran sous lui : le focus finit sur le dernier écran visé.
@@ -168,60 +351,94 @@ else
         '  ecosystem = { no_update_news = true, no_donation_nag = true }, animations = { enabled = false },' \
         '  cursor = { no_warps = true } })' \
         'hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })' >"$work/hyprland.lua"
-    known="$(ls "$XDG_RUNTIME_DIR/hypr" | sort)"
-    env -u HYPRLAND_INSTANCE_SIGNATURE -u SWAYSOCK -u I3SOCK -u DISPLAY Hyprland -c "$work/hyprland.lua" >"$work/session.log" 2>&1 &
+    (exec setsid env -u HYPRLAND_INSTANCE_SIGNATURE -u SWAYSOCK -u I3SOCK -u WAYLAND_SOCKET -u DISPLAY \
+        -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SESSION_BUS_PID -u DBUS_SESSION_BUS_WINDOWID -u DBUS_SYSTEM_BUS_ADDRESS \
+        -u QS_LOCK_STATE -u QS_IDLE_SOCKET -u QS_DESKTOP_HOME -u QS_GREETER_DIR \
+        XDG_RUNTIME_DIR="$runtime_dir" AQ_BACKEND=wayland WAYLAND_DISPLAY="$parent_wayland" \
+        Hyprland -c "$work/hyprland.lua" >"$work/session.log" 2>&1) &
     session_pid=$!
     instance=""
+    wayland=""
     for _ in $(seq 1 50); do
-        instance="$(comm -13 <(echo "$known") <(ls "$XDG_RUNTIME_DIR/hypr" | sort) | head -1)"
-        [[ -n "$instance" && -S "$XDG_RUNTIME_DIR/hypr/$instance/.socket.sock" ]] && break
+        find_hypr_instance "$session_pid" && break
+        pid_alive "$session_pid" || break
         sleep 0.2
     done
-    [[ -n "$instance" ]] || { echo "La session Hyprland de test n'a pas démarré :" >&2; cat "$work/session.log" >&2; exit 2; }
-    sleep 1
+    if [[ -z "$instance" ]]; then
+        echo "La session Hyprland de test n'a pas démarré :" >&2
+        cat "$work/session.log" >&2
+        exit 2
+    fi
+    verify_child_session
     # Fenêtre du Hyprland imbriqué rangée dans un espace spécial caché de ta session, sans changer ton focus : un mouvement de
     # souris au-dessus lui envoyait des événements de pointeur, et `follow_mouse` changeait le focus en plein test (échecs
     # aléatoires pendant que tu travaillais). Elle disparaît avec la session de test.
-    window="$(hyprctl clients -j | jq -r --argjson p "$session_pid" '.[] | select(.pid == $p) | .address' | head -1)"
-    [[ -n "$window" ]] && hyprctl dispatch "hl.dsp.window.move({ window = \"address:$window\", workspace = \"special:qs-test\", follow = false })" >/dev/null
-    wayland="$(h instances -j | jq -r --arg i "$instance" '.[] | select(.instance == $i) | .wl_socket')"
+    window=""
+    for _ in $(seq 1 10); do
+        window="$(parent_hyprctl clients -j 2>/dev/null | jq -r --argjson p "$session_pid" '.[] | select(.pid == $p) | .address' | head -1 || true)"
+        [[ -n "$window" ]] && break
+        sleep 0.1
+    done
+    [[ "$window" =~ ^0x[0-9a-fA-F]+$ ]] && { parent_hyprctl dispatch "hl.dsp.window.move({ window = \"address:$window\", workspace = \"special:qs-test\", follow = false })" >/dev/null || true; }
     for _ in 1 2 3; do c_create_output; done
     sleep 0.5
     h eval 'hl.monitor({ output = "WAYLAND-1", disabled = true })' >/dev/null
     sleep 0.5
-    session_env=(-u QS_LOCK_STATE -u SWAYSOCK -u I3SOCK HYPRLAND_INSTANCE_SIGNATURE="$instance")
+    session_env=(-u QS_LOCK_STATE -u QS_IDLE_SOCKET -u QS_DESKTOP_HOME -u QS_GREETER_DIR
+        -u SWAYSOCK -u I3SOCK HYPRLAND_INSTANCE_SIGNATURE="$instance")
 fi
-# Sans lui, Quickshell retomberait sur wayland-0, peut-être ta session.
-[[ -n "$wayland" ]] || { echo "Socket Wayland de la session de test introuvable : arrêt." >&2; exit 2; }
 
-# Disposition du bureau de référence.
+# Disposition du bureau de référence : garde-fou avant toute modification de sortie.
 mapfile -t outputs < <(output_names)
+if [[ ${#outputs[@]} -ne 3 ]]; then
+    echo "Nombre de sorties de test inattendu (${#outputs[@]}) : ${outputs[*]}" >&2
+    exit 2
+fi
+for out_name in "${outputs[@]}"; do
+    if [[ "$out_name" != HEADLESS-* ]]; then
+        echo "Sortie non isolée détectée ($out_name) : arrêt avant toute modification." >&2
+        exit 2
+    fi
+done
 c_set_output "${outputs[0]}" 3840x2160 1.5 0x0
 c_set_output "${outputs[1]}" 3440x1440 1 2560x0
 c_set_output "${outputs[2]}" 3840x2160 1.5 6000x0
 sleep 0.5
 
 # Quickshell sur cette session, avec son propre bus de session (notifications, tray, lecteurs : rien n'atteint les tiens)
-# et ni montage automatique ni reconnexion Bluetooth automatique (QS_TEST : le bus système, lui, est le vrai). État à part
-# (XDG_STATE_HOME) : les fichiers d'état de ton instance (historique du lanceur, fond, veilleuse…) ne sont ni lus ni écrits.
+# et commandes matérielles/services simulées (ni NordVPN, ni logind, ni rétroéclairage, ni gamma réel).
+# État à part (XDG_STATE_HOME) : les fichiers d'état de ton instance ne sont ni lus ni écrits.
 # Sans gvfs : un second gvfsd lancé sur ce bus casserait le montage /run/user/$UID/gvfs de ta session (vu le 2026-10-26).
 # Groupe de processus à lui (setsid, sans fork : son PID est $bus_pid), arrêté en entier à la fin.
 # Cache : celui de cette config Quickshell seul est à part (copies de fonds, vignettes : by-shell) ; les autres (polices, shaders de
 # Qt et du pilote) sont les tiens, en lien, pour ne pas tout reconstruire.
+create_service_stubs
 cache="${XDG_CACHE_HOME:-$HOME/.cache}"
 mkdir -p "$work/cache/quickshell"
 for d in "$cache"/* "$cache"/quickshell/*; do
     [[ -e "$d" && "${d##*/}" != quickshell && "${d##*/}" != by-shell && "${d##*/}" != crashes ]] || continue   # glob vide : ignoré
     if [[ "$d" == "$cache"/quickshell/* ]]; then ln -s "$d" "$work/cache/quickshell/"; else ln -s "$d" "$work/cache/"; fi
 done
-(cd "$repo" && exec setsid env "${session_env[@]}" WAYLAND_DISPLAY="$wayland" \
-    QS_TEST=1 XDG_STATE_HOME="$work/state" XDG_CACHE_HOME="$work/cache" GIO_USE_VFS=local GVFS_DISABLE_FUSE=1 \
+(cd "$repo" && exec setsid env "${session_env[@]}" \
+    XDG_RUNTIME_DIR="$runtime_dir" WAYLAND_DISPLAY="$wayland" QT_QPA_PLATFORM=wayland GDK_BACKEND=wayland \
+    QS_TEST=1 QS_SYSFS_ROOT="$work/empty-sys" \
+    XDG_STATE_HOME="$work/state" XDG_CACHE_HOME="$work/cache" \
+    GIO_USE_VFS=local GVFS_DISABLE_FUSE=1 PATH="$work/bin:$PATH" \
     dbus-run-session -- qs -p "$repo" >"$work/qs.log" 2>&1) &
 bus_pid=$!
 # Quickshell est l'enfant de dbus-run-session : c'est son PID que `qs ipc --pid` attend.
-for _ in $(seq 1 50); do qs_pid="$(pgrep -P "$bus_pid" -x qs || true)"; [[ -n "$qs_pid" ]] && break; sleep 0.1; done
+for _ in $(seq 1 50); do
+    qs_pid="$(pgrep -P "$bus_pid" -x qs || true)"
+    [[ -n "$qs_pid" ]] && break
+    pid_alive "$bus_pid" || break
+    sleep 0.1
+done
 [[ -n "$qs_pid" ]] || { echo "Quickshell n'a pas démarré :" >&2; cat "$work/qs.log" >&2; exit 2; }
-for _ in $(seq 1 50); do qs ipc --pid "$qs_pid" call outputs blocks >/dev/null 2>&1 && break; sleep 0.2; done
+for _ in $(seq 1 50); do
+    qs ipc --pid "$qs_pid" call outputs blocks >/dev/null 2>&1 && break
+    pid_alive "$qs_pid" || break
+    sleep 0.2
+done
 qs ipc --pid "$qs_pid" call outputs blocks >/dev/null 2>&1 || { echo "Quickshell n'a pas démarré :" >&2; cat "$work/qs.log" >&2; exit 2; }
 # Garde-fou : l'instance de test doit voir les écrans de la session de test, pas ceux de ta session.
 for _ in $(seq 1 25); do
@@ -574,7 +791,7 @@ c_move_window "$h3_ws" "$h3_ws"
 sleep 1
 c_unplug "$h3"
 check "$h3 focalisé débranché, espace $h3_ws conservé" "$initial_expected" "$h3_ws" skip
-if kill -0 "$qs_pid" 2>/dev/null; then
+if pid_alive "$qs_pid"; then
     echo "OK    Quickshell toujours là"
 else
     echo "ÉCHEC Quickshell a planté"

@@ -15,10 +15,89 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 VERBOSE = "-v" in sys.argv
 failures = []
+
+STRIPPED_ENV_PREFIXES = (
+    "XDG_", "DBUS_", "SWAYSOCK", "I3SOCK", "HYPRLAND", "WAYLAND", "DISPLAY",
+    "CODEX_", "CLAUDE_", "QS_", "GIT_", "DCONF_", "GH_", "SSH_", "SUDO_", "PKEXEC_",
+)
+STRIPPED_ENV_VARS = {
+    "CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "GNUPGHOME",
+    "GTK_RC_FILES", "GTK2_RC_FILES", "XAUTHORITY", "ZDOTDIR",
+    "INPUTRC", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONPATH", "PYTHONHOME",
+    "BASH_ENV", "ENV", "GSETTINGS_BACKEND", "GITHUB_TOKEN",
+}
+
+
+def clean_git_env(base_env=None):
+    """Environnement Git isolé : aucune configuration globale, système ni surcharge héritée."""
+    source = os.environ if base_env is None else base_env
+    env = {k: v for k, v in source.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+def install_cli_stubs(bindir, has_chromium=None):
+    """Commandes factices dans le PATH du banc : présence déterministe, aucune exécution réelle."""
+    bindir.mkdir(parents=True, exist_ok=True)
+    # Présence déterministe : l'installateur teste leur présence sans jamais les exécuter.
+    for tool in ("spotify-launcher", "claude", "codex"):
+        stub = bindir / tool
+        stub.write_text("#!/bin/sh\nexit 99\n")
+        stub.chmod(0o755)
+    # Chromium factice si le vrai est là : lancé par l'import de nightTab et Stylus, il écrirait un profil complet dans le
+    # dossier jetable (l'import est testé à part, scripts/extension-import.py sur une copie de profil).
+    if has_chromium is None:
+        has_chromium = shutil.which("chromium") is not None
+    if has_chromium:
+        stub = bindir / "chromium"
+        stub.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "Chromium 0.0.0.0" && exit 0\nexit 1\n')
+        stub.chmod(0o755)
+    # gh factice : compte GitHub connecté, adresse privée (identité Git : identifiant + adresse noreply).
+    gh = bindir / "gh"
+    gh.write_text('#!/bin/sh\n[ "$1 $2" = "api user" ] && printf \'test-login\\t42\\t\\n\' && exit 0\nexit 1\n')
+    gh.chmod(0o755)
+
+
+def build_test_env(base_env, *, tmp, home, run, bindir, icons, wallpapers_repo, dm_repo):
+    """Construit un environnement isolé dans l'arborescence temporaire, avec la seule exception de cache QS_TEST_CACHE."""
+    qs_cache = base_env.get("QS_TEST_CACHE")
+    cache = pathlib.Path(qs_cache).resolve() if qs_cache else (tmp / "cache")
+    env = {
+        k: v for k, v in base_env.items()
+        if k not in STRIPPED_ENV_VARS and not k.startswith(STRIPPED_ENV_PREFIXES)
+    }
+    base_path = env.get("PATH", "")
+    env["PATH"] = f"{bindir}:{base_path}" if base_path else str(bindir)
+    # Aucun GVFS sur le bus privé : gvfsd-fuse peut garder les tubes de sortie ouverts après dbus-run-session.
+    env.update(
+        GIO_USE_VFS="local",
+        GVFS_DISABLE_FUSE="1",
+        HOME=str(home),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local/share"),
+        XDG_STATE_HOME=str(home / ".local/state"),
+        XDG_CACHE_HOME=str(cache),
+        XDG_RUNTIME_DIR=str(run),
+        CODEX_HOME=str(home / ".codex"),
+        CLAUDE_CONFIG_DIR=str(home / ".claude"),
+        QS_DM_DIR=str(home / "DigitalMicrograph"),
+        GIT_CONFIG_GLOBAL=str(home / ".gitconfig"),
+        GIT_CONFIG_SYSTEM="/dev/null",
+        GIT_CONFIG_NOSYSTEM="1",
+        GH_CONFIG_DIR=str(home / ".config/gh"),
+        GNUPGHOME=str(home / ".gnupg"),
+        LANG="C.UTF-8",
+        QS_INSTALL_ASSUME_CLOSED="1",
+        QS_PAPIRUS_DIR=str(icons / "Papirus"),
+        QS_WALLPAPERS_REPO=str(wallpapers_repo),
+        QS_DM_REPO=str(dm_repo),
+    )
+    return env
 
 
 def check(cond, what):
@@ -94,8 +173,14 @@ def git_repo(path, name):
     """Petit dépôt git local (un fichier, un commit) : remplace un dépôt GitHub cloné par install.sh."""
     path.mkdir(parents=True)
     (path / name).write_text(name + "\n")
-    for cmd in (["init", "-q"], ["add", "."], ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "init"]):
-        subprocess.run(["git", "-C", str(path), *cmd], check=True, capture_output=True)
+    git_env = clean_git_env()
+    git_env.update(HOME=str(path.parent), XDG_CONFIG_HOME=str(path.parent / ".config"))
+    for cmd in (
+        ["init", "-q"],
+        ["-c", "core.excludesFile=/dev/null", "-c", "core.attributesFile=/dev/null", "add", "."],
+        ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "init"],
+    ):
+        subprocess.run(["git", "-C", str(path), *cmd], check=True, capture_output=True, env=git_env)
     return str(path)
 
 
@@ -164,6 +249,7 @@ def main():
         shutil.copytree(REPO, repo, symlinks=True, ignore=shutil.ignore_patterns(".git", ".shots", "__pycache__"))
         host_json = repo / "hosts" / (pathlib.Path("/proc/sys/kernel/hostname").read_text().strip() + ".json")
         host_config = json.loads(host_json.read_text()) if host_json.exists() else {}
+        host_config.pop("wallpapersDir", None)
         host_config["windows11"] = {"uri": "qemu:///system", "domain": "win11"}
         host_json.write_text(json.dumps(host_config))
         (repo / "dotfiles/mpv/host.conf").unlink(missing_ok=True)
@@ -214,28 +300,20 @@ def main():
         (home / "Public/partage.txt").write_text("à garder\n")
         icons = tmp / "system-icons"
         icon_dirs = fake_papirus(icons)
-        cache = pathlib.Path(os.environ.get("QS_TEST_CACHE", tmp / "cache"))
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "DBUS_", "SWAYSOCK", "I3SOCK", "HYPRLAND", "WAYLAND", "DISPLAY"))}
-        # Chromium factice si le vrai est là : lancé par l'import de nightTab et Stylus, il écrirait un profil complet dans le
-        # dossier jetable (l'import est testé à part, scripts/extension-import.py sur une copie de profil).
-        (tmp / "bin").mkdir()
-        # Présence déterministe du lanceur ; l'installateur ne doit pas l'exécuter.
-        (tmp / "bin/spotify-launcher").write_text('#!/bin/sh\nexit 99\n')
-        (tmp / "bin/spotify-launcher").chmod(0o755)
-        if shutil.which("chromium"):
-            (tmp / "bin/chromium").write_text('#!/bin/sh\n[ "$1" = --version ] && echo "Chromium 0.0.0.0" && exit 0\nexit 1\n')
-            (tmp / "bin/chromium").chmod(0o755)
-        # gh factice : compte GitHub connecté, adresse privée (identité Git : identifiant + adresse noreply).
-        (tmp / "bin/gh").write_text('#!/bin/sh\n[ "$1 $2" = "api user" ] && printf \'test-login\\t42\\t\\n\' && exit 0\nexit 1\n')
-        (tmp / "bin/gh").chmod(0o755)
-        env["PATH"] = f"{tmp / 'bin'}:{env['PATH']}"
+        has_chromium = shutil.which("chromium") is not None
+        install_cli_stubs(tmp / "bin", has_chromium=has_chromium)
+        env = build_test_env(
+            os.environ,
+            tmp=tmp,
+            home=home,
+            run=run,
+            bindir=tmp / "bin",
+            icons=icons,
+            wallpapers_repo=git_repo(tmp / "src/wallpapers", "fond.png"),
+            dm_repo=git_repo(tmp / "src/gms", "install-all.sh"),
+        )
         # Import raté exprès (Chromium factice) : retenté à chaque passage, hors du test « sans changement ».
-        IMPORTS = ("+ nightTab : ", "+ Stylus : ") if shutil.which("chromium") else ()
-        # Aucun GVFS sur le bus privé : gvfsd-fuse peut garder les tubes de sortie ouverts après dbus-run-session.
-        env.update(GIO_USE_VFS="local", GVFS_DISABLE_FUSE="1")
-        env.update(HOME=str(home), XDG_RUNTIME_DIR=str(run), XDG_CACHE_HOME=str(cache), LANG="C.UTF-8", QS_INSTALL_ASSUME_CLOSED="1",
-                   QS_PAPIRUS_DIR=str(icons / "Papirus"), QS_WALLPAPERS_REPO=git_repo(tmp / "src/wallpapers", "fond.png"),
-                   QS_DM_REPO=git_repo(tmp / "src/gms", "install-all.sh"))
+        IMPORTS = ("+ nightTab : ", "+ Stylus : ") if has_chromium else ()
 
         test_laptop_packages(repo, tmp, env)
 
@@ -265,9 +343,9 @@ def main():
         # Arch minimal (archinstall, profil « minimal ») : pas encore de python3, installé à l'étape 1.
         nopy = tmp / "bin-nopython"
         nopy.mkdir()
-        for d in os.environ["PATH"].split(":"):
+        for d in env["PATH"].split(":"):
             for exe in (pathlib.Path(d).iterdir() if pathlib.Path(d).is_dir() else []):
-                if not exe.name.startswith("python") and not (nopy / exe.name).exists():
+                if not exe.name.startswith("python") and not os.path.lexists(nopy / exe.name):
                     (nopy / exe.name).symlink_to(exe)
         host_saved = host_json.read_text() if host_json.exists() else None
         host_json.write_text('{\n  "profile": "travail"\n}\n')
@@ -288,12 +366,12 @@ def main():
                   f"simulation système, jeux : rien de Plymouth (code {r.returncode})")
         # plymouth-setup.sh lui-même, depuis le dépôt (git archive), sur un hôte GRUB : install.sh avale ses échecs (sub).
         # Code 3 : hôte non pris en charge (pas de GRUB, pas de mkinitcpio), test sans objet.
-        r = subprocess.run([str(REPO / "scripts/plymouth-setup.sh"), "--dry-run", "install"], capture_output=True, text=True)
+        r = subprocess.run([str(REPO / "scripts/plymouth-setup.sh"), "--dry-run", "install"], capture_output=True, text=True, env=env)
         if r.returncode != 3:
             check(r.returncode == 0 and "Écran de démarrage Core Lab au prochain démarrage" in r.stdout
                   and ("+ mkinitcpio -P" in r.stdout or "= hook plymouth" in r.stdout),
                   f"plymouth-setup.sh --dry-run install (code {r.returncode}) {r.stderr.strip()[-300:]}")
-            r = subprocess.run([str(REPO / "scripts/plymouth-setup.sh"), "--dry-run", "uninstall"], capture_output=True, text=True)
+            r = subprocess.run([str(REPO / "scripts/plymouth-setup.sh"), "--dry-run", "uninstall"], capture_output=True, text=True, env=env)
             check(r.returncode == 0, f"plymouth-setup.sh --dry-run uninstall (code {r.returncode}) {r.stderr.strip()[-300:]}")
         # Tunnel OpenConnect du panneau VPN (étape système, simulée) : prévu si openconnect est installé, sinon rien.
         has_oc = shutil.which("openconnect") is not None
@@ -325,7 +403,6 @@ def main():
         desktop = home / ".local/share/applications/qs-windows11.desktop"
         check(desktop.is_file() and "Name=Windows 11" in desktop.read_text(), "Windows 11 : entrée native installée")
         cfg = home / ".config"
-        import tomllib
         spotify = cfg / "spotify-launcher.conf"
         spotify_config = tomllib.loads(spotify.read_text())["spotify"]
         audio_policy = cfg / "wireplumber/wireplumber.conf.d/55-playback-follow-default.conf"
@@ -355,7 +432,7 @@ def main():
         check(json.loads(host_json.read_text()).get("profile") == "jeux", "config machine : profil jeux (--profil)")
         check(not (home / "DigitalMicrograph").exists(), "profil jeux : dépôt de DigitalMicrograph non cloné")
         check(os.readlink(cfg / "quickshell/desktop") == str(repo), "lien quickshell/desktop")
-        ident = [subprocess.run(["git", "config", "--file", str(home / ".gitconfig"), k], capture_output=True, text=True).stdout.strip()
+        ident = [subprocess.run(["git", "config", "--file", str(home / ".gitconfig"), k], capture_output=True, text=True, env=env).stdout.strip()
                  for k in ("user.name", "user.email")]
         check(ident == ["test-login", "42+test-login@users.noreply.github.com"], f"identité Git prise du compte gh {ident}")
         check(os.readlink(cfg / "mpv") == str(repo / "dotfiles/mpv"), "lien mpv")
@@ -421,27 +498,24 @@ def main():
               "docx : LibreOffice reste l'application par défaut")
         gs = home / ".local/share/applications/gammastep-indicator.desktop"
         check(gs.is_symlink() and "NoDisplay=true" in gs.read_text(), "lanceur : Gammastep Indicator masqué")
-        # Barres d'état (réglées seulement si l'application est installée sur la machine de test).
-        if shutil.which("claude"):
-            text = (home / ".claude/settings.json").read_text()
-            cs = json.loads(text)
-            line = home / ".claude/statusline-command.sh"
-            check(cs.get("note") == "réglage à garder" and cs.get("statusLine") == {"type": "command", "command": f"bash {line}"}
-                  and text.startswith('{\n  "') and text.endswith("}\n") and "réglage" in text
-                  and os.readlink(line) == str(repo / "dotfiles/claude/statusline-command.sh"),
-                  "Claude Code : barre d'état déclarée, script lié, autres réglages et mise en forme gardés")
-            payload = {"model": {"display_name": "Opus"}, "context_window": {"context_window_size": 200000, "used_percentage": 25,
-                       "current_usage": {"input_tokens": 50000}}, "rate_limits": {"five_hour": {"used_percentage": 12, "resets_at": 1700000000},
-                       "seven_day": {"used_percentage": 90, "resets_at": 1700000000}}}
-            out = subprocess.run(["bash", str(line)], input=json.dumps(payload), capture_output=True, text=True, env=env).stdout
-            check(out.startswith("Opus | [####------------] | 25% | 50k / 200k | ") and "5h 12%" in out and "Sem 90%" in out,
-                  f"Claude Code : barre d'état affichée {out!r}")
-        if shutil.which("codex"):
-            import tomllib
-            ct = tomllib.loads((home / ".codex/config.toml").read_text())
-            check(ct.get("model") == "gpt-5" and ct["tui"].get("screen_reader_detection_done") is True
-                  and ct["tui"].get("status_line", [""])[0] == "model-with-reasoning" and len(ct["tui"]["status_line"]) == 7
-                  and ct["tui"]["model_availability_nux"] == {"gpt-5": 4}, "Codex : barre d'état réglée, autres réglages gardés")
+        # Barres d'état (simulées dans le PATH du banc, vérifiées indépendamment de la machine).
+        text = (home / ".claude/settings.json").read_text()
+        cs = json.loads(text)
+        line = home / ".claude/statusline-command.sh"
+        check(cs.get("note") == "réglage à garder" and cs.get("statusLine") == {"type": "command", "command": f"bash {line}"}
+              and text.startswith('{\n  "') and text.endswith("}\n") and "réglage" in text
+              and os.readlink(line) == str(repo / "dotfiles/claude/statusline-command.sh"),
+              "Claude Code : barre d'état déclarée, script lié, autres réglages et mise en forme gardés")
+        payload = {"model": {"display_name": "Opus"}, "context_window": {"context_window_size": 200000, "used_percentage": 25,
+                   "current_usage": {"input_tokens": 50000}}, "rate_limits": {"five_hour": {"used_percentage": 12, "resets_at": 1700000000},
+                   "seven_day": {"used_percentage": 90, "resets_at": 1700000000}}}
+        out = subprocess.run(["bash", str(line)], input=json.dumps(payload), capture_output=True, text=True, env=env).stdout
+        check(out.startswith("Opus | [####------------] | 25% | 50k / 200k | ") and "5h 12%" in out and "Sem 90%" in out,
+              f"Claude Code : barre d'état affichée {out!r}")
+        ct = tomllib.loads((home / ".codex/config.toml").read_text())
+        check(ct.get("model") == "gpt-5" and ct["tui"].get("screen_reader_detection_done") is True
+              and ct["tui"].get("status_line", [""])[0] == "model-with-reasoning" and len(ct["tui"]["status_line"]) == 7
+              and ct["tui"]["model_availability_nux"] == {"gpt-5": 4}, "Codex : barre d'état réglée, autres réglages gardés")
 
         r = install()
         deluge = (cfg / "deluge/gtk3ui.conf").read_text()
@@ -529,6 +603,26 @@ step_spotify
         check(r.returncode == 0 and not spotify.is_symlink() and spotify.read_text() == spotify_original
               and not list(cfg.glob("spotify-launcher.conf.bak-*")),
               "Spotify : lanceur absent, configuration conservée")
+
+        # Exercer ai_statuslines avec Claude Code et Codex absents, même s'ils sont installés sur l'hôte.
+        claude_before = (home / ".claude/settings.json").read_text()
+        codex_before = (home / ".codex/config.toml").read_text()
+        command = '''
+command() {
+    if [[ "$1" == -v && ( "${2:-}" == claude || "${2:-}" == codex ) ]]; then return 1; fi
+    builtin command "$@"
+}
+ai_statuslines
+'''
+        r = subprocess.run(["bash", "-c", prefix + command, str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=env, capture_output=True, text=True)
+        check(r.returncode == 0
+              and "- Claude Code absent : barre d'état non réglée" in r.stdout
+              and "- Codex absent : barre d'état non réglée" in r.stdout
+              and not (home / ".claude/statusline-command.sh").exists()
+              and (home / ".claude/settings.json").read_text() == claude_before
+              and (home / ".codex/config.toml").read_text() == codex_before,
+              "Claude Code et Codex absents : réglages existants conservés")
 
         # Multiroom distant (hosts/multiroom-server.local) : simulation, écriture, idempotence, retrait, rejet invalide.
         mt_src = repo / "hosts/multiroom-server.local"

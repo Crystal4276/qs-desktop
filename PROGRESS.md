@@ -10,6 +10,24 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Bancs de test : isolation de `test-install.py` et `test-outputs.sh` (2026-12-19)
+
+- Constats reproduits sur copie isolée avant correction :
+  - `scripts/test-install.py` héritait de `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `QS_DM_DIR` et `GIT_CONFIG_GLOBAL`, pouvant écrire ou cloner dans un compte extérieur au `HOME` jetable, et sautait les vérifications Claude Code / Codex si ces outils manquaient sur l'hôte.
+  - `scripts/test-outputs.sh` partageait le `XDG_RUNTIME_DIR` parent, sélectionnait une instance Hyprland concurrente par différence de répertoire (`comm -13 | head -1`) avant validation des sockets, pouvait supprimer un répertoire désigné par une variable `instance` héritée au nettoyage, n'effaçait pas `QS_IDLE_SOCKET` / `DBUS_*` et ne simulait pas les commandes matérielles ou services système côté Quickshell.
+- Correctifs :
+  - `scripts/test-install.py` : `build_test_env()`, `clean_git_env()` et `install_cli_stubs()` neutralisent les variables de redirection (`CODEX_*`, `CLAUDE_*`, `QS_*`, `GIT_*`, `XDG_*`, `DCONF_*`, `GH_*`, `SSH_*`, `SUDO_*`, `PKEXEC_*`, `PYTHONPATH`/`BASH_ENV`/`GSETTINGS_BACKEND`), définissent explicitement toutes les destinations modifiables dans l'arborescence temporaire (seule exception de cache conservée : `QS_TEST_CACHE`), retirent `wallpapersDir` de la copie de config machine, simulent `claude` et `codex` dans le `PATH` du banc et vérifient inconditionnellement les branches présentes et absentes.
+  - `scripts/test-outputs.sh` : `XDG_RUNTIME_DIR` privé court (`0700`, compatible limite 108 octets `AF_UNIX`), adresse absolue du serveur Wayland parent conservée séparément pour Hyprland imbriqué, identification de l'enfant par PID + `hyprland.lock` + sockets vérifiées (`verify_child_session`, garde-fou anti-écrans physiques avant toute commande modifiant les sorties), initialisation explicite de toutes les variables de nettoyage, pièges `INT`/`TERM` non ré-entrants + arrêt de groupe de processus avec contrôle anti-zombie (`pid_alive`/`kill_group`), neutralisation des variables de verrouillage/veille/D-Bus et simulation des commandes matérielles/services dans le `PATH` de Quickshell.
+  - `scripts/test-bench-isolation.py` : suite de régression isolée (8 tests : 5 scénarios installateur contre compte témoin empoisonné, exception `QS_TEST_CACHE`, variables héritées + survie PID tiers, sockets absentes, écrans physiques, instance Hyprland concurrente, isolation Sway/stubs, démarrages interrompus `SIGTERM`/`SIGINT`).
+- Revue de code indépendante (`code-reviewer`, 2 passes) : passe 1 (1 bloquant dans l'ordre du `finally:` du test d'interruption, 4 importants : `DBUS_*`/`WAYLAND_SOCKET`, ré-entrance `cleanup()`, `wallpapersDir`/`PYTHONPATH`/`BASH_ENV`, `pid_alive` anti-zombie, et 4 mineurs) → tous corrigés ; passe 2 : **APPROVE** (0 bloquant, 0 important, 0 mineur).
+- Vérifié :
+  - `bash -n scripts/test-outputs.sh`, `python3 -m py_compile scripts/test-install.py scripts/test-bench-isolation.py` ;
+  - `python3 -W default scripts/test-bench-isolation.py -v` (**8/8 OK**, 0 avertissement) ;
+  - `python3 scripts/test-install.py` sous environnement empoisonné (**0 échec**, compte témoin strictement identique) ;
+  - `scripts/test-outputs.sh sway` (**0 échec**) et `scripts/test-outputs.sh hyprland` (**0 échec**), 0 nouvel avertissement QML ;
+  - tests voisins : `scripts/test-desktop-env.py` (**2/2 OK**), `scripts/test-browser-links.py` (**10/10 OK**), `scripts/test-ssh-desktop.py` (**PASS**) ;
+  - bureau réel inchangé (`PID 2107072`, 3 écrans et focus conservés, `ipc outputs blocks` OK, aucun processus ni répertoire temporaire résiduel).
+
 ## Vue d'ensemble : appui court uniquement sur Super (≤ 300 ms) (2026-12-19)
 
 - Ta demande : ne déclencher la vue d'ensemble (`overview toggle`) que sur un appui court intentionnel de `Super`, pour qu'un appui prolongé suivi d'un relâchement sans raccourci (hésitation) n'ouvre pas la vue.
