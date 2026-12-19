@@ -265,7 +265,7 @@ Panel {
 
         // --- Réseau courant ---
         WifiCard {
-            visible: Network.wifiUsable && network !== null
+            visible: root.visible && Network.wifiUsable && network !== null
             network: Network.currentWifi
             onPortalRequested: network => {
                 root.close();   // libérer le clavier exclusif avant d'ouvrir le navigateur

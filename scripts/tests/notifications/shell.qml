@@ -55,8 +55,25 @@ ShellRoot {
         function state(): string {
             const l=panel.testList,f=panel.frameItem;
             const rows=l.contentItem.children[0].children.filter(c=>c.entry!==undefined);
-            return JSON.stringify({count:Notifs.history.length,rows:rows.length,first:Notifs.history[0]?.summary,
-                firstRowSeen:rows.length>0?rows[0].entry.seen:null,seen:!Notifs.unseen,
+            function findHeader(o, text) {
+                if (!o) return null;
+                if (o.text === text && o.color !== undefined) return o;
+                const kids = o.children ?? [];
+                for (let j = 0; j < kids.length; j++) {
+                    const hit = findHeader(kids[j], text);
+                    if (hit) return hit;
+                }
+                return null;
+            }
+            let seenRows=0, unseenRows=0;
+            for (let i=0;i<rows.length;i++) {
+                const r=rows[i];
+                const hdr=findHeader(r, r.headerText);
+                if (r.entry.seen && hdr && hdr.color == Theme.panel.secondaryText) seenRows++;
+                else if (!r.entry.seen && hdr && hdr.color == Theme.panel.accent) unseenRows++;
+            }
+            return JSON.stringify({count:Notifs.history.length,rows:rows.length,seenRows:seenRows,unseenRows:unseenRows,
+                first:Notifs.history[0]?.summary,firstRowSeen:rows.length>0?rows[0].entry.seen:null,seen:!Notifs.unseen,
                 quiet:Notifs.quiet.length,popups:Notifs.popups.length,visible:panel.visible,width:f.width,height:f.height,max:f.maxHeight,outerY:f.children[0].contentY,
                 controlsY:panel.testControls.mapToItem(f,0,0).y,listHeight:l.height,content:l.contentHeight,y:l.contentY,
                 scrollbar:panel.testScrollbar.visible,focus:!!f.focusedItem});

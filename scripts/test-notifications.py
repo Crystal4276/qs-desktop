@@ -83,26 +83,40 @@ def test(work: Path, compositor: str, scale: float, shots: Path | None, height: 
 
         ipc("open")
         s_open = state()
-        assert s_open["count"] == 100 and s_open["rows"] == 100 and s_open["firstRowSeen"] is False, s_open
+        assert s_open["count"] == 100 and s_open["rows"] == 100 and s_open["unseenRows"] == 100 and s_open["seenRows"] == 0, s_open
 
-        # Close pinned -> markSeen updates history; reopening reflects seen=true on displayed rows.
+        # Close pinned -> markSeen updates history; pushing 5 new rows shifts all 95 older rows AND marks them seen.
         ipc("close")
         s_closed = state()
         assert not s_closed["visible"] and s_closed["seen"], s_closed
         ipc("push", 5)
         ipc("open")
         s_reopen = state()
-        assert s_reopen["count"] == 100 and s_reopen["rows"] == 100 and s_reopen["firstRowSeen"] is False, s_reopen
+        assert s_reopen["count"] == 100 and s_reopen["rows"] == 100, s_reopen
+        assert s_reopen["unseenRows"] == 5 and s_reopen["seenRows"] == 95, s_reopen
         ipc("close")
         ipc("open")
         s_seen = state()
-        assert s_seen["seen"] and s_seen["firstRowSeen"] is True, s_seen
+        assert s_seen["seen"] and s_seen["seenRows"] == 100 and s_seen["unseenRows"] == 0, s_seen
 
         # Clearing history while closed drops retained rows immediately.
         ipc("close")
         ipc("clear")
         s_cleared = state()
         assert s_cleared["count"] == 0 and s_cleared["rows"] == 0, s_cleared
+
+        # Sub-cap pure prefix shift (no tail eviction): 20 seen rows shifted by 5 new unseen rows.
+        ipc("fill", 20)
+        ipc("open")
+        s_sub0 = state()
+        assert s_sub0["rows"] == 20 and s_sub0["unseenRows"] == 20 and s_sub0["seenRows"] == 0, s_sub0
+        ipc("close")
+        ipc("push", 5)
+        ipc("open")
+        s_sub1 = state()
+        assert s_sub1["rows"] == 25 and s_sub1["unseenRows"] == 5 and s_sub1["seenRows"] == 20, s_sub1
+        ipc("close")
+        ipc("clear")
 
         ipc("open")
         ipc("fill", 1)
@@ -675,7 +689,8 @@ def test_shared_lazy_panels(work: Path, compositor: str) -> None:
         wait_for(lambda: state()["loaders"]["notifications"]["pinned"] and state()["loaders"]["notifications"]["screen"] == "HEADLESS-1",
                  "shortcut opened on HEADLESS-1", proc=shell)
         st_sc1 = state()
-        assert st_sc1["notifRows"] == 100 and st_sc1["counters"]["notifRowsCreated"] == 10 and st_sc1["firstRowSeen"] is False, st_sc1
+        assert st_sc1["notifRows"] == 100 and st_sc1["counters"]["notifRowsCreated"] == 10, st_sc1
+        assert st_sc1["unseenRows"] == 10 and st_sc1["seenRows"] == 90, st_sc1
         qs_ipc(pid, "notificationCentre", "toggle", env=env)
         wait_for(lambda: not state()["loaders"]["notifications"]["visible"], "shortcut closed from anywhere", proc=shell)
 
@@ -684,7 +699,7 @@ def test_shared_lazy_panels(work: Path, compositor: str) -> None:
         wait_for(lambda: state()["loaders"]["notifications"]["pinned"] and state()["loaders"]["notifications"]["screen"] == "HEADLESS-2",
                  "shortcut opened on HEADLESS-2", proc=shell)
         st_sc2 = state()
-        assert st_sc2["firstRowSeen"] is True and st_sc2["counters"]["notifPanelsCreated"] == 1, st_sc2
+        assert st_sc2["seenRows"] == 100 and st_sc2["unseenRows"] == 0 and st_sc2["counters"]["notifPanelsCreated"] == 1, st_sc2
         ipc("pressEscape", "notifications")
         wait_for(lambda: not state()["loaders"]["notifications"]["visible"], "Escape closed notifications panel", proc=shell)
 
@@ -692,13 +707,24 @@ def test_shared_lazy_panels(work: Path, compositor: str) -> None:
         ipc("clearNotifs")
         wait_for(lambda: state()["counters"]["notifRowsLive"] == 0, "clear while closed freed rows", proc=shell)
 
-        # 6. NetworkPanel: lazy load, shared across screens, releases WiredCard/others & 0 TrafficGraph updates when closed.
+        # 6. NetworkPanel: lazy load, shared across screens, releases WiredCard/others, stops WifiIcon sweep, & 0 TrafficGraph updates when closed.
+        ipc("setWifiConnecting", "true")
         ipc("togglePanel", "network", 0)
         wait_for(lambda: state()["loaders"]["network"]["pinned"] and state()["loaders"]["network"]["screen"] == "HEADLESS-1", "network open s0", proc=shell)
-        assert state()["counters"]["netPanelsCreated"] == 1 and state()["counters"]["wiredCardsLive"] == 1, state()
+        st_net_open = state()
+        assert st_net_open["counters"]["netPanelsCreated"] == 1 and st_net_open["counters"]["wiredCardsLive"] == 1, st_net_open
+        assert st_net_open["wifiCardVisible"] is True and st_net_open["wifiIconWindowShown"] is True, st_net_open
+        sweep_open_0 = st_net_open["wifiSweepTop"]
+        wait_for(lambda: state()["wifiSweepTop"] != sweep_open_0, "WifiIcon sweepTop animating while panel open", timeout=2, proc=shell)
         ipc("closePanel", "network")
         wait_for(lambda: not state()["loaders"]["network"]["visible"], "network closed", proc=shell)
-        assert state()["counters"]["wiredCardsLive"] == 0, state()
+        st_net_closed = state()
+        assert st_net_closed["counters"]["wiredCardsLive"] == 0, st_net_closed
+        assert st_net_closed["wifiCardVisible"] is False and st_net_closed["wifiIconWindowShown"] is False, st_net_closed
+        sweep_closed_0 = st_net_closed["wifiSweepTop"]
+        time.sleep(0.18)
+        assert state()["wifiSweepTop"] == sweep_closed_0, "WifiIcon sweepTop must stop animating when panel is closed"
+        ipc("setWifiConnecting", "false")
         ipc("resetCounters")
         ipc("tickTraffic", 5)
         time.sleep(0.12)

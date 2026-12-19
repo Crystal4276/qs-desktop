@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Shapes
+import Quickshell
 import qs.config
 
 // Glyphe Wi-Fi dessiné (THEME.md § 3 « Module Wi-Fi ») : géométrie des icônes Papirus `network-wireless-signal-*` (viewBox 16×16,
@@ -26,9 +27,12 @@ Item {
     readonly property string wedge: "M 0,4 C 2.1,2.1 4.9,1 8,1 c 3.1,0 5.9,1.1 8,3 L 8,15 Z"
     readonly property var tops: [12, 9, 6, 4, 1]
 
+    readonly property bool windowShown: QsWindow.window?.visible ?? false
+
     // Haut du secteur plein : niveau (animé) ou balayage pendant la connexion.
     property real levelTop: level < 0 ? 15 : tops[Math.min(4, level)]
     Behavior on levelTop {
+        enabled: root.visible && root.windowShown
         NumberAnimation {
             duration: Theme.wifi.levelDuration
             easing.type: Easing.OutCubic
@@ -38,7 +42,7 @@ Item {
     readonly property real fillTop: off ? 15 : connecting ? sweepTop : levelTop
 
     NumberAnimation on sweepTop {
-        running: root.connecting && !root.off && root.visible
+        running: root.connecting && !root.off && root.visible && root.windowShown
         from: 13
         to: 1
         duration: Theme.wifi.connectingDuration
