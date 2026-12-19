@@ -10,6 +10,24 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Installateur : protection des données et reprise partielle lors du retrait (2026-12-19)
+
+- Constats reproduits sur clone isolé avant correction :
+  - `install.sh --uninstall` pouvait exécuter `rm -rf` sur une entrée `seed` remplacée par un dossier utilisateur, supprimer ou écraser la cible d'un lien symbolique substitué après installation (`seed`, `edit`, `block`, `json-pref`/`chromium-pref`) ou d'un répertoire parent remplacé par un lien ;
+  - le registre et les marqueurs (`$state/written`, `$state/dconf-old.ini`) étaient supprimés même après un retrait partiel ou interrompu, empêchant la reprise des opérations restantes.
+- Correctifs (`install.sh`) :
+  - Enregistrement rétrocompatible de la nature (`file`, `symlink-target`, `symlink`, `theme-dir`) et de la destination canonique initiale (`origin`) dans le registre (`record()`, `backup_once()`, `link()`, `seed()`, `put_dir()`, `before_write()`, `block()`, `json_write()`, plus mise à jour atomique de `origin` lors d'un reliage dans `link()`).
+  - Vérification stricte avant toute modification ou suppression (`verify_mutable_file_target()`, `uninstall_plain_file()`, `uninstall_symlink_target()`, `uninstall_link()`, `has_symlink_parent()`) : aucune suppression récursive sur un fichier `seed`/`edit`/`symlink`, conservation explicite des objets ambigus ou remplacés (y compris en ancien format 3 colonnes et en `--dry-run`), protection `keep_current()` contre un fichier illisible sans marqueur `written`, et validation `! -L "$mark"` pour les dossiers de thème.
+  - Checkpoint atomique du registre par entrée résolue (`checkpoint_registry()`), suppression du marqueur `written` seulement après succès du checkpoint, conservation des entrées non résolues, de leurs sauvegardes et de `dconf-old.ini` jusqu'à réussite complète, et code de retour non nul tant que des opérations restent en attente.
+- Tests de régression (`scripts/test-uninstall.py`) : 17 scénarios isolés couvrant les 9 cas obligatoires (fichier inchangé, modifié, remplacé par dossier ou lien, lien Stow existant/cassé/redirigé, ancien registre 3 colonnes, sauvegarde manquante + reprise, interruption `SIGTERM` + reprise, deux retraits successifs + reprise `dconf`), plus `--dry-run`, `block`/`json-pref`, substitution de répertoire parent, fichier illisible, sauvegarde/marqueur lien symbolique, échec `mktemp` de checkpoint, reliage et `put_dir` sur lien préexistant.
+- Revue de code adversariale indépendante (`code-reviewer`, 3 passes) : passe 1 (4 bloquants : `block`/`json-pref` + `--dry-run`, erreurs `mktemp`/`printf` au checkpoint, substitution de répertoire parent, `keep_current()` sur fichier illisible ; 4 importants ; 3 mineurs) → passe 2 (1 important : canonicalisation parent+nom dans `put_dir()` sur lien préexistant) → passe 3 : **APPROVE** (0 bloquant, 0 important, 0 mineur).
+- Vérifié :
+  - `bash -n install.sh`, `python3 -m py_compile scripts/test-uninstall.py` ;
+  - `python3 -W default scripts/test-uninstall.py -v` (**17/17 OK**, 0 avertissement) ;
+  - `python3 scripts/test-install.py` (**0 échec**) ;
+  - tests voisins : `scripts/test-bench-isolation.py` (**8/8 OK**), `scripts/test-windows11.py` (**PASS**), `scripts/test-ssh-desktop.py` (**PASS**), `scripts/test-browser-links.py` (**10/10 OK**) ;
+  - bureau réel inchangé (`PID 2107072`, 3 écrans intacts, `ipc outputs blocks` OK, aucun QML modifié).
+
 ## Bancs de test : isolation de `test-install.py` et `test-outputs.sh` (2026-12-19)
 
 - Constats reproduits sur copie isolée avant correction :

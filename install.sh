@@ -46,7 +46,7 @@ config="${XDG_CONFIG_HOME:-$HOME/.config}"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/qs-desktop/install"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/qs-desktop/downloads"
-registry="$state/registry"   # une ligne par changement : <genre> <cible> <sauvegarde|->, tabulations
+registry="$state/registry"   # <genre> <cible> <sauvegarde|-> [nature [origine]], tabulations
 stamp="$(date +%Y%m%d-%H%M%S)"
 
 # --- Outils ------------------------------------------------------------------------------------------------------------
@@ -76,27 +76,70 @@ ask() {     # $1 = question, $2 = réponse à Entrée : oui | non (défaut non) 
 }
 
 recorded() {    # $1 = cible déjà notée ?
-    [[ -f "$registry" ]] && awk -F'\t' -v t="$1" '$2 == t { found = 1 } END { exit !found }' "$registry"
+    [[ -f "$registry" ]] && TARGET="$1" awk -F'\t' '$2 == ENVIRON["TARGET"] { found = 1 } END { exit !found }' "$registry"
 }
 
-record() {      # genre cible sauvegarde
+record() {      # genre cible sauvegarde [nature [origine]]
     printf '+ (registre) %s %s\n' "$1" "$2"
     [[ -n "$dry" ]] && return
     mkdir -p "$state"
-    printf '%s\t%s\t%s\n' "$1" "$2" "${3:--}" >> "$registry"
+    if [[ -n "${5:-}" ]]; then
+        printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "${3:--}" "$4" "$5" >> "$registry"
+    elif [[ -n "${4:-}" ]]; then
+        printf '%s\t%s\t%s\t%s\n' "$1" "$2" "${3:--}" "$4" >> "$registry"
+    else
+        printf '%s\t%s\t%s\n' "$1" "$2" "${3:--}" >> "$registry"
+    fi
+}
+
+update_recorded_link_origin() {     # cible nouvelle-origine
+    [[ -n "$dry" || ! -f "$registry" ]] && return 0
+    local target="$1" new_origin="$2" tmp_reg=""
+    tmp_reg="$(mktemp "$state/.registry.XXXXXX")" || return 0
+    if TARGET="$target" NEW_ORIGIN="$new_origin" awk -F'\t' -v OFS='\t' '
+        $1 == "link" && $2 == ENVIRON["TARGET"] && ($4 == "symlink" || $4 == "") {
+            $4 = "symlink"; $5 = ENVIRON["NEW_ORIGIN"]
+        }
+        { print }
+    ' "$registry" > "$tmp_reg"; then
+        mv -f -- "$tmp_reg" "$registry" || rm -f -- "$tmp_reg"
+    else
+        rm -f -- "$tmp_reg"
+    fi
 }
 
 # Sauvegarde d'origine d'un fichier ou dossier du compte, une seule fois : `<cible>.bak-<date>` à côté, déplacée (link) ou
 # copiée (edit). Rien à sauvegarder : « - ». Copie : contenu du fichier même si la cible est un lien (stow…), car l'écriture qui suit
 # passe à travers le lien ; le retrait réécrit ce contenu à travers le lien, qui reste en place.
-backup_once() {     # genre cible mv|cp
-    local kind="$1" target="$2" how="$3" backup="-"
+backup_once() {     # genre cible mv|cp [nature [origine]]
+    local kind="$1" target="$2" how="$3" objtype="${4:-}" origin="${5:-}" backup="-"
     recorded "$target" && return
-    if [[ -e "$target" || -L "$target" ]]; then
-        backup="$target.bak-$stamp"
-        if [[ "$how" == cp ]]; then run cp -pL "$target" "$backup"; else run mv "$target" "$backup"; fi
+    if [[ -z "$objtype" ]]; then
+        if [[ -L "$target" ]]; then
+            objtype="symlink-target"
+        else
+            objtype="file"
+        fi
     fi
-    record "$kind" "$target" "$backup"
+    if [[ -z "$origin" ]]; then
+        if [[ "$objtype" == file || "$objtype" == symlink-target ]]; then
+            origin="$(readlink -m -- "$target")"
+        elif [[ "$objtype" == theme-dir ]]; then
+            local parent_real
+            parent_real="$(readlink -m -- "$(dirname -- "$target")")"
+            origin="${parent_real%/}/$(basename -- "$target")"
+        fi
+    fi
+    if [[ -e "$target" || -L "$target" ]]; then
+        if [[ "$how" == cp && -L "$target" && ! -e "$target" ]]; then
+            # Lien (stow) cassé : aucun contenu d'origine à copier ; le fichier créé à travers le lien sera retiré.
+            backup="-"
+        else
+            backup="$target.bak-$stamp"
+            if [[ "$how" == cp ]]; then run cp -pL -- "$target" "$backup"; else run mv -- "$target" "$backup"; fi
+        fi
+    fi
+    record "$kind" "$target" "$backup" "$objtype" "$origin"
 }
 
 # Empreinte d'un fichier tel qu'install.sh l'a écrit : le retrait sait si une application l'a modifié depuis.
@@ -112,28 +155,34 @@ link() {        # src (chemin du dépôt, ou absolu) dest
     local src="$1" dest="$2"
     if [[ "$src" == . ]]; then src="$repo"; elif [[ "$src" != /* ]]; then src="$repo/$src"; fi
     # Déjà le bon lien, ou la cible elle-même (dépôt cloné directement dans ~/.config/quickshell/desktop).
-    if [[ -e "$dest" && "$(readlink -f "$dest")" == "$(readlink -f "$src")" ]]; then
+    if [[ -e "$dest" && "$(readlink -f -- "$dest")" == "$(readlink -f -- "$src")" ]]; then
         echo "= $dest"
         return
     fi
     if [[ -e "$dest" || -L "$dest" ]]; then
-        if ! recorded "$dest"; then backup_once link "$dest" mv
-        elif [[ -L "$dest" ]]; then run rm -f "$dest"
-        else run mv "$dest" "$dest.bak-$stamp"; fi   # remplacé depuis par un vrai fichier : mis de côté, jamais supprimé
+        if ! recorded "$dest"; then backup_once link "$dest" mv symlink "$src"
+        elif [[ -L "$dest" ]]; then
+            run rm -f -- "$dest"
+            update_recorded_link_origin "$dest" "$src"
+        else
+            run mv -- "$dest" "$dest.bak-$stamp"   # remplacé depuis par un vrai fichier : mis de côté, jamais supprimé
+            update_recorded_link_origin "$dest" "$src"
+        fi
     else
-        recorded "$dest" || record link "$dest" -
+        if ! recorded "$dest"; then record link "$dest" - symlink "$src"
+        else update_recorded_link_origin "$dest" "$src"; fi
     fi
-    run mkdir -p "$(dirname "$dest")"
-    run ln -sfn "$src" "$dest"
+    run mkdir -p -- "$(dirname -- "$dest")"
+    run ln -sfn -- "$src" "$dest"
 }
 
 # Copie initiale d'un fichier que l'application réécrit elle-même (un lien casserait) : seulement s'il est absent.
 seed() {        # src dest
     # Lien (stow) déjà là, même vers un fichier encore absent : à toi, gardé (cp n'écrit pas à travers un lien qui ne mène à rien).
     if [[ -e "$2" || -L "$2" ]]; then echo "= $2 (déjà présent, gardé)"; return; fi
-    recorded "$2" || record seed "$2" -
-    run mkdir -p "$(dirname "$2")"
-    run cp "$repo/$1" "$2"
+    recorded "$2" || record seed "$2" - file "$(readlink -m -- "$2")"
+    run mkdir -p -- "$(dirname -- "$2")"
+    run cp -- "$repo/$1" "$2"
     written "$2"
 }
 
@@ -197,7 +246,10 @@ EOF
 # Bloc ajouté à la fin d'un fichier (ex. ~/.bashrc), repéré par sa première ligne ; le reste du fichier n'est pas touché.
 block() {       # fichier ligne-repère contenu
     if [[ -f "$1" ]] && grep -qxF "$2" "$1"; then echo "= $1 (bloc qs-desktop)"; return; fi
-    recorded "$1" || record block "$1" "$2"
+    local objtype=file origin
+    [[ -L "$1" ]] && objtype=symlink-target
+    origin="$(readlink -m -- "$1")"
+    recorded "$1" || record block "$1" "$2" "$objtype" "$origin"
     printf '+ ajout à %s : %s\n' "$1" "$2"
     [[ -n "$dry" ]] && return
     printf '\n%s\n%s\n' "$2" "$3" >> "$1"
@@ -617,19 +669,21 @@ fetch() {       # nom → affiche le dossier extrait
 
 # Dossier du thème copié en entier ; un dossier déjà là sans notre marque est sauvegardé. Marque = empreinte de l'archive.
 put_dir() {     # source cible nom-de-l'archive
-    local mark="$2/.qs-desktop" sha
+    local mark="$2/.qs-desktop" sha parent_real target_real
     sha="$(theme_sha "$3")"
     if [[ -f "$mark" && "$(cat "$mark")" == "$sha" ]]; then echo "= $2"; return; fi
-    if [[ -e "$2" ]]; then
+    parent_real="$(readlink -m -- "$(dirname -- "$2")")"
+    target_real="${parent_real%/}/$(basename -- "$2")"
+    if [[ -e "$2" || -L "$2" ]]; then
         # Ancienne copie d'install.sh (marquée) : remplacée ; dossier remplacé depuis par le tien : mis de côté, jamais supprimé.
-        if recorded "$2" && [[ -f "$mark" ]]; then run rm -rf "$2"
-        elif recorded "$2"; then run mv "$2" "$2.bak-$stamp"
-        else backup_once link "$2" mv; fi
+        if recorded "$2" && [[ -d "$2" && ! -L "$2" && -f "$mark" && ! -L "$mark" ]]; then run rm -rf -- "$2"
+        elif recorded "$2"; then run mv -- "$2" "$2.bak-$stamp"
+        else backup_once link "$2" mv theme-dir "$target_real"; fi
     else
-        recorded "$2" || record link "$2" -
+        recorded "$2" || record link "$2" - theme-dir "$target_real"
     fi
-    run mkdir -p "$(dirname "$2")"
-    run cp -r "$1" "$2"
+    run mkdir -p -- "$(dirname -- "$2")"
+    run cp -r -- "$1" "$2"
     [[ -n "$dry" ]] || echo "$sha" > "$mark"
 }
 
@@ -924,10 +978,12 @@ PY
 
 # Résultat de json_merge noté (ancienne valeur de chaque clé changée : --uninstall ne remet qu'elles) puis écrit.
 json_write() {      # fichier résultat genre-au-registre description
-    local key old
+    local key old objtype=file origin
+    [[ -L "$1" ]] && objtype=symlink-target
+    origin="$(readlink -m -- "$1")"
     while IFS=$'\t' read -r key old; do
         recorded "$1#$key" || { [[ "$key" == extensions.theme.system_theme ]] && recorded "$1"; } \
-            || record "$3" "$1#$key" "$old"
+            || record "$3" "$1#$key" "$old" "$objtype" "$origin"
     done <<< "${2%%$'\n\n'*}"
     write_setting "$1" "${2#*$'\n\n'}" "$4" keep
 }
@@ -986,8 +1042,13 @@ running_here() {    # motif pgrep -f ; QS_INSTALL_ASSUME_CLOSED : tests (applica
 
 # Avant d'écrire un fichier de réglages : copie d'origine s'il existe, sinon noté comme créé (retiré par --uninstall).
 before_write() {
-    if [[ -e "$1" ]]; then backup_once edit "$1" cp
-    elif ! recorded "$1"; then record seed "$1" -; fi
+    if [[ -e "$1" ]]; then
+        backup_once edit "$1" cp
+    elif [[ -L "$1" ]]; then
+        recorded "$1" || record seed "$1" - symlink-target "$(readlink -m -- "$1")"
+    elif ! recorded "$1"; then
+        record seed "$1" - file "$(readlink -m -- "$1")"
+    fi
 }
 
 write_setting() {   # fichier contenu description [keep : déjà noté au registre par l'appelant]
@@ -1043,7 +1104,7 @@ step_webapps() {
     if [[ -z "$dry" ]] && command -v update-desktop-database >/dev/null; then
         # intent.cache : écrit aussi par desktop-file-utils ≥ 0.29.
         for dbfile in mimeinfo.cache intent.cache; do
-            [[ -e "$data/applications/$dbfile" ]] || recorded "$data/applications/$dbfile" || record seed "$data/applications/$dbfile" -
+            [[ -e "$data/applications/$dbfile" || -L "$data/applications/$dbfile" ]] || recorded "$data/applications/$dbfile" || record seed "$data/applications/$dbfile" - file "$(readlink -m -- "$data/applications/$dbfile")"
         done
         update-desktop-database "$data/applications" 2>/dev/null || true
         for dbfile in mimeinfo.cache intent.cache; do written "$data/applications/$dbfile"; done
@@ -1086,7 +1147,7 @@ step_home_dirs() {
         done
         if [[ ${#off[@]} -gt 0 ]]; then
             before_write "$f"
-            [[ -e "$config/user-dirs.locale" ]] || recorded "$config/user-dirs.locale" || record seed "$config/user-dirs.locale" -
+            [[ -e "$config/user-dirs.locale" || -L "$config/user-dirs.locale" ]] || recorded "$config/user-dirs.locale" || record seed "$config/user-dirs.locale" - file "$(readlink -m -- "$config/user-dirs.locale")"
             for key in "${off[@]}"; do
                 dir=""; [[ -n "$fresh" ]] || dir="$(xdg-user-dir "$key" 2>/dev/null || true)"; dir="${dir%/}"
                 run xdg-user-dirs-update --set "$key" "$HOME" || echo "! $key : xdg-user-dirs-update --set refusé"
@@ -1340,32 +1401,303 @@ step_system() {
 # Avant de retirer ou remettre un fichier de réglages : s'il a changé depuis la dernière écriture d'install.sh (une application
 # y a enregistré tes réglages), sa version actuelle est gardée à côté (<fichier>.uninstall-<date>).
 keep_current() {    # cible sauvegarde|-
-    [[ -f "$1" && -s "$1" ]] || return 0   # lien (stow) compris : c'est son contenu qui est comparé et gardé
-    [[ "$2" != - && -f "$2" ]] && cmp -s "$1" "$2" && return 0
-    [[ "$(cat "$(written_mark "$1")" 2>/dev/null)" == "$(sha256sum < "$1")" ]] && return 0
-    run cp -p "$1" "$1.uninstall-$stamp"
+    local current mark
+    [[ -f "$1" && -s "$1" ]] || return 0   # lien (stow) vérifié compris : c'est son contenu qui est comparé et gardé
+    if [[ "$2" != - && -f "$2" && ! -L "$2" ]] && cmp -s -- "$1" "$2"; then
+        return 0
+    fi
+    if ! current="$(sha256sum < "$1" 2>/dev/null)" || [[ -z "$current" ]]; then
+        echo "! $1 illisible : gardé tel quel"
+        return 1
+    fi
+    mark="$(cat -- "$(written_mark "$1")" 2>/dev/null || true)"
+    [[ -n "$mark" && "$mark" == "$current" ]] && return 0
+    run cp -pL -- "$1" "$1.uninstall-$stamp"
 }
 
-do_uninstall() {
-    section "Retrait des configs du compte"
-    if [[ -f "$registry" ]]; then
-        local kind target backup
-        while IFS=$'\t' read -r kind target backup <&3; do
-            case "$kind" in
-                edit)
-                    keep_current "$target" "$backup"
-                    if [[ "$backup" == - ]]; then run rm -f "$target"
-                    elif [[ -e "$backup" ]]; then run cp "$backup" "$target"; run rm -f "$backup"
-                    else echo "! sauvegarde $backup introuvable : $target laissé tel quel"; fi ;;
-                chromium-pref|chromium-theme|json-pref)
-                    # « chromium-theme <fichier> » : ancien registre, clé du thème seule.
-                    local key=extensions.theme.system_theme
-                    [[ "$kind" != chromium-theme ]] && { key="${target##*#}"; target="${target%#*}"; }
-                    # Profil ouvert : Chromium réécrirait le fichier en se fermant (clé remise quand même, signalé).
-                    [[ "$kind" != json-pref ]] && chromium_open "${target%/Default/Preferences}" \
-                        && echo "! Chromium ouvert ($target) : le fermer, sinon ses réglages restent"
-                    printf '+ %s : %s remis (%s)\n' "$target" "$key" "$backup"
-                    [[ -n "$dry" || ! -f "$target" ]] || python3 -I - "$target" "$key" "$backup" <<'EOF' || echo "! $target illisible : $key laissé tel quel"
+has_symlink_parent() {  # cible : vrai (0) si un répertoire intermédiaire sous $HOME/$config/$data est un lien symbolique
+    local dir home_real cfg_real data_real
+    dir="$(dirname -- "$1")"
+    home_real="${HOME%/}"
+    cfg_real="${config%/}"
+    data_real="${data%/}"
+    while [[ -n "$dir" && "$dir" != "/" && "$dir" != "." && "$dir" != "$home_real" && "$dir" != "$cfg_real" && "$dir" != "$data_real" ]]; do
+        [[ -L "$dir" ]] && return 0
+        dir="$(dirname -- "$dir")"
+    done
+    return 1
+}
+
+entry_target_path() {
+    local kind="" target="" backup="" objtype="" origin=""
+    IFS=$'\t' read -r kind target backup objtype origin <<< "$1" || true
+    case "$kind" in
+        chromium-pref|json-pref) printf '%s' "${target%#*}" ;;
+        *) printf '%s' "$target" ;;
+    esac
+}
+
+verify_mutable_file_target() {  # genre cible nature origine -> renseigne resolved_target (vide si déjà absent)
+    local kind="$1" target="$2" objtype="$3" origin="$4" cur_real=""
+    resolved_target=""
+    case "$objtype" in
+        symlink-target)
+            if [[ -z "$origin" || "$origin" == - ]]; then
+                echo "! $target ($kind) : destination initiale du lien absente du registre, gardé tel quel"
+                return 1
+            fi
+            if [[ ! -e "$target" && ! -L "$target" ]]; then
+                if [[ ! -e "$origin" && ! -L "$origin" ]]; then
+                    return 0
+                fi
+                echo "! $target n'est plus le lien initial vers $origin : gardé tel quel"
+                return 1
+            fi
+            if [[ ! -L "$target" ]]; then
+                echo "! $target n'est plus un lien symbolique (attendu : lien vers $origin) : gardé tel quel"
+                return 1
+            fi
+            cur_real="$(readlink -m -- "$target")"
+            if [[ -z "$cur_real" || "$cur_real" != "$origin" ]]; then
+                echo "! $target pointe désormais vers $cur_real (attendu : $origin) : gardé tel quel"
+                return 1
+            fi
+            if [[ ! -e "$origin" && ! -L "$origin" ]]; then
+                return 0
+            fi
+            if [[ -L "$origin" || ! -f "$origin" ]]; then
+                echo "! $origin n'est plus un fichier simple (cible du lien $target) : gardé tel quel"
+                return 1
+            fi
+            resolved_target="$origin"
+            return 0
+            ;;
+        file)
+            if [[ -L "$target" ]]; then
+                echo "! $target a été remplacé par un lien symbolique (attendu : fichier simple) : gardé tel quel"
+                return 1
+            fi
+            if [[ -d "$target" ]]; then
+                echo "! $target a été remplacé par un dossier (attendu : fichier simple) : gardé tel quel"
+                return 1
+            fi
+            if [[ -n "$origin" && "$origin" != - ]]; then
+                cur_real="$(readlink -m -- "$target")"
+                if [[ -z "$cur_real" || "$cur_real" != "$origin" ]]; then
+                    echo "! $target résout désormais vers $cur_real (attendu : $origin) : gardé tel quel"
+                    return 1
+                fi
+            elif has_symlink_parent "$target"; then
+                echo "! $target a un répertoire parent devenu lien symbolique : gardé tel quel"
+                return 1
+            fi
+            if [[ ! -e "$target" ]]; then
+                return 0
+            fi
+            if [[ ! -f "$target" ]]; then
+                echo "! $target n'est plus un fichier simple : gardé tel quel"
+                return 1
+            fi
+            resolved_target="$target"
+            return 0
+            ;;
+        "")
+            if [[ -L "$target" ]]; then
+                echo "! $target (ancien registre $kind) est un lien symbolique sans destination enregistrée : gardé tel quel"
+                return 1
+            fi
+            if [[ -d "$target" ]]; then
+                echo "! $target a été remplacé par un dossier (attendu : fichier simple) : gardé tel quel"
+                return 1
+            fi
+            if has_symlink_parent "$target"; then
+                echo "! $target (ancien registre $kind) a un répertoire parent lien symbolique : gardé tel quel"
+                return 1
+            fi
+            if [[ ! -e "$target" ]]; then
+                return 0
+            fi
+            if [[ ! -f "$target" ]]; then
+                echo "! $target n'est plus un fichier simple : gardé tel quel"
+                return 1
+            fi
+            resolved_target="$target"
+            return 0
+            ;;
+        *)
+            echo "! $target (nature inconnue : $objtype) : gardé tel quel"
+            return 1
+            ;;
+    esac
+}
+
+uninstall_plain_file() {    # genre cible sauvegarde nature origine
+    local kind="$1" target="$2" backup="$3" objtype="$4" origin="$5" resolved_target=""
+    if [[ "$backup" != - ]] && [[ ! -f "$backup" || -L "$backup" ]]; then
+        echo "! sauvegarde $backup introuvable : $target laissé tel quel"
+        return 1
+    fi
+    verify_mutable_file_target "$kind" "$target" "$objtype" "$origin" || return 1
+    if [[ -n "$resolved_target" ]]; then
+        keep_current "$resolved_target" "$backup" || return 1
+    fi
+    if [[ "$backup" == - ]]; then
+        [[ -z "$resolved_target" ]] || run rm -f -- "$resolved_target" || return 1
+    else
+        run mkdir -p -- "$(dirname -- "$target")" || return 1
+        run cp -p --remove-destination -- "$backup" "$target" || return 1
+        run rm -f -- "$backup" || return 1
+    fi
+    return 0
+}
+
+uninstall_symlink_target() {    # genre cible sauvegarde origine
+    local kind="$1" target="$2" backup="$3" origin="$4" resolved_target=""
+    if [[ "$backup" != - ]] && [[ ! -f "$backup" || -L "$backup" ]]; then
+        echo "! sauvegarde $backup introuvable : $target laissé tel quel"
+        return 1
+    fi
+    verify_mutable_file_target "$kind" "$target" symlink-target "$origin" || return 1
+    if [[ "$backup" != - && ! -L "$target" ]]; then
+        echo "! $target n'est plus le lien initial vers $origin : gardé tel quel"
+        return 1
+    fi
+    if [[ -n "$resolved_target" ]]; then
+        keep_current "$target" "$backup" || return 1
+    fi
+    if [[ "$backup" == - ]]; then
+        [[ -z "$resolved_target" ]] || run rm -f -- "$resolved_target" || return 1
+    else
+        run mkdir -p -- "$(dirname -- "$origin")" || return 1
+        run cp -p --remove-destination -- "$backup" "$origin" || return 1
+        run rm -f -- "$backup" || return 1
+    fi
+    return 0
+}
+
+uninstall_link() {      # cible sauvegarde nature origine
+    local target="$1" backup="$2" objtype="$3" origin="$4" cur_link="" cur_real="" orig_real="" repo_real="" theme_real=""
+    if [[ "$backup" != - ]] && [[ ! -e "$backup" && ! -L "$backup" ]]; then
+        echo "! sauvegarde $backup introuvable : $target laissé tel quel"
+        return 1
+    fi
+    if [[ ! -e "$target" && ! -L "$target" ]]; then
+        [[ "$backup" == - ]] && return 0
+        if has_symlink_parent "$target"; then
+            echo "! $target a un répertoire parent lien symbolique : sauvegarde $backup conservée"
+            return 1
+        fi
+        run mkdir -p -- "$(dirname -- "$target")" || return 1
+        run mv -- "$backup" "$target" || return 1
+        return 0
+    fi
+    case "$objtype" in
+        symlink)
+            if [[ ! -L "$target" ]]; then
+                echo "! $target n'est plus le lien installé : gardé tel quel"
+                return 1
+            fi
+            if [[ -z "$origin" || "$origin" == - ]]; then
+                echo "! $target : destination initiale du lien absente du registre, gardé tel quel"
+                return 1
+            fi
+            cur_link="$(readlink -- "$target")"
+            cur_real="$(readlink -m -- "$target")"
+            orig_real="$(readlink -m -- "$origin")"
+            if [[ "$cur_link" != "$origin" && ( -z "$cur_real" || -z "$orig_real" || "$cur_real" != "$orig_real" ) ]]; then
+                echo "! $target pointe désormais vers $cur_link (attendu : $origin) : gardé tel quel"
+                return 1
+            fi
+            run rm -f -- "$target" || return 1
+            if [[ "$backup" != - ]]; then
+                run mv -- "$backup" "$target" || return 1
+            fi
+            return 0
+            ;;
+        theme-dir)
+            if [[ ! -d "$target" || -L "$target" || ! -f "$target/.qs-desktop" || -L "$target/.qs-desktop" ]]; then
+                echo "! $target n'est plus le dossier de thème installé : gardé tel quel"
+                return 1
+            fi
+            if [[ -n "$origin" && "$origin" != - ]]; then
+                cur_real="$(readlink -m -- "$target")"
+                if [[ -z "$cur_real" || "$cur_real" != "$origin" ]]; then
+                    echo "! $target résout désormais vers $cur_real (attendu : $origin) : gardé tel quel"
+                    return 1
+                fi
+            elif has_symlink_parent "$target"; then
+                echo "! $target a un répertoire parent lien symbolique : gardé tel quel"
+                return 1
+            fi
+            run rm -rf -- "$target" || return 1
+            if [[ "$backup" != - ]]; then
+                run mv -- "$backup" "$target" || return 1
+            fi
+            return 0
+            ;;
+        "")
+            if has_symlink_parent "$target"; then
+                echo "! $target (ancien registre link) a un répertoire parent lien symbolique : gardé tel quel"
+                return 1
+            fi
+            if [[ -L "$target" ]]; then
+                cur_real="$(readlink -m -- "$target")"
+                repo_real="$(readlink -m -- "$repo")"
+                theme_real="$(readlink -m -- "$data/themes/catppuccin-mocha-green-standard+default")"
+                if [[ -n "$cur_real" && ( "$cur_real" == "$repo_real" || "$cur_real" == "$repo_real/"* \
+                    || "$cur_real" == "$theme_real" || "$cur_real" == "$theme_real/"* ) ]]; then
+                    run rm -f -- "$target" || return 1
+                    if [[ "$backup" != - ]]; then
+                        run mv -- "$backup" "$target" || return 1
+                    fi
+                    return 0
+                fi
+                echo "! $target (ancien registre link) pointe vers $cur_real (hors dépôt) : gardé tel quel"
+                return 1
+            elif [[ -d "$target" && -f "$target/.qs-desktop" && ! -L "$target/.qs-desktop" ]]; then
+                run rm -rf -- "$target" || return 1
+                if [[ "$backup" != - ]]; then
+                    run mv -- "$backup" "$target" || return 1
+                fi
+                return 0
+            fi
+            echo "! $target n'est plus le lien installé : gardé tel quel"
+            return 1
+            ;;
+        *)
+            echo "! $target (nature de lien inconnue : $objtype) : gardé tel quel"
+            return 1
+            ;;
+    esac
+}
+
+uninstall_entry() {
+    local kind="" target="" backup="" objtype="" origin="" resolved_target=""
+    IFS=$'\t' read -r kind target backup objtype origin <<< "$1" || true
+    case "$kind" in
+        edit|seed)
+            case "$objtype" in
+                ""|file) uninstall_plain_file "$kind" "$target" "$backup" "$objtype" "$origin" ;;
+                symlink-target) uninstall_symlink_target "$kind" "$target" "$backup" "$origin" ;;
+                *) echo "! $target (nature inconnue : $objtype) : gardé tel quel"; return 1 ;;
+            esac
+            ;;
+        link)
+            uninstall_link "$target" "$backup" "$objtype" "$origin"
+            ;;
+        chromium-pref|chromium-theme|json-pref)
+            # « chromium-theme <fichier> » : ancien registre, clé du thème seule.
+            local key=extensions.theme.system_theme
+            [[ "$kind" != chromium-theme ]] && { key="${target##*#}"; target="${target%#*}"; }
+            verify_mutable_file_target "$kind" "$target" "$objtype" "$origin" || return 1
+            # Profil ouvert : Chromium réécrirait le fichier en se fermant (clé remise quand même, signalé).
+            [[ "$kind" != json-pref ]] && chromium_open "${target%/Default/Preferences}" \
+                && echo "! Chromium ouvert ($target) : le fermer, sinon ses réglages restent"
+            printf '+ %s : %s remis (%s)\n' "$target" "$key" "$backup"
+            if [[ -n "$dry" || -z "$resolved_target" ]]; then
+                return 0
+            fi
+            python3 -I - "$resolved_target" "$key" "$backup" <<'EOF' || { echo "! $target illisible : $key laissé tel quel"; return 1; }
 import json, os, sys
 path, key, old = sys.argv[1:]
 text = open(path, encoding="utf-8").read()
@@ -1389,21 +1721,14 @@ else:
         json.dump(prefs, f, ensure_ascii=False, **({"indent": 2} if "\n" in text.strip() else {"separators": (",", ":")}))
         f.write("\n" if text.endswith("\n") else "")
 EOF
-                    ;;
-                link|seed)
-                    # Lien remplacé depuis par un vrai fichier ou dossier (sauf dossiers du thème, marqués) : gardé, jamais supprimé.
-                    if [[ "$kind" == link && -e "$target" && ! -L "$target" && ! -f "$target/.qs-desktop" ]]; then
-                        echo "! $target n'est plus le lien installé : gardé tel quel"; continue
-                    fi
-                    [[ "$kind" == seed ]] && keep_current "$target" "$backup"
-                    # Réglage écrit à travers un lien de l'utilisateur (stow) qui ne menait à rien : fichier créé retiré, lien gardé.
-                    if [[ "$kind" == seed && "$backup" == - && -L "$target" ]]; then run rm -f "$(readlink -f "$target")"
-                    elif [[ "$backup" == - ]]; then run rm -rf "$target"
-                    elif [[ -e "$backup" || -L "$backup" ]]; then run rm -rf "$target"; run mv "$backup" "$target"
-                    else echo "! sauvegarde $backup introuvable : $target laissé tel quel"; fi ;;
-                block)
-                    printf '+ retrait du bloc de %s\n' "$target"
-                    [[ -n "$dry" || ! -f "$target" ]] || python3 -I - "$target" "$backup" <<'EOF' || echo "! $target : bloc non retiré"
+            ;;
+        block)
+            verify_mutable_file_target "$kind" "$target" "$objtype" "$origin" || return 1
+            printf '+ retrait du bloc de %s\n' "$target"
+            if [[ -n "$dry" || -z "$resolved_target" ]]; then
+                return 0
+            fi
+            python3 -I - "$resolved_target" "$backup" <<'EOF' || { echo "! $target : bloc non retiré"; return 1; }
 import sys
 path, marker = sys.argv[1], sys.argv[2]
 lines = open(path, encoding="utf-8").read().split("\n")
@@ -1413,17 +1738,122 @@ if marker in lines:
     if i > 0 and lines[i - 1] == "": del lines[i - 1]
 open(path, "w", encoding="utf-8").write("\n".join(lines))
 EOF
-                    ;;
-                unit-mask) run systemctl --user unmask "$target" || echo "! $target non démasqué (pas de session utilisateur) : systemctl --user unmask $target" ;;
-                rmdir) [[ -e "$target" || -L "$target" ]] || run mkdir -p "$target" ;;   # dossier XDG vide retiré par step_home_dirs
-            esac
-        done 3< <(tac "$registry")
-        if [[ -f "$state/dconf-old.ini" ]] && ! python3 -I "$repo/scripts/dconf-keys.py" ${dry:+--dry-run} restore "$state/dconf-old.ini"; then
-            run cp "$state/dconf-old.ini" "$HOME/qs-desktop-dconf-old.ini-$stamp"
-            echo "! dconf : anciennes valeurs non remises (bus de session injoignable ?), gardées dans ~/qs-desktop-dconf-old.ini-$stamp"
+            ;;
+        unit-mask)
+            if run systemctl --user unmask -- "$target"; then
+                return 0
+            fi
+            echo "! $target non démasqué (pas de session utilisateur) : systemctl --user unmask $target"
+            return 1
+            ;;
+        rmdir)
+            [[ -e "$target" || -L "$target" ]] && return 0
+            run mkdir -p -- "$target" || return 1
+            ;;
+        *)
+            echo "! entrée de registre inconnue ($kind $target) : conservée"
+            return 1
+            ;;
+    esac
+}
+
+checkpoint_registry() {
+    local tmp_reg="" j kept=0
+    for (( j = 0; j < ${#entries[@]}; j++ )); do
+        [[ "${keep_entry[$j]}" == 1 ]] && kept=$((kept + 1))
+    done
+    if (( kept == 0 )); then
+        if ! rm -f -- "$registry"; then
+            echo "! impossible de supprimer $registry" >&2
+            return 1
         fi
-        run rm -rf "$registry" "$state/dconf-old.ini" "$state/dconf-old.ini.written" "$state/written" "$state/theme-geany" "$state/nighttab" "$state/stylus"
-        [[ -L "$repo/dotfiles/mpv/host.conf" ]] && run rm -f "$repo/dotfiles/mpv/host.conf"
+        return 0
+    fi
+    if ! tmp_reg="$(mktemp "$state/.registry.XXXXXX")"; then
+        echo "! impossible de mettre à jour $registry : état conservé" >&2
+        return 1
+    fi
+    for (( j = 0; j < ${#entries[@]}; j++ )); do
+        if [[ "${keep_entry[$j]}" == 1 ]]; then
+            if ! printf '%s\n' "${entries[$j]}" >> "$tmp_reg"; then
+                rm -f -- "$tmp_reg"
+                echo "! écriture du registre interrompue : $registry conservé" >&2
+                return 1
+            fi
+        fi
+    done
+    if ! mv -f -- "$tmp_reg" "$registry"; then
+        rm -f -- "$tmp_reg"
+        echo "! remplacement de $registry échoué : ancien registre conservé" >&2
+        return 1
+    fi
+    return 0
+}
+
+do_uninstall() {
+    section "Retrait des configs du compte"
+    local remaining=0 unresolved=0
+    if [[ -f "$registry" || -f "$state/dconf-old.ini" ]]; then
+        if [[ -f "$registry" ]]; then
+            local entries=() keep_entry=() i j tpath mark_path used
+            mapfile -t entries < "$registry"
+            for (( i = 0; i < ${#entries[@]}; i++ )); do
+                if [[ -n "${entries[$i]}" ]]; then
+                    keep_entry[$i]=1
+                else
+                    keep_entry[$i]=0
+                fi
+            done
+            for (( i = ${#entries[@]} - 1; i >= 0; i-- )); do
+                [[ "${keep_entry[$i]}" == 1 ]] || continue
+                if uninstall_entry "${entries[$i]}"; then
+                    keep_entry[$i]=0
+                    if [[ -z "$dry" ]]; then
+                        if checkpoint_registry; then
+                            tpath="$(entry_target_path "${entries[$i]}")"
+                            used=0
+                            for (( j = 0; j < ${#entries[@]}; j++ )); do
+                                if [[ "${keep_entry[$j]}" == 1 && "$(entry_target_path "${entries[$j]}")" == "$tpath" ]]; then
+                                    used=1
+                                    break
+                                fi
+                            done
+                            if [[ "$used" == 0 ]]; then
+                                mark_path="$(written_mark "$tpath")"
+                                rm -f -- "$mark_path"
+                            fi
+                        else
+                            keep_entry[$i]=1
+                            unresolved=$((unresolved + 1))
+                        fi
+                    fi
+                else
+                    remaining=$((remaining + 1))
+                fi
+            done
+            if [[ -z "$dry" && -f "$registry" && "$remaining" -eq 0 && "$unresolved" -eq 0 ]]; then
+                checkpoint_registry || unresolved=$((unresolved + 1))
+            fi
+        fi
+        if [[ -f "$state/dconf-old.ini" ]]; then
+            if python3 -I "$repo/scripts/dconf-keys.py" ${dry:+--dry-run} restore "$state/dconf-old.ini"; then
+                run rm -f -- "$state/dconf-old.ini" "$state/dconf-old.ini.written"
+            else
+                unresolved=$((unresolved + 1))
+                echo "! dconf : anciennes valeurs non remises (bus de session injoignable ?), conservées dans $state/dconf-old.ini"
+            fi
+        fi
+        if (( remaining == 0 && unresolved == 0 )); then
+            run rm -rf -- "$state/written" "$state/theme-geany" "$state/nighttab" "$state/stylus"
+            if [[ -z "$dry" ]]; then
+                rm -f -- "$state"/.registry.*
+            fi
+            if [[ -L "$repo/dotfiles/mpv/host.conf" ]]; then
+                run rm -f -- "$repo/dotfiles/mpv/host.conf"
+            fi
+        elif (( remaining > 0 )); then
+            echo "! $remaining entrée(s) non résolue(s) conservée(s) dans $registry ; relancer install.sh --uninstall après vérification"
+        fi
     else
         echo "= rien à retirer ($registry absent)"
     fi
@@ -1439,9 +1869,12 @@ EOF
         sub "$repo/scripts/openconnect-setup.sh" ${dry:+--dry-run} uninstall
         sub "$repo/scripts/greeter-setup.sh" ${dry:+--dry-run} uninstall
         local own="/var/lib/qs-desktop/${USER:-$(id -un)}"
-        [[ -e "$own/default.png" || -e "$own/default.jpg" ]] && run rm -f "$own/default.png" "$own/default.jpg"
+        if [[ -e "$own/default.png" || -e "$own/default.jpg" ]]; then
+            run rm -f -- "$own/default.png" "$own/default.jpg"
+        fi
     fi
     echo "Paquets conservés (paru compris)."
+    (( remaining == 0 && unresolved == 0 ))
 }
 
 # --- Vérifications finales ---------------------------------------------------------------------------------------------
@@ -1601,8 +2034,9 @@ step_check() {
 }
 
 if [[ -n "$uninstall" ]]; then
-    do_uninstall
-    exit 0
+    uninstall_rc=0
+    do_uninstall || uninstall_rc=$?
+    exit "$uninstall_rc"
 fi
 [[ -n "$dry" ]] && echo "Simulation : rien ne sera modifié."
 choose_profile
