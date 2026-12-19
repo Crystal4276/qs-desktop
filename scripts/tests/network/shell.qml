@@ -116,8 +116,14 @@ ShellRoot {
                 password: shown(root.field("Password")), domain: Object.assign(shown(domain), { placeholder: domain.placeholder }),
                 tabs: { visible: tabs.visible, current: tabs.current }, connect: { visible: connect.visible, enabled: connect.enabled },
                 passwordFor: root.panel.passwordFor?.name ?? "", pending: root.panel.pending?.name ?? "",
-                failText: root.panel.failText, holdOpen: root.panel.holdOpen, signingIn: Network.signInRequest !== null,
-                failurePending: Network.signInFailure !== null });
+                failText: root.panel.failText, displayedFailText: root.panel.displayedFailText,
+                holdOpen: root.panel.holdOpen, signingIn: Network.signInRequest !== null,
+                failurePending: Network.signInFailure !== null,
+                wifiAttempt: Network.wifiAttempt ? { id: Network.wifiAttempt.id, name: Network.wifiAttempt.name, keys: Object.keys(Network.wifiAttempt) } : null,
+                wifiFailurePending: Network.wifiFailure !== null,
+                wifiFailureKeys: Network.wifiFailure ? Object.keys(Network.wifiFailure) : [],
+                stateTextPersonal: root.panel.stateText(Backend.personal),
+                stateTextOpen: root.panel.stateText(Backend.openNet) });
         }
         function fill(json: string): void {
             const values = JSON.parse(json);
@@ -164,8 +170,20 @@ ShellRoot {
         function forget(name: string): void { Network.forgetNetwork(Backend[name]); }
         function wifiOff(): void { Network.setWifiEnabled(false); }
         function failurePending(): bool { return Network.signInFailure !== null; }
+        function wifiFailurePending(): bool { return Network.wifiFailure !== null; }
+        function wifiFailureJson(): string {
+            return JSON.stringify(Network.wifiFailure
+                ? { id: Network.wifiFailure.id, name: Network.wifiFailure.name, kind: Network.wifiFailure.kind, keys: Object.keys(Network.wifiFailure) }
+                : null);
+        }
+        function wifiAttemptJson(): string {
+            return JSON.stringify(Network.wifiAttempt
+                ? { id: Network.wifiAttempt.id, name: Network.wifiAttempt.name, keys: Object.keys(Network.wifiAttempt) }
+                : null);
+        }
         function silent(on: bool): void { Backend.silentWrites = on; }
         function makeTemp(name: string): void { Backend.temp = Backend.wifiComponent.createObject(null, { name: name }); }
+        function makeTempWpa(name: string): void { Backend.temp = Backend.wifiComponent.createObject(null, { name: name, security: NM.WifiSecurityType.Wpa2Psk }); }
         function destroyTemp(): void { Backend.temp.destroy(); }
         function profile(name: string, uuid: string, json: string): void { Backend.addProfile(Backend[name], uuid, JSON.parse(json)); }
         function reset(name: string): void { Backend[name].nmSettings = []; }

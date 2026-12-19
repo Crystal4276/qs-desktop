@@ -161,8 +161,12 @@ Singleton {
     onNetworkPanelPinnedChanged: {
         if (networkPanelPinned)
             Qt.callLater(checkConnectivity);
-        else if (signInFailure && !signInFailure.notified)
-            notifySignInFailure(signInFailure);   // attendait derrière un autre formulaire, panneau refermé sans le montrer
+        else {
+            if (signInFailure && !signInFailure.notified)
+                notifySignInFailure(signInFailure);   // attendait derrière un autre formulaire, panneau refermé sans le montrer
+            if (wifiFailure && !wifiFailure.notified)
+                notifyWifiFailure(wifiFailure);
+        }
     }
 
     // Unique pour toutes les barres ; continue pendant l'identification, panneau fermé. Au repos, NetworkManager s'en charge.
@@ -198,6 +202,10 @@ Singleton {
     onConnectedWifiChanged: {
         if (connectedWifi !== null && signInFailure?.network === connectedWifi)
             signInFailure = null;   // échec dépassé : le réseau s'est connecté depuis
+        if (connectedWifi !== null && wifiFailure?.network === connectedWifi)
+            wifiFailure = null;
+        if (connectedWifi !== null && wifiAttempt?.network === connectedWifi)
+            abandonWifiAttempt();
         if (connectedWifi === lastConnectedWifi)
             return;
         lastConnectedWifi = connectedWifi;
@@ -231,6 +239,196 @@ Singleton {
             WifiSecurityType.StaticWep].includes(security);
     }
 
+    // --- Connexions Wi-Fi simples (ouverts, WPA-PSK, certificats) : suivies par le service ---
+    // Survit à la fermeture et à la reconstruction du panneau. Aucun mot de passe n'est jamais conservé dans ces états.
+    property int wifiAttemptId: 0
+    // Tentative active : { id, network, name, secured, started } ou null.
+    property var wifiAttempt: null
+    // Échec en attente : { id, network, name, kind, promptPassword, passwordRefused, notified } ou null.
+    // Consommé uniquement par un panneau épinglé (takeWifiFailure) ; en aperçu ou panneau fermé : conservé et notifié.
+    property var wifiFailure: null
+    readonly property string pendingFailureSummary: {
+        const f = signInFailure ?? wifiFailure;
+        return f ? failureText(f) : "";
+    }
+
+    function isPskPromptable(network: var): bool {
+        return network !== null && network !== undefined
+            && !isOpen(network.security) && !needsEditor(network.security) && !isEnterprise(network.security);
+    }
+
+    // Réseau dont la connexion (simple ou entreprise) est suivie par le service.
+    function isConnectingWifi(network: var): bool {
+        return (wifiAttempt !== null && wifiAttempt.network === network) || isSigningIn(network);
+    }
+
+    function connectWifi(network: var): void {
+        if (!network)
+            return;
+        abandonSignIn();
+        abandonWifiAttempt();
+        wifiFailure = null;
+        if (signInFailure?.network === network)
+            signInFailure = null;
+        wifiAttempt = {
+            id: ++wifiAttemptId,
+            network: network,
+            name: network.name,
+            secured: isPskPromptable(network),
+            started: network.state === ConnectionState.Connecting
+        };
+        network.connect();
+    }
+
+    // Clé transmise directement à NetworkManager sans être enregistrée dans l'état du service.
+    function connectWifiWithPsk(network: var, psk: string): void {
+        if (!network)
+            return;
+        abandonSignIn();
+        abandonWifiAttempt();
+        wifiFailure = null;
+        if (signInFailure?.network === network)
+            signInFailure = null;
+        wifiAttempt = {
+            id: ++wifiAttemptId,
+            network: network,
+            name: network.name,
+            secured: isPskPromptable(network),
+            started: network.state === ConnectionState.Connecting
+        };
+        network.connectWithPsk(psk);
+    }
+
+    function abandonWifiAttempt(): void {
+        wifiAttemptEnd.stop();
+        wifiAttemptTimeout.stop();
+        if (wifiAttempt !== null) {
+            ++wifiAttemptId;
+            wifiAttempt = null;
+        }
+    }
+
+    function abandonWifiAttemptFor(network: var): void {
+        if (network && wifiAttempt !== null && wifiAttempt.network === network)
+            abandonWifiAttempt();
+    }
+
+    function takeWifiFailure(): var {
+        const failure = wifiFailure;
+        wifiFailure = null;
+        return failure;
+    }
+
+    function reportWifiFailure(failure: var): void {
+        wifiFailure = failure;
+        if (!networkPanelPinned)
+            notifyWifiFailure(failure);
+    }
+
+    function notifyWifiFailure(failure: var): void {
+        failure.notified = true;
+        Quickshell.execDetached(["notify-send", "--app-name=Wi-Fi", "--icon=network-wireless-offline", "--",
+            failureText(failure), failure.promptPassword ? "Open the Network panel to enter the password."
+            : "Open the Network panel to try again."]);
+    }
+
+    function finishWifiAttempt(expectedId: int, kind: string, promptPassword: bool, passwordRefused: bool): void {
+        const attempt = wifiAttempt;
+        if (!attempt || attempt.id !== expectedId)
+            return;
+        wifiAttemptEnd.stop();
+        wifiAttemptTimeout.stop();
+        ++wifiAttemptId;
+        wifiAttempt = null;
+        if (kind !== "")
+            reportWifiFailure({
+                id: attempt.id,
+                network: attempt.network,
+                name: attempt.name,
+                kind: kind,
+                promptPassword: promptPassword,
+                passwordRefused: passwordRefused
+            });
+    }
+
+    Connections {
+        target: root.wifiAttempt ? root.wifiAttempt.network : null
+        ignoreUnknownSignals: true
+        function onConnectedChanged() {
+            const attempt = root.wifiAttempt;
+            if (!attempt || !attempt.network?.connected)
+                return;
+            const net = attempt.network;
+            root.abandonWifiAttempt();
+            if (root.wifiFailure?.network === net)
+                root.wifiFailure = null;
+        }
+        function onStateChanged() {
+            const attempt = root.wifiAttempt;
+            if (!attempt)
+                return;
+            const state = attempt.network?.state;
+            if (state === ConnectionState.Connecting) {
+                if (!attempt.started)
+                    root.wifiAttempt = Object.assign({}, attempt, { started: true });
+                wifiAttemptEnd.stop();
+            } else if (attempt.started && state === ConnectionState.Disconnected) {
+                wifiAttemptEnd.attemptId = attempt.id;
+                wifiAttemptEnd.restart();
+            }
+        }
+        function onConnectionFailed(reason) {
+            const attempt = root.wifiAttempt;
+            if (!attempt)
+                return;
+            // Clé refusée : NoSecrets (« Wrong password ») ; déconnexion ou délai pendant l'authentification : message neutre
+            // et mot de passe proposé ; autre cause ou réseau ouvert : message simple.
+            if (attempt.secured && reason === ConnectionFailReason.NoSecrets)
+                root.finishWifiAttempt(attempt.id, "psk-refused", true, true);
+            else if (attempt.secured && [ConnectionFailReason.WifiClientDisconnected, ConnectionFailReason.WifiClientFailed,
+                    ConnectionFailReason.WifiAuthTimeout].includes(reason))
+                root.finishWifiAttempt(attempt.id, "psk-failed", true, false);
+            else
+                root.finishWifiAttempt(attempt.id, "wifi-failed", false, false);
+        }
+    }
+
+    // Retour à « Disconnected » sans signal `connectionFailed` : laisse 1 s au signal puis conclut en échec.
+    Timer {
+        id: wifiAttemptEnd
+        property int attemptId: 0
+        interval: 1000
+        onTriggered: {
+            const attempt = root.wifiAttempt;
+            if (attempt && attempt.id === attemptId)
+                root.finishWifiAttempt(attempt.id, attempt.secured ? "psk-failed" : "wifi-failed", attempt.secured, false);
+        }
+    }
+
+    // Garde-fou : une tentative simple bloquée ne reste jamais active indéfiniment.
+    Timer {
+        id: wifiAttemptTimeout
+        property int attemptId: 0
+        interval: 90000
+        onTriggered: {
+            const attempt = root.wifiAttempt;
+            if (attempt && attempt.id === attemptId)
+                root.finishWifiAttempt(attempt.id, attempt.secured ? "psk-failed" : "wifi-failed", attempt.secured, false);
+        }
+    }
+
+    onWifiAttemptChanged: {
+        if (!wifiAttempt) {
+            wifiAttemptEnd.stop();
+            wifiAttemptTimeout.stop();
+            wifiAttemptTimeout.attemptId = 0;
+        } else if (wifiAttempt.id !== wifiAttemptTimeout.attemptId) {
+            wifiAttemptEnd.stop();
+            wifiAttemptTimeout.attemptId = wifiAttempt.id;
+            wifiAttemptTimeout.restart();
+        }
+    }
+
     // --- Réseaux entreprise : connexion par identifiant et mot de passe (PEAP + MSCHAPv2 ou TTLS + PAP) ---
     // Mécanisme et règles : ARCHITECTURE § 7.6. Quickshell ne crée que des profils WPA-PSK : profil créé par `nmcli` (UUID choisi
     // ici), sans secret ni connexion automatique ; mot de passe écrit par NMSettings.write, jamais sur une ligne de commande ;
@@ -254,6 +452,10 @@ Singleton {
             return `Wrong username or password for ${failure.name}`;
         case "failed":
             return `Could not connect to ${failure.name} — weak signal or wrong username or password`;
+        case "psk-refused":
+            return `Wrong password for ${failure.name}`;
+        case "psk-failed":
+            return `Could not connect to ${failure.name} — weak signal or wrong password`;
         default:
             return `Could not connect to ${failure.name}`;
         }
@@ -294,8 +496,11 @@ Singleton {
     }
 
     function signInEnterprise(network: var, identity: string, password: string, method: string, domain: string): void {
+        abandonWifiAttempt();
         abandonSignIn();
         signInFailure = null;
+        if (wifiFailure?.network === network)
+            wifiFailure = null;
         const saved = passwordProfile(network);
         const request = { network: network, name: network.name, form: { identity: identity, method: method, domain: domain },
             created: saved === null, typed: true };
@@ -320,8 +525,11 @@ Singleton {
 
     // Réseau entreprise enregistré (clic dans la liste) : connexion suivie ; son mot de passe (non saisi) est gardé.
     function connectEnterprise(network: var): void {
+        abandonWifiAttempt();
         abandonSignIn();
         signInFailure = null;
+        if (wifiFailure?.network === network)
+            wifiFailure = null;
         startSignIn({ network: network, name: network.name, form: { identity: savedIdentity(network), method: "", domain: "" },
             settings: passwordProfile(network), created: false, typed: false });
     }
@@ -340,8 +548,12 @@ Singleton {
     function forgetNetwork(network: var): void {
         if (isSigningIn(network))
             abandonSignIn();
+        if (wifiAttempt?.network === network)
+            abandonWifiAttempt();
         if (signInFailure?.network === network)
             signInFailure = null;
+        if (wifiFailure?.network === network)
+            wifiFailure = null;
         network.forget();
     }
 
@@ -364,6 +576,7 @@ Singleton {
         const request = signInRequest;
         if (!request)
             return;
+        delete request.password;   // ne conserver aucun secret au-delà de son écriture
         signInRequest = null;
         if (request.created) {
             if (request.settings?.uuid)
@@ -405,8 +618,10 @@ Singleton {
         const list = request?.uuid && !request.settings ? request.network?.nmSettings ?? [] : [];
         for (let i = 0; i < list.length; i++) {
             if (list[i].uuid === request.uuid && list[i].read()?.["802-1x"]) {
-                writeSignIn(Object.assign({}, request, { settings: list[i], password: undefined }),
-                    { "802-1x": { password: request.password } });
+                const password = request.password;
+                delete request.password;
+                writeSignIn(Object.assign({}, request, { settings: list[i] }),
+                    { "802-1x": { password: password } });
                 return;
             }
         }
@@ -588,8 +803,10 @@ Singleton {
 
     // Wi-Fi coupé (interrupteur, mode avion, `nmcli radio`) : la connexion suivie s'arrête, ce n'est pas un échec à annoncer.
     onWifiUsableChanged: {
-        if (!wifiUsable)
+        if (!wifiUsable) {
             abandonSignIn();
+            abandonWifiAttempt();
+        }
     }
 
     function setWifiEnabled(enabled: bool): void {
@@ -654,6 +871,8 @@ Singleton {
     function cancelWifi(): void {
         if (signInRequest?.network?.state === ConnectionState.Connecting)   // annulation de la connexion suivie, pas d'une autre
             abandonSignIn();
+        if (wifiAttempt?.network?.state === ConnectionState.Connecting)
+            abandonWifiAttempt();
         if (wifi)
             Quickshell.execDetached(["sh", "-c", 'u=$(nmcli -t -g GENERAL.CON-UUID device show "$1") && [ -n "$u" ] && nmcli connection down uuid "$u"', "sh", wifi.name]);
     }

@@ -310,6 +310,7 @@ def form_test(ipc, nmcli_log, notify_log, work):
     ipc('setState', 'enterprise', 'Disconnected'); settle(1.2)
     f = form()
     assert not f['signingIn'] and f['failText'] == '' and f['passwordFor'] == '' and not f['failurePending'], f
+    ipc('setState', 'personal', 'Connected'); ipc('setState', 'personal', 'Disconnected'); settle()
 
     # Réseau WPA enregistré en cours, puis réseau entreprise enregistré : l'échec du premier ne se mêle pas au second.
     profile('personal', 'home-uuid', 'none')
@@ -457,11 +458,199 @@ def form_test(ipc, nmcli_log, notify_log, work):
     assert f['title'] == ['Password for Home'] and not f['username']['visible'] and not f['domain']['visible'], f
     assert not f['tabs']['visible'] and f['connect'] == {'visible': True, 'enabled': False}, f
     fill(password='wpa key'); ipc('click', 'Connect'); settle()
-    assert calls()[-1] == ['psk', 'wpa key'] and form()['pending'] == 'Home', calls()
+    f = form()
+    assert calls()[-1] == ['psk', 'wpa key'] and f['pending'] == 'Home', (calls(), f)
+    assert f['password']['text'] == '' and 'password' not in f['wifiAttempt']['keys'], f
+
+    # --- Consolidation D (§ 5.5) : suivi des connexions Wi-Fi simples dans Network.qml ---
+    # 1. Fermeture + destruction du panneau pendant la connexion, puis réouverture immédiate : tentative et état conservés ;
+    #    recliquer la ligne déjà en connexion est ignoré (ni formulaire rouvert ni appel dupliqué).
+    ipc('closePanel'); ipc('destroyPanel'); settle()
+    attempt_closed = json.loads(ipc('wifiAttemptJson'))
+    assert attempt_closed and attempt_closed['name'] == 'Home' and 'password' not in attempt_closed['keys'], attempt_closed
+    ipc('reopenPanel'); settle()
+    f = form()
+    assert f['pending'] == 'Home' and f['stateTextPersonal'] == 'Connecting…' and f['failText'] == '', f
+    assert f['password']['text'] == '' and not f['wifiFailurePending'], f
+    before = calls()
+    ipc('openForm', 'personal'); settle()
+    f = form()
+    assert new_calls(before) == [] and f['pending'] == 'Home' and f['passwordFor'] == '', (calls(), f)
+
+    # 2. Succès pendant que le panneau est fermé/détruit : tentative effacée proprement, aucun échec ni notification.
+    ipc('closePanel'); ipc('destroyPanel'); settle()
+    ipc('setState', 'personal', 'Connected'); settle()
+    assert json.loads(ipc('wifiAttemptJson')) is None and ipc('wifiFailurePending') == 'false' and notified() == []
+    ipc('reopenPanel'); settle()
+    f = form()
+    assert f['pending'] == '' and f['passwordFor'] == '' and f['failText'] == '' and not f['wifiFailurePending'], f
+    ipc('setState', 'personal', 'Disconnected'); settle()
+
+    # 3. Refus de clé (NoSecrets, stateFirst=True : Disconnected avant connectionFailed) panneau fermé/détruit :
+    #    wifiAttemptEnd annulé, notification envoyée, wifiFailure vérifié NON VIDE sans clé 'password' avant consommation,
+    #    puis reprise du formulaire rouge à la réouverture épinglée.
+    ipc('openForm', 'personal'); settle()
+    fill(password='super-secret-wrong-key'); ipc('click', 'Connect'); settle()
+    assert form()['password']['text'] == ''
+    ipc('setState', 'personal', 'Connecting'); settle()
+    ipc('closePanel'); ipc('destroyPanel'); settle()
+    ipc('fail', 'personal', 'NoSecrets', 'true'); settle(1.2)
+    wf_pending = json.loads(ipc('wifiFailureJson'))
+    assert wf_pending and wf_pending['kind'] == 'psk-refused' and wf_pending['keys'] and 'password' not in wf_pending['keys'], wf_pending
+    assert notified()[3:] == ['Wrong password for Home', 'Open the Network panel to enter the password.'], notified()
+    assert 'super-secret-wrong-key' not in notify_log.read_text()
+    ipc('reopenPanel'); settle()
+    f = form()
+    assert f['title'] == ['Wrong password for Home'] and f['passwordFor'] == 'Home' and f['failText'] == '', f
+    assert f['password']['error'] and f['password']['text'] == '' and not f['wifiFailurePending'], f
+    notify_log.unlink()
+
+    # 4. Aperçu temporaire vs panneau épinglé : un échec en aperçu ne consomme pas wifiFailure, n'ouvre pas le champ mot de
+    #    passe, affiche un résumé en lecture seule et notifie ; transition directe aperçu -> épinglage (sans closePanel)
+    #    consomme l'échec et ouvre le formulaire.
+    fill(password='retry-secret'); ipc('click', 'Connect'); settle()
+    ipc('closePanel'); settle(); ipc('previewPanel'); settle()
+    ipc('fail', 'personal', 'NoSecrets', 'false'); settle()
+    f = form()
+    assert f['passwordFor'] == '' and not f['password']['visible'] and f['wifiFailurePending'], f
+    assert f['wifiFailureKeys'] and 'password' not in f['wifiFailureKeys'], f
+    assert f['failText'] == '' and f['displayedFailText'] == 'Wrong password for Home', f
+    assert notified()[3:] == ['Wrong password for Home', 'Open the Network panel to enter the password.'], notified()
+    ipc('reopenPanel'); settle()   # transition directe aperçu -> épinglage (toggle sur le panneau existant)
+    f = form()
+    assert f['title'] == ['Wrong password for Home'] and f['passwordFor'] == 'Home' and f['password']['error'], f
+    assert not f['wifiFailurePending'], f
+    notify_log.unlink()
+
+    # 5. Mot de passe partiellement saisi vidé à la fermeture du panneau (jamais conservé).
+    fill(password='partial-never-submitted'); settle()
+    ipc('closePanel'); settle(); ipc('reopenPanel'); settle()
+    assert form()['password']['text'] == '' and form()['passwordFor'] == '', form()
+
+    # 5b. Réseau WPA enregistré dont le formulaire d'échec est ouvert : un clic direct sur la ligne referme le formulaire,
+    #     vide le mot de passe saisi, relâche holdOpen et lance connectWifi().
+    profile('personal', 'saved-home-uuid', 'none')
+    before = calls()
+    ipc('openForm', 'personal'); settle()
+    ipc('fail', 'personal', 'NoSecrets', 'false'); settle()
+    f = form()
+    assert f['passwordFor'] == 'Home' and f['password']['error'], f
+    fill(password='half-typed'); settle()
+    assert form()['holdOpen']
+    before2 = calls()
+    ipc('openForm', 'personal'); settle()
+    f = form()
+    assert new_calls(before2) == [['connect', '']] and f['pending'] == 'Home', (calls(), f)
+    assert f['passwordFor'] == '' and f['password']['text'] == '' and not f['holdOpen'], f
+    ipc('setState', 'personal', 'Connected'); ipc('setState', 'personal', 'Disconnected'); settle()
+    ipc('reset', 'personal'); settle()
+
+    # 5c. wifiFailure arrivé derrière le formulaire d'un autre réseau (panneau épinglé : 0 notification) :
+    #     si le panneau est fermé sans soumettre, la notification part à la fermeture ; sinon montré à la fermeture du formulaire.
+    ipc('openForm', 'personal'); settle()
+    fill(password='behind-form'); ipc('click', 'Connect'); settle()
+    ipc('openForm', 'enterprise'); settle()   # ouvre le formulaire de Campus (inconnu : ne lance pas de connexion)
+    ipc('fail', 'personal', 'NoSecrets', 'false'); settle()
+    f = form()
+    assert f['passwordFor'] == 'Campus' and f['wifiFailurePending'] and notified() == [], f
+    ipc('closePanel'); settle()
+    assert notified()[3:] == ['Wrong password for Home', 'Open the Network panel to enter the password.'], notified()
+    ipc('reopenPanel'); settle()
+    f = form()
+    assert f['title'] == ['Wrong password for Home'] and f['passwordFor'] == 'Home' and not f['wifiFailurePending'], f
+    notify_log.unlink()
+
+    # 6. Annulation après fermeture/réouverture : abandon de la seule tentative en cours (un autre réseau en Connecting ne
+    #    l'annule pas) ; une erreur ultérieure est ignorée sans notification.
+    fill(password='cancel-me'); ipc('click', 'Connect'); settle()
+    ipc('setState', 'personal', 'Disconnected'); ipc('setState', 'openNet', 'Connecting'); ipc('cancel'); settle()
+    assert form()['pending'] == 'Home', form()
+    ipc('setState', 'openNet', 'Disconnected'); ipc('setState', 'personal', 'Connecting'); settle()
+    ipc('closePanel'); ipc('destroyPanel'); settle()
+    ipc('reopenPanel'); settle()
+    assert form()['pending'] == 'Home'
+    ipc('cancel'); settle()
+    ipc('fail', 'personal', 'WifiClientDisconnected', 'false'); settle()
+    f = form()
+    assert f['pending'] == '' and f['failText'] == '' and f['passwordFor'] == '' and not f['wifiFailurePending'], f
+    assert notified() == [], notified()
+
+    # 6b. Wi-Fi coupé et Forget effacent tentative active et échec en attente sans notification ni erreur.
+    ipc('openForm', 'personal'); settle()
+    fill(password='off-key'); ipc('click', 'Connect'); settle()
+    ipc('wifiOff'); settle()
+    f = form()
+    assert f['pending'] == '' and not f['wifiFailurePending'] and notified() == [], f
+    ipc('configure', json.dumps({'wifiEnabled': True})); settle()
+    ipc('openForm', 'personal'); settle()
+    fill(password='forget-key'); ipc('click', 'Connect'); settle()
+    ipc('closePanel'); settle()
+    ipc('fail', 'personal', 'NoSecrets', 'false'); settle()
+    assert ipc('wifiFailurePending') == 'true'
+    notify_log.unlink()
+    ipc('forget', 'personal'); settle()
+    assert ipc('wifiFailurePending') == 'false'
+    ipc('reopenPanel'); settle()
+    assert form()['passwordFor'] == '' and form()['failText'] == '', form()
+
+    # 7. Nouvelle tentative sur un autre réseau (ouvert : Cafe) + clic redondant ignoré + erreur tardive du précédent (Home) :
+    #    l'erreur tardive de Home est totalement ignorée, la tentative Cafe suit son cours puis échoue proprement.
+    ipc('openForm', 'personal'); settle()
+    fill(password='old-attempt'); ipc('click', 'Connect'); settle()
+    ipc('closePanel'); ipc('destroyPanel'); settle()
+    ipc('reopenPanel'); settle()
+    ipc('openForm', 'openNet'); settle()
+    f = form()
+    assert f['pending'] == 'Cafe' and f['stateTextOpen'] == 'Connecting…', f
+    before_open = calls()
+    ipc('openForm', 'openNet'); settle()
+    assert new_calls(before_open) == [] and form()['pending'] == 'Cafe', (calls(), form())
+    # Erreur tardive de l'ancienne tentative Home : doit être ignorée !
+    ipc('fail', 'personal', 'NoSecrets', 'false'); settle()
+    f = form()
+    assert f['pending'] == 'Cafe' and f['failText'] == '' and f['passwordFor'] == '' and not f['wifiFailurePending'], f
+    assert notified() == [], notified()
+    # Fermeture + échec du réseau ouvert Cafe : message simple (sans formulaire mot de passe) à la réouverture.
+    ipc('closePanel'); ipc('destroyPanel'); settle()
+    ipc('fail', 'openNet', 'WifiClientFailed', 'false'); settle()
+    assert notified()[3:] == ['Could not connect to Cafe', 'Open the Network panel to try again.'], notified()
+    ipc('reopenPanel'); settle()
+    f = form()
+    assert f['pending'] == '' and f['passwordFor'] == '' and f['failText'] == 'Could not connect to Cafe', f
+    assert not f['wifiFailurePending'], f
+    notify_log.unlink()
+
+    # 8. Déconnexion silencieuse (Connecting -> Disconnected sans connectionFailed) panneau fermé : échec neutre + formulaire.
+    ipc('openForm', 'personal'); settle()
+    fill(password='weak-signal'); ipc('click', 'Connect'); settle()
+    ipc('setState', 'personal', 'Connecting'); settle()
+    ipc('closePanel'); ipc('destroyPanel'); settle()
+    ipc('setState', 'personal', 'Disconnected'); settle(1.2)
+    assert ipc('wifiFailurePending') == 'true'
+    assert notified()[3:] == ['Could not connect to Home — weak signal or wrong password',
+                              'Open the Network panel to enter the password.'], notified()
+    ipc('reopenPanel'); settle()
+    f = form()
+    assert f['passwordFor'] == 'Home' and not f['password']['error'], f
+    assert f['failText'] == 'Could not connect to Home — weak signal or wrong password', f
+    notify_log.unlink()
+
+    # 9. Réseau WPA disparu avant la réouverture du panneau : message seul, sans formulaire ni erreur QML.
+    ipc('makeTempWpa', 'TempWpa'); ipc('openForm', 'temp'); settle()
+    fill(password='vanish-key'); ipc('click', 'Connect'); settle()
+    ipc('closePanel'); ipc('destroyPanel'); settle()
+    ipc('fail', 'temp', 'NoSecrets', 'false'); settle()
+    ipc('destroyTemp'); settle()
+    ipc('reopenPanel'); settle()
+    f = form()
+    assert f['failText'] == 'Wrong password for TempWpa' and f['passwordFor'] == '' and not f['wifiFailurePending'], f
+    notify_log.unlink()
+
     print('PASS QML: enterprise form (Connect button, TTLS needs a domain, translated nmcli, new profile removed on failure, '
           'retry, expired saved password via the watched list or a click, existing profile kept, closed or previewed panel, '
           'cancel of the tracked attempt only, other connection, overlapping creations, watchdog, vanished network, nmcli '
-          'failure), WPA form')
+          'failure), WPA & simple Wi-Fi service tracking (close/destroy/reopen, success, failure, preview vs pinned, cancel, '
+          'switch + late error ignored, silent disconnect, vanished network, zero password retention)')
 
 
 def form_pending(ipc):
@@ -620,7 +809,8 @@ echo "Connexion « Campus » ajoutée avec succès."
             # Journal en couleurs : codes ANSI retirés avant le filtre des catégories.
             lines = [re.sub(r'\x1b\[[0-9;]*m', '', line) for line in log.read_text().splitlines()]
             errors = [line for line in lines if ('WARN' in line or 'ERROR' in line)
-                      and 'qt.qpa.services:' not in line and 'qt.qpa.wayland.textinput:' not in line]
+                      and 'qt.qpa.services:' not in line and 'qt.qpa.wayland.textinput:' not in line
+                      and 'Quickshell was built against Qt ' not in line]
             assert not errors, '\n'.join(errors)
             print('PASS QML: portal/full/limited, guarded click, browser argv, polling, disabled checks/radio, route attribution, primary connection, reconnect, preview/pinned, multiple panels')
             for name in ('portal', 'enterprise-form', 'enterprise-refused'):

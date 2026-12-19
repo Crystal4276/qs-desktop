@@ -34,36 +34,42 @@ Panel {
     // fermeture automatique. (Pas pendant une connexion entreprise : le clavier resterait pris ; son échec est notifié, puis
     // montré à l'ouverture suivante.)
     holdOpen: [identity, password, domain].some(field => field.text !== "")
-    // Dernier réseau dont la connexion a été demandée ici, et message de son échec.
-    property var pending: null
+    // Tentative Wi-Fi simple en cours suivie par le service (survit à la fermeture/reconstruction du panneau).
+    readonly property var pending: Network.wifiAttempt?.network ?? null
     property string failText: ""
+    // En aperçu temporaire (non épinglé) : montre un résumé en lecture seule de l'échec en attente sans le consommer
+    // ni ouvrir de champ de mot de passe (celui-ci attend l'épinglage).
+    readonly property string displayedFailText: root.failText !== "" ? root.failText : (!root.pinned ? Network.pendingFailureSummary : "")
 
     readonly property var others: Network.wifiNetworks.filter(n => n !== Network.currentWifi)
 
-    // Fermé : demandes en cours oubliées (un échec plus tard, panneau fermé, n'est pas annoncé à la réouverture), sauf l'échec
-    // d'une connexion entreprise, gardé par le service et montré une fois le panneau épinglé (pas pendant un aperçu au survol,
-    // qui le perdrait en se refermant).
+    // Fermé : le formulaire et le mot de passe en cours de saisie sont vidés ; les tentatives et échecs restent suivis
+    // par le service et sont retrouvés à la réouverture (épinglée) du panneau.
     onVisibleChanged: {
         Network.setPanelOpen("network", root, visible);
         if (!visible) {
             passwordFor = null;
             passwordRefused = false;
-            pending = null;
+            password.text = "";
             failText = "";
         }
     }
-    onPinnedChanged: showSignInFailure()
-    Component.onDestruction: Network.setPanelOpen("network", root, false)
+    onPinnedChanged: showPendingFailure()
+    Component.onCompleted: {
+        if (pinned)
+            showPendingFailure();
+    }
+    Component.onDestruction: {
+        password.text = "";
+        Network.setPanelOpen("network", root, false);
+    }
 
     function stateText(network): string {
-        switch (network.state) {
-        case NM.ConnectionState.Connecting:
+        if (network.state === NM.ConnectionState.Connecting || Network.isConnectingWifi(network))
             return "Connecting…";
-        case NM.ConnectionState.Disconnecting:
+        if (network.state === NM.ConnectionState.Disconnecting)
             return "Disconnecting…";
-        default:
-            return "";
-        }
+        return "";
     }
 
     function rowSubtext(network): string {
@@ -76,9 +82,9 @@ Panel {
     }
 
     function activate(network): void {
-        // Réseau dont la connexion entreprise est suivie (profil tout juste créé, pas encore « Connecting ») : le clic
-        // l'abandonnerait.
-        if (network.connected || network.stateChanging || Network.isSigningIn(network))
+        // Réseau dont la connexion (simple ou entreprise) est déjà suivie par le service : un clic supplémentaire
+        // l'abandonnerait ou rouvrirait son formulaire.
+        if (network.connected || network.stateChanging || Network.isConnectingWifi(network))
             return;
         failText = "";
         if (passwordFor !== network) {   // demande de mot de passe d'un autre réseau : abandonnée
@@ -95,14 +101,13 @@ Panel {
             return;
         }
         if (Network.isEnterprise(network.security) && Network.passwordProfile(network) !== null) {
-            pending = null;   // suivie par le service (échec repris par showSignInFailure), plus par le panneau
             passwordFor = null;   // formulaire d'un échec précédent de ce réseau : refermé
             Network.connectEnterprise(network);
             return;
         }
-        Network.abandonSignIn();   // une autre connexion remplace celle qui était suivie
-        pending = network;
-        network.connect();
+        passwordFor = null;   // formulaire d'un échec précédent de ce réseau enregistré : refermé
+        passwordRefused = false;
+        Network.connectWifi(network);
     }
 
     // « Connect » ou Entrée dans un champ du formulaire, une fois les champs requis remplis.
@@ -112,42 +117,58 @@ Panel {
             return;
         const values = [identity.text.trim(), password.text, method, domain.text.trim()];
         const isEnterprise = enterprise;
+        password.text = "";
         passwordFor = null;
         passwordRefused = false;
         failText = "";
-        if (isEnterprise) {
-            pending = null;
+        if (isEnterprise)
             Network.signInEnterprise(network, ...values);
-        } else {
-            Network.abandonSignIn();
-            pending = network;
-            network.connectWithPsk(values[1]);
-        }
+        else
+            Network.connectWifiWithPsk(network, values[1]);
     }
 
-    // Échec d'une connexion entreprise (même survenu panneau fermé, ou mot de passe enregistré refusé hors panneau) : formulaire
-    // repris avec ce qui avait été saisi, mot de passe vide ; refus en rouge dans le titre, autre échec en message. Formulaire
-    // d'un autre réseau en cours : l'échec attend.
-    function showSignInFailure(): void {
-        const waiting = Network.signInFailure;
-        if (!pinned || !waiting || (passwordFor !== null && passwordFor !== waiting.network))
+    // Échec suivi par le service (entreprise ou connexion Wi-Fi simple, même survenu panneau fermé ou reconstruit) :
+    // consommé uniquement quand le panneau est épinglé ; un simple aperçu au survol ne consomme jamais l'échec.
+    // Formulaire d'un autre réseau en cours : l'échec attend sa fermeture.
+    function showPendingFailure(): void {
+        if (!pinned)
             return;
-        const failure = Network.takeSignInFailure();
-        // Identifiant ou mot de passe tapé refusé : titre et champs en rouge ; autre échec (mot de passe enregistré refusé,
-        // peut-être expiré, compris) : message.
-        failText = failure.kind === "refused" ? "" : Network.failureText(failure);
-        // Réseau disparu depuis (hors de portée) : message seul, plus de formulaire possible. Objet détruit : la référence
-        // reste, mais ses propriétés sont indéfinies (vérifié sur banc).
-        if (failure.network?.name !== failure.name) {
-            failText = Network.failureText(failure);
+        const signInWaiting = Network.signInFailure;
+        if (signInWaiting && (passwordFor === null || passwordFor === signInWaiting.network)) {
+            const failure = Network.takeSignInFailure();
+            // Identifiant ou mot de passe tapé refusé : titre et champs en rouge ; autre échec (mot de passe enregistré refusé,
+            // peut-être expiré, compris) : message.
+            failText = failure.kind === "refused" ? "" : Network.failureText(failure);
+            // Réseau disparu depuis (hors de portée) : message seul, plus de formulaire possible. Objet détruit : la référence
+            // reste, mais ses propriétés sont indéfinies (vérifié sur banc).
+            if (failure.network?.name !== failure.name) {
+                failText = Network.failureText(failure);
+                return;
+            }
+            passwordFor = failure.network;
+            resetForm();   // même réseau déjà affiché : pas de passwordForChanged
+            passwordRefused = failure.kind === "refused";
+            identity.text = failure.identity;
+            method = failure.method || "peap";
+            domain.text = failure.domain;
             return;
         }
-        passwordFor = failure.network;
-        resetForm();   // même réseau déjà affiché : pas de passwordForChanged
-        passwordRefused = failure.kind === "refused";
-        identity.text = failure.identity;
-        method = failure.method || "peap";
-        domain.text = failure.domain;
+        const wifiWaiting = Network.wifiFailure;
+        if (wifiWaiting && (passwordFor === null || passwordFor === wifiWaiting.network)) {
+            const failure = Network.takeWifiFailure();
+            if (failure.network?.name !== failure.name) {
+                failText = Network.failureText(failure);
+                return;
+            }
+            if (failure.promptPassword) {
+                failText = failure.passwordRefused ? "" : Network.failureText(failure);
+                passwordFor = failure.network;
+                resetForm();
+                passwordRefused = failure.passwordRefused;
+            } else {
+                failText = Network.failureText(failure);
+            }
+        }
     }
 
     // Réseau du formulaire connecté entre-temps (connexion automatique, autre outil) : formulaire et message dépassés.
@@ -165,41 +186,10 @@ Panel {
     Connections {
         target: Network
         function onSignInFailureChanged() {
-            root.showSignInFailure();
+            root.showPendingFailure();
         }
-    }
-
-    Connections {
-        target: root.pending
-        ignoreUnknownSignals: true
-        // Connecté : plus rien à surveiller.
-        function onConnectedChanged() {
-            if (root.pending?.connected) {
-                root.pending = null;
-                root.failText = "";
-            }
-        }
-        function onConnectionFailed(reason) {
-            const network = root.pending;
-            root.pending = null;
-            // Clé refusée : NetworkManager le signale par l'absence de secrets (« Wrong password ») ; une déconnexion ou un délai
-            // pendant l'authentification peut venir de la clé ou du signal : message neutre et mot de passe proposé. La saisie
-            // met à jour le profil enregistré (Quickshell, connectWithPsk), sans en créer un autre.
-            // Clé WPA attendue, ou sécurité non reconnue (drapeaux inhabituels) : le mot de passe peut être proposé. Réseau
-            // entreprise ici : profil sans mot de passe (certificats, éditeur) ; ceux à mot de passe passent par le service.
-            const secured = !Network.isOpen(network.security) && !Network.needsEditor(network.security)
-                && !Network.isEnterprise(network.security);
-            if (secured && reason === NM.ConnectionFailReason.NoSecrets) {
-                root.passwordRefused = true;
-                root.passwordFor = network;
-            } else if (secured && [NM.ConnectionFailReason.WifiClientDisconnected, NM.ConnectionFailReason.WifiClientFailed,
-                NM.ConnectionFailReason.WifiAuthTimeout].includes(reason)) {
-                root.failText = `Could not connect to ${network.name} — weak signal or wrong password`;
-                root.passwordRefused = false;
-                root.passwordFor = network;
-            } else {
-                root.failText = `Could not connect to ${network.name}`;
-            }
+        function onWifiFailureChanged() {
+            root.showPendingFailure();
         }
     }
 
@@ -208,7 +198,7 @@ Panel {
     onPasswordForChanged: {
         resetForm();
         if (passwordFor === null)
-            Qt.callLater(showSignInFailure);
+            Qt.callLater(showPendingFailure);
     }
 
     function resetForm(): void {
@@ -262,8 +252,8 @@ Panel {
         }
 
         PanelSection {
-            visible: root.failText !== ""
-            text: root.failText
+            visible: root.displayedFailText !== ""
+            text: root.displayedFailText
             color: Theme.panel.warning
             wrapMode: Text.Wrap
         }
@@ -282,7 +272,7 @@ Panel {
                 Network.openCaptivePortal(network);
             }
             onCancelled: {
-                root.pending = null;   // annulation : pas un échec à signaler
+                Network.abandonWifiAttemptFor(Network.currentWifi);   // annulation : pas un échec à signaler
                 root.failText = "";
             }
         }
@@ -310,7 +300,7 @@ Panel {
                         color: Theme.panel.text
                         level: Network.wifiLevel(modelData.signalStrength)
                         secure: !Network.isOpen(modelData.security)
-                        connecting: modelData.state === NM.ConnectionState.Connecting
+                        connecting: modelData.state === NM.ConnectionState.Connecting || Network.isConnectingWifi(modelData)
                     }
                     text: modelData.name
                     subtext: root.rowSubtext(modelData)

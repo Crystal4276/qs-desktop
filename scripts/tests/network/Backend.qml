@@ -44,6 +44,7 @@ QtObject {
     property FakeWifi enterprise: FakeWifi { name: "Campus" }
     property FakeWifi library: FakeWifi { name: "Library" }
     property FakeWifi personal: FakeWifi { name: "Home"; security: WifiSecurityType.Wpa2Psk }
+    property FakeWifi openNet: FakeWifi { name: "Cafe"; security: WifiSecurityType.Open }
     property var temp: null   // réseau qui disparaît (hors de portée) ; sans parent (un singleton parent fait planter Qt)
     property Component profileComponent: Component { FakeProfile {} }
     property Component wifiComponent: Component { FakeWifi {} }

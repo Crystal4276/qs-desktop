@@ -48,6 +48,8 @@ Singleton {
         ? Math.max(20, Number(Quickshell.env("QS_HANDOFF_CONFIRM_MS"))) : 1500
     readonly property int airplayReleaseMs: _testMode && Number(Quickshell.env("QS_HANDOFF_RELEASE_MS")) > 0
         ? Math.max(100, Number(Quickshell.env("QS_HANDOFF_RELEASE_MS"))) : 12000
+    readonly property int skipGraceMs: _testMode && Number(Quickshell.env("QS_HANDOFF_GRACE_MS")) > 0
+        ? Math.max(50, Number(Quickshell.env("QS_HANDOFF_GRACE_MS"))) : 5000
 
     function isMultiroomSink(node: PwNode): bool {
         return node?.properties?.["application.name"] === "Snapcast";
@@ -90,8 +92,11 @@ Singleton {
     property string _busyKind: ""
     property string _controlAction: ""
     property var _controlQueue: []
-    property string _lastControlDeviceId: ""
-    property double _lastControlMs: 0
+    // Tolérance courte après changement de piste réussi (`next`/`previous`) : compense le retard (~2 s) des métadonnées
+    // AirPlay 2 uniquement sur le même appareil distant et tant que le titre AirPlay reste un titre pré-saut connu.
+    property string _skipGraceDeviceId: ""
+    property var _skipGraceTitles: []
+    property double _skipGraceMs: 0
     property string lastAction: ""
     property string lastError: ""
 
@@ -155,8 +160,7 @@ Singleton {
             }
             root._airplayOwned = false;
             root._lastAirplayTitle = "";
-            root._lastControlDeviceId = "";
-            root._lastControlMs = 0;
+            root._clearSkipGrace();
             if (root.spotifyPlaying && !root._localSpotifyActive)
                 localSpotifyConfirmTimer.restart();
         }
@@ -175,18 +179,86 @@ Singleton {
         }
     }
 
-    function _airplayTitleMismatch(spTitleRaw: string): bool {
-        const liveApTitle = String(_shairportPlayer?.trackTitle ?? "").trim();
+    function _clearSkipGrace(): void {
+        _skipGraceDeviceId = "";
+        _skipGraceTitles = [];
+        _skipGraceMs = 0;
+    }
+
+    function _normalizeAirplayTitle(raw: string): string {
+        const t = String(raw ?? "").split(" • ")[0].trim().toLowerCase();
+        return t === "not available" ? "" : t;
+    }
+
+    function _currentAirplayTitle(): string {
+        const live = _normalizeAirplayTitle(_shairportPlayer?.trackTitle ?? "");
+        if (live !== "")
+            return live;
         const apAge = _lastAirplayActiveMs > 0 ? Date.now() - _lastAirplayActiveMs : -1;
         const recentAp = airplayActive || (apAge >= 0 && apAge <= 15000);
-        const apRaw = liveApTitle !== "" ? liveApTitle : (recentAp ? _lastAirplayTitle : "");
-        const apTitle = apRaw.split(" • ")[0].trim().toLowerCase();
+        return recentAp ? _normalizeAirplayTitle(_lastAirplayTitle) : "";
+    }
+
+    function _titlesMatch(apTitle: string, spTitleRaw: string): bool {
         const spTitle = String(spTitleRaw ?? "").trim().toLowerCase();
-        if (apTitle === "" || apTitle === "not available" || spTitle === "")
-            return false;
-        const titlesMatch = apTitle === spTitle
+        if (apTitle === "" || spTitle === "")
+            return true;
+        return apTitle === spTitle
             || (apTitle.length >= 4 && spTitle.length >= 4 && (apTitle.includes(spTitle) || spTitle.includes(apTitle)));
-        return !titlesMatch;
+    }
+
+    function _airplayTitleMismatch(spTitleRaw: string): bool {
+        return !_titlesMatch(_currentAirplayTitle(), spTitleRaw);
+    }
+
+    function _observeAirplayTitle(raw: string): void {
+        const t = String(raw ?? "").trim();
+        if (t === "")
+            return;
+        _lastAirplayTitle = t;
+        const norm = _normalizeAirplayTitle(t);
+        if (_skipGraceMs > 0 && norm !== "" && !_skipGraceTitles.some(prev => _titlesMatch(norm, prev)))
+            _clearSkipGrace();
+    }
+
+    // Ouvre ou prolonge la tolérance uniquement après un changement de piste (`next`/`previous`) réussi.
+    // Associe l'appareil distant et les titres connus avant le saut (titre AirPlay courant et titre Spotify précédent pour
+    // tolérer les doubles sauts rapides avec mise à jour intermédiaire retardée).
+    function _recordSkipGrace(deviceId: string, preAirplayTitle: string, preSpotifyTitle: string): void {
+        if (deviceId === "") {
+            _clearSkipGrace();
+            return;
+        }
+        const now = Date.now();
+        const stillValid = _skipGraceDeviceId === deviceId && _skipGraceMs > 0 && (now - _skipGraceMs) <= skipGraceMs;
+        const titles = stillValid ? _skipGraceTitles.slice() : [];
+        for (const candidate of [preAirplayTitle, _normalizeAirplayTitle(preSpotifyTitle)]) {
+            if (candidate !== "" && !titles.includes(candidate))
+                titles.push(candidate);
+        }
+        _skipGraceDeviceId = deviceId;
+        _skipGraceTitles = titles.slice(-4);
+        _skipGraceMs = now;
+    }
+
+    // Vrai uniquement si une tolérance de changement de piste est encore active pour cet appareil ET si le titre AirPlay
+    // courant reste compatible (vide ou encore égal à un titre pré-saut connu). Si le contenu AirPlay a basculé vers un
+    // titre incompatible (ex. vidéo) ou que l'appareil diffère, la tolérance est annulée immédiatement.
+    function _canUseSkipGrace(deviceId: string): bool {
+        if (_skipGraceMs <= 0)
+            return false;
+        const age = Date.now() - _skipGraceMs;
+        if (age < 0 || age > skipGraceMs || deviceId === "" || deviceId !== _skipGraceDeviceId) {
+            _clearSkipGrace();
+            return false;
+        }
+        const curAp = _currentAirplayTitle();
+        if (curAp === "")
+            return true;
+        if (_skipGraceTitles.some(t => _titlesMatch(curAp, t)))
+            return true;
+        _clearSkipGrace();
+        return false;
     }
 
     function _parseJson(raw: string): var {
@@ -316,8 +388,7 @@ Singleton {
             return;
         }
         if (wasMulti) {
-            _lastControlDeviceId = "";
-            _lastControlMs = 0;
+            _clearSkipGrace();
             if (_busyKind === "airplay" || _busyKind === "control" || airplayResumeTimer.running || activeCheckProc.running)
                 _abortHandoff();
             if (airplayActive) {
@@ -357,8 +428,10 @@ Singleton {
                 _abortHandoff();
         }
 
-        if (_shairportPlayer !== sps)
+        if (_shairportPlayer !== sps) {
             _shairportPlayer = sps;
+            _clearSkipGrace();
+        }
         const st = sps ? sps.playbackState : MprisPlaybackState.Stopped;
         const active = st !== MprisPlaybackState.Stopped;
         const playing = st === MprisPlaybackState.Playing;
@@ -377,13 +450,11 @@ Singleton {
             _lastAirplayActiveMs = Date.now();
         const curApTitle = String(sps?.trackTitle ?? "").trim();
         if (curApTitle !== "")
-            _lastAirplayTitle = curApTitle;
+            _observeAirplayTitle(curApTitle);
         else if (!wasActive && active)
             _lastAirplayTitle = "";
-        if (!wasActive && active) {
-            _lastControlDeviceId = "";
-            _lastControlMs = 0;
-        }
+        if ((!wasActive && active) || (wasActive && !active))
+            _clearSkipGrace();
 
         const wasAirplayOwned = _airplayOwned;
         const wasLocalSpotify = _localSpotifyActive;
@@ -510,9 +581,7 @@ Singleton {
             root._refreshPlayers();
         }
         function onTrackTitleChanged(): void {
-            const t = String(root._shairportPlayer?.trackTitle ?? "").trim();
-            if (t !== "")
-                root._lastAirplayTitle = t;
+            root._observeAirplayTitle(root._shairportPlayer?.trackTitle ?? "");
         }
     }
 
@@ -609,8 +678,7 @@ Singleton {
             airplayReleaseTimer.stop();
             root._airplayOwned = false;
             root._lastAirplayTitle = "";
-            root._lastControlDeviceId = "";
-            root._lastControlMs = 0;
+            root._clearSkipGrace();
             const cbs = root._dropCallbacks.slice();
             root._dropCallbacks = [];
             if (exitCode !== 0 && root.lastAction !== "cancelled") {
@@ -835,6 +903,59 @@ Singleton {
         }
     }
 
+    // Requête Spotify Web API authentifiée avec limitation centralisée à une seule nouvelle tentative d'authentification
+    // (`authBudget.retried`). Préserve les annulations par `_gen`, les réponses HTTP 204, les erreurs réseau et la
+    // vérification optionnelle de sortie audio locale (`requireLocalOutput`).
+    function _spotifyRequest(gen: int, opts: var, onDone: var): void {
+        const requireLocal = opts.requireLocalOutput === true;
+        const authBudget = opts.authBudget ?? ({ retried: false });
+        const attempt = forceRefresh => {
+            _ensureToken(gen, forceRefresh, (tokOk, tokErr) => {
+                if (gen !== _gen)
+                    return;
+                if (requireLocal && isMultiroomSink(Audio.sink)) {
+                    _finishBusy();
+                    return;
+                }
+                if (!tokOk) {
+                    onDone({ tokenFailed: true, status: 0, data: null, err: tokErr, authBudget: authBudget });
+                    return;
+                }
+                const headers = { "Authorization": `Bearer ${_accessToken}` };
+                if (opts.contentType)
+                    headers["Content-Type"] = opts.contentType;
+                _request(gen, opts.method, `${apiBaseUrl}${opts.path}`, headers, opts.body ?? "", (status, data, err) => {
+                    if (gen !== _gen)
+                        return;
+                    if (requireLocal && isMultiroomSink(Audio.sink)) {
+                        _finishBusy();
+                        return;
+                    }
+                    if (status === 401 && !authBudget.retried) {
+                        authBudget.retried = true;
+                        _accessToken = "";
+                        _tokenExpiresAt = 0;
+                        attempt(true);
+                        return;
+                    }
+                    onDone({ tokenFailed: false, status: status, data: data, err: err, authBudget: authBudget });
+                });
+            });
+        };
+        attempt(false);
+    }
+
+    // Lecture authentifiée de l'état Spotify distant (`/me/player`), partagée entre reprise AirPlay, contrôle média et
+    // transfert vers la sortie locale.
+    function _fetchSpotifyPlayer(gen: int, opts: var, onDone: var): void {
+        _spotifyRequest(gen, {
+            method: "GET",
+            path: "/me/player?additional_types=track,episode",
+            requireLocalOutput: opts?.requireLocalOutput === true,
+            authBudget: opts?.authBudget ?? ({ retried: false })
+        }, onDone);
+    }
+
     function _resumeAirplaySpotify(): void {
         const retriesLeft = _resumeRetriesLeft;
         _abortHandoff();
@@ -851,112 +972,100 @@ Singleton {
                 _finishBusy();
                 return;
             }
-            _checkAndResumeAirplay(gen, false);
+            _checkAndResumeAirplay(gen);
         };
         configFile.reload();
     }
 
-    function _checkAndResumeAirplay(gen: int, retriedAuth: bool): void {
-        _ensureToken(gen, retriedAuth, (tokOk, tokErr) => {
-            if (gen !== _gen)
-                return;
-            if (!tokOk) {
+    function _checkAndResumeAirplay(gen: int): void {
+        _fetchSpotifyPlayer(gen, {}, res => {
+            if (res.tokenFailed) {
                 _resumeRetriesLeft = 0;
-                lastError = tokErr;
+                lastError = res.err;
                 _finishBusy();
                 return;
             }
-            _request(gen, "GET", `${apiBaseUrl}/me/player?additional_types=track,episode`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
-                if (gen !== _gen)
-                    return;
-                if (status === 401 && !retriedAuth) {
-                    _accessToken = "";
-                    _tokenExpiresAt = 0;
-                    _checkAndResumeAirplay(gen, true);
-                    return;
-                }
-                if (status !== 200 || !data) {
-                    _resumeRetriesLeft = 0;
-                    _finishBusy();
-                    console.info(`MultiroomHandoff: resume-skip (${err || ("player-http-" + status)})`);
-                    return;
-                }
-                const activeName = String(data.device?.name ?? "").trim().toLowerCase();
-                const activeId = String(data.device?.id ?? "").trim();
-                const targetLower = deviceName.trim().toLowerCase();
-                if (data.is_playing === true) {
-                    // Si Spotify joue déjà sur l'appareil distant ET qu'AirPlay/Spotify jouent, la reprise est confirmée :
-                    // couper les retries immédiatement pour ne jamais annuler une pause manuelle 1–3 s plus tard.
-                    const playingOnRemote = activeName !== "" && activeName !== targetLower;
-                    if (playingOnRemote && airplayPlaying && spotifyPlaying) {
-                        _resumeRetriesLeft = 0;
-                        _localSpotifyLastMs = 0;
-                        _finishBusy();
-                        console.info("MultiroomHandoff: resume-skip (already-playing-remote)");
-                        return;
-                    }
-                    if (_resumeRetriesLeft > 0) {
-                        _resumeRetriesLeft--;
-                        _scheduleAirplayResume(resumeDelayMs);
-                    } else {
-                        _localSpotifyLastMs = 0;
-                        console.info("MultiroomHandoff: resume-skip (already-playing)");
-                    }
-                    _finishBusy();
-                    return;
-                }
-                if (activeName === "" || activeName === targetLower) {
-                    if (_resumeRetriesLeft > 0) {
-                        _resumeRetriesLeft--;
-                        _scheduleAirplayResume(resumeDelayMs);
-                    } else {
-                        console.info("MultiroomHandoff: resume-skip (local-device)");
-                    }
-                    _finishBusy();
-                    return;
-                }
-                if (_airplayTitleMismatch(data.item?.name ?? "")) {
+            if (res.status !== 200 || !res.data) {
+                _resumeRetriesLeft = 0;
+                _finishBusy();
+                console.info(`MultiroomHandoff: resume-skip (${res.err || ("player-http-" + res.status)})`);
+                return;
+            }
+            const data = res.data;
+            const activeName = String(data.device?.name ?? "").trim().toLowerCase();
+            const activeId = String(data.device?.id ?? "").trim();
+            const targetLower = deviceName.trim().toLowerCase();
+            if (data.is_playing === true) {
+                // Si Spotify joue déjà sur l'appareil distant ET qu'AirPlay/Spotify jouent, la reprise est confirmée :
+                // couper les retries immédiatement pour ne jamais annuler une pause manuelle 1–3 s plus tard.
+                const playingOnRemote = activeName !== "" && activeName !== targetLower;
+                if (playingOnRemote && airplayPlaying && spotifyPlaying) {
                     _resumeRetriesLeft = 0;
                     _localSpotifyLastMs = 0;
                     _finishBusy();
-                    console.info("MultiroomHandoff: resume-skip (title-mismatch)");
+                    console.info("MultiroomHandoff: resume-skip (already-playing-remote)");
                     return;
                 }
-                const playUrl = activeId !== ""
-                    ? `${apiBaseUrl}/me/player/play?device_id=${encodeURIComponent(activeId)}`
-                    : `${apiBaseUrl}/me/player/play`;
-                _request(
-                    gen, "PUT", playUrl,
-                    { "Authorization": `Bearer ${_accessToken}`, "Content-Type": "application/json" },
-                    "{}",
-                    (playStatus, _playData, playErr) => {
-                        if (gen !== _gen)
-                            return;
-                        if (playStatus === 401 && !retriedAuth) {
-                            _accessToken = "";
-                            _tokenExpiresAt = 0;
-                            _checkAndResumeAirplay(gen, true);
-                            return;
-                        }
-                        if (playStatus === 200 || playStatus === 204) {
-                            _resumeRetriesLeft = 0;
-                            localSpotifyConfirmTimer.stop();
-                            _localSpotifyActive = false;
-                            _localSpotifyLastMs = 0;
-                            _airplayOwned = true;
-                            lastAction = "resumed-airplay";
-                            lastError = "";
-                            _finishBusy();
-                            _switchToMultiroomIfNeeded("");
-                            console.info("MultiroomHandoff: resumed-airplay");
-                            return;
-                        }
-                        _resumeRetriesLeft = 0;
-                        lastError = playErr || `resume-http-${playStatus}`;
-                        _finishBusy();
-                        console.info(`MultiroomHandoff: resume-error (${lastError})`);
-                    }
-                );
+                if (_resumeRetriesLeft > 0) {
+                    _resumeRetriesLeft--;
+                    _scheduleAirplayResume(resumeDelayMs);
+                } else {
+                    _localSpotifyLastMs = 0;
+                    console.info("MultiroomHandoff: resume-skip (already-playing)");
+                }
+                _finishBusy();
+                return;
+            }
+            if (activeName === "" || activeName === targetLower) {
+                if (_resumeRetriesLeft > 0) {
+                    _resumeRetriesLeft--;
+                    _scheduleAirplayResume(resumeDelayMs);
+                } else {
+                    console.info("MultiroomHandoff: resume-skip (local-device)");
+                }
+                _finishBusy();
+                return;
+            }
+            if (_airplayTitleMismatch(data.item?.name ?? "")) {
+                _resumeRetriesLeft = 0;
+                _localSpotifyLastMs = 0;
+                _finishBusy();
+                console.info("MultiroomHandoff: resume-skip (title-mismatch)");
+                return;
+            }
+            const playPath = activeId !== ""
+                ? `/me/player/play?device_id=${encodeURIComponent(activeId)}`
+                : "/me/player/play";
+            _spotifyRequest(gen, {
+                method: "PUT",
+                path: playPath,
+                contentType: "application/json",
+                body: "{}",
+                authBudget: res.authBudget
+            }, playRes => {
+                if (playRes.tokenFailed) {
+                    _resumeRetriesLeft = 0;
+                    lastError = playRes.err;
+                    _finishBusy();
+                    return;
+                }
+                if (playRes.status === 200 || playRes.status === 204) {
+                    _resumeRetriesLeft = 0;
+                    localSpotifyConfirmTimer.stop();
+                    _localSpotifyActive = false;
+                    _localSpotifyLastMs = 0;
+                    _airplayOwned = true;
+                    lastAction = "resumed-airplay";
+                    lastError = "";
+                    _finishBusy();
+                    _switchToMultiroomIfNeeded("");
+                    console.info("MultiroomHandoff: resumed-airplay");
+                    return;
+                }
+                _resumeRetriesLeft = 0;
+                lastError = playRes.err || `resume-http-${playRes.status}`;
+                _finishBusy();
+                console.info(`MultiroomHandoff: resume-error (${lastError})`);
             });
         });
     }
@@ -1008,7 +1117,7 @@ Singleton {
                 _finishAirplayControlFallback(action, "");
                 return;
             }
-            _executeAirplayControl(gen, action, false);
+            _executeAirplayControl(gen, action);
         };
         configFile.reload();
         return true;
@@ -1030,7 +1139,7 @@ Singleton {
                 _finishAirplayControlFallback(nextAct, "");
                 return;
             }
-            _executeAirplayControl(gen, nextAct, false);
+            _executeAirplayControl(gen, nextAct);
             return;
         }
         _controlQueue = [];
@@ -1039,6 +1148,7 @@ Singleton {
 
     function _finishAirplayControlFallback(action: string, errMsg: string): void {
         _controlQueue = [];
+        _clearSkipGrace();
         if (action === "pause") {
             _dropAirplay(null);
             lastAction = "control-drop";
@@ -1052,87 +1162,72 @@ Singleton {
         _finishBusy();
     }
 
-    function _executeAirplayControl(gen: int, action: string, retriedAuth: bool): void {
-        _ensureToken(gen, retriedAuth, (tokOk, tokErr) => {
-            if (gen !== _gen)
-                return;
-            if (!tokOk) {
-                _finishAirplayControlFallback(action, tokErr);
+    function _executeAirplayControl(gen: int, action: string): void {
+        _fetchSpotifyPlayer(gen, {}, res => {
+            if (res.tokenFailed) {
+                _finishAirplayControlFallback(action, res.err);
                 return;
             }
-            _request(gen, "GET", `${apiBaseUrl}/me/player?additional_types=track,episode`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
-                if (gen !== _gen)
-                    return;
-                if (status === 401 && !retriedAuth) {
-                    _accessToken = "";
-                    _tokenExpiresAt = 0;
-                    _executeAirplayControl(gen, action, true);
+            if (res.status === 204) {
+                _finishAirplayControlFallback(action, "");
+                return;
+            }
+            if (res.status !== 200 || !res.data) {
+                _finishAirplayControlFallback(action, res.err || `player-http-${res.status}`);
+                return;
+            }
+            const data = res.data;
+            const activeName = String(data.device?.name ?? "").trim().toLowerCase();
+            const activeId = String(data.device?.id ?? "").trim();
+            const targetLower = deviceName.trim().toLowerCase();
+            const isRemote = activeName !== "" && activeName !== targetLower;
+            const spTitle = String(data.item?.name ?? "");
+            const titleMismatch = _airplayTitleMismatch(spTitle);
+            // Tolérance de 5 s ouverte uniquement après un changement de piste (`next`/`previous`) réussi, associée à
+            // l'appareil distant et aux titres pré-saut connus (annulée si le contenu bascule vers un autre titre).
+            const graceAllowed = titleMismatch && _canUseSkipGrace(activeId);
+            if (!isRemote || (titleMismatch && !graceAllowed)) {
+                _finishAirplayControlFallback(action, "");
+                return;
+            }
+            if (action === "play" && data.is_playing === true) {
+                _clearSkipGrace();
+                lastAction = "airplay-play";
+                lastError = "";
+                _finishAirplayControl();
+                return;
+            }
+            if (action !== "play" && data.is_playing !== true) {
+                _finishAirplayControlFallback(action, "");
+                return;
+            }
+            const isTrackChange = action === "next" || action === "previous";
+            const preAirplayTitle = _currentAirplayTitle();
+            const method = isTrackChange ? "POST" : "PUT";
+            const suffix = activeId !== "" ? `?device_id=${encodeURIComponent(activeId)}` : "";
+            _spotifyRequest(gen, {
+                method: method,
+                path: `/me/player/${action}${suffix}`,
+                contentType: action === "play" ? "application/json" : "",
+                body: action === "play" ? "{}" : "",
+                authBudget: res.authBudget
+            }, actRes => {
+                if (actRes.tokenFailed) {
+                    _finishAirplayControlFallback(action, actRes.err);
                     return;
                 }
-                if (status === 204) {
-                    _finishAirplayControlFallback(action, "");
-                    return;
-                }
-                if (status !== 200 || !data) {
-                    _finishAirplayControlFallback(action, err || `player-http-${status}`);
-                    return;
-                }
-                const activeName = String(data.device?.name ?? "").trim().toLowerCase();
-                const activeId = String(data.device?.id ?? "").trim();
-                const targetLower = deviceName.trim().toLowerCase();
-                const isRemote = activeName !== "" && activeName !== targetLower;
-                // Après un changement de piste (`next`/`previous`), le tampon AirPlay 2 retarde la mise à jour du titre
-                // MPRIS d'environ 2 s : on tolère l'écart sur le même appareil distant vérifié dans les 5 dernières s.
-                const ctrlAge = _lastControlMs > 0 ? Date.now() - _lastControlMs : -1;
-                const recentVerifiedDevice = activeId !== "" && activeId === _lastControlDeviceId
-                    && ctrlAge >= 0 && ctrlAge <= 5000;
-                if (!isRemote || (!recentVerifiedDevice && _airplayTitleMismatch(data.item?.name ?? ""))) {
-                    _finishAirplayControlFallback(action, "");
-                    return;
-                }
-                if (action === "play" && data.is_playing === true) {
-                    if (activeId !== "") {
-                        _lastControlDeviceId = activeId;
-                        _lastControlMs = Date.now();
-                    }
-                    lastAction = "airplay-play";
+                if (actRes.status === 200 || actRes.status === 204) {
+                    if (isTrackChange)
+                        _recordSkipGrace(activeId, preAirplayTitle, spTitle);
+                    else
+                        _clearSkipGrace();
+                    lastAction = `airplay-${action}`;
                     lastError = "";
+                    console.info(`MultiroomHandoff: ${lastAction}`);
                     _finishAirplayControl();
                     return;
                 }
-                if (action !== "play" && data.is_playing !== true) {
-                    _finishAirplayControlFallback(action, "");
-                    return;
-                }
-                const method = (action === "next" || action === "previous") ? "POST" : "PUT";
-                const suffix = activeId !== "" ? `?device_id=${encodeURIComponent(activeId)}` : "";
-                const url = `${apiBaseUrl}/me/player/${action}${suffix}`;
-                const headers = action === "play"
-                    ? { "Authorization": `Bearer ${_accessToken}`, "Content-Type": "application/json" }
-                    : { "Authorization": `Bearer ${_accessToken}` };
-                const body = action === "play" ? "{}" : "";
-                _request(gen, method, url, headers, body, (actStatus, _actData, actErr) => {
-                    if (gen !== _gen)
-                        return;
-                    if (actStatus === 401 && !retriedAuth) {
-                        _accessToken = "";
-                        _tokenExpiresAt = 0;
-                        _executeAirplayControl(gen, action, true);
-                        return;
-                    }
-                    if (actStatus === 200 || actStatus === 204) {
-                        if (activeId !== "") {
-                            _lastControlDeviceId = activeId;
-                            _lastControlMs = Date.now();
-                        }
-                        lastAction = `airplay-${action}`;
-                        lastError = "";
-                        console.info(`MultiroomHandoff: ${lastAction}`);
-                        _finishAirplayControl();
-                        return;
-                    }
-                    _finishAirplayControlFallback(action, actErr || `${action}-http-${actStatus}`);
-                });
+                _finishAirplayControlFallback(action, actRes.err || `${action}-http-${actRes.status}`);
             });
         });
     }
@@ -1163,117 +1258,83 @@ Singleton {
                 _finishBusy();
                 return;
             }
-            _checkAndTransfer(gen, false);
+            _checkAndTransfer(gen);
         };
         configFile.reload();
     }
 
-    function _checkAndTransfer(gen: int, retriedAuth: bool): void {
-        _ensureToken(gen, retriedAuth, (tokOk, tokErr) => {
-            if (gen !== _gen)
-                return;
-            if (isMultiroomSink(Audio.sink)) {
-                _finishBusy();
-                return;
-            }
-            if (!tokOk) {
+    function _checkAndTransfer(gen: int): void {
+        _fetchSpotifyPlayer(gen, { requireLocalOutput: true }, res => {
+            if (res.tokenFailed) {
                 _dropAirplay(null);
                 lastAction = "drop-after-error";
-                lastError = tokErr;
+                lastError = res.err;
                 _finishBusy();
                 return;
             }
-            _request(gen, "GET", `${apiBaseUrl}/me/player?additional_types=track,episode`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
+            if (res.status === 204) {
+                _dropAirplay(null);
+                lastAction = "drop-non-spotify";
+                _finishBusy();
+                return;
+            }
+            if (res.status !== 200 || !res.data) {
+                _dropAirplay(null);
+                lastAction = "drop-after-error";
+                lastError = res.err || `player-http-${res.status}`;
+                _finishBusy();
+                return;
+            }
+            const data = res.data;
+            const playing = data.is_playing === true;
+            const activeName = String(data.device?.name ?? "").trim().toLowerCase();
+            const targetLower = deviceName.trim().toLowerCase();
+            if (!playing || (activeName !== "" && activeName === targetLower) || _airplayTitleMismatch(data.item?.name ?? "")) {
+                _dropAirplay(null);
+                lastAction = "drop-non-spotify";
+                _finishBusy();
+                return;
+            }
+            if (!spotifyOpen || targetLower === "") {
+                _dropAirplay(null);
+                lastAction = "drop-only";
+                _finishBusy();
+                return;
+            }
+            // Attendre la fin de l'arrêt AirPlay avant de transférer la lecture Spotify en local.
+            _dropAirplay(() => {
                 if (gen !== _gen)
                     return;
                 if (isMultiroomSink(Audio.sink)) {
                     _finishBusy();
                     return;
                 }
-                if (status === 401 && !retriedAuth) {
-                    _accessToken = "";
-                    _tokenExpiresAt = 0;
-                    _checkAndTransfer(gen, true);
-                    return;
-                }
-                if (status === 204) {
-                    _dropAirplay(null);
-                    lastAction = "drop-non-spotify";
-                    _finishBusy();
-                    return;
-                }
-                if (status !== 200 || !data) {
-                    _dropAirplay(null);
-                    lastAction = "drop-after-error";
-                    lastError = err || `player-http-${status}`;
-                    _finishBusy();
-                    return;
-                }
-                const playing = data.is_playing === true;
-                const activeName = String(data.device?.name ?? "").trim().toLowerCase();
-                const targetLower = deviceName.trim().toLowerCase();
-                if (!playing || (activeName !== "" && activeName === targetLower) || _airplayTitleMismatch(data.item?.name ?? "")) {
-                    _dropAirplay(null);
-                    lastAction = "drop-non-spotify";
-                    _finishBusy();
-                    return;
-                }
-                if (!spotifyOpen || targetLower === "") {
-                    _dropAirplay(null);
-                    lastAction = "drop-only";
-                    _finishBusy();
-                    return;
-                }
-                // Attendre la fin de l'arrêt AirPlay avant de transférer la lecture Spotify en local.
-                _dropAirplay(() => {
-                    if (gen !== _gen)
-                        return;
-                    if (isMultiroomSink(Audio.sink)) {
-                        _finishBusy();
-                        return;
-                    }
-                    _transferToLocalDevice(gen, targetLower, false);
-                });
+                _transferToLocalDevice(gen, targetLower, res.authBudget);
             });
         });
     }
 
-    function _transferToLocalDevice(gen: int, targetLower: string, retriedAuth: bool): void {
-        _request(gen, "GET", `${apiBaseUrl}/me/player/devices`, { "Authorization": `Bearer ${_accessToken}` }, "", (status, data, err) => {
-            if (gen !== _gen)
-                return;
-            if (isMultiroomSink(Audio.sink)) {
-                _finishBusy();
-                return;
-            }
-            if (status === 401 && !retriedAuth) {
-                _accessToken = "";
-                _tokenExpiresAt = 0;
-                _ensureToken(gen, true, (ok, tokErr) => {
-                    if (gen !== _gen)
-                        return;
-                    if (isMultiroomSink(Audio.sink)) {
-                        _finishBusy();
-                        return;
-                    }
-                    if (!ok) {
-                        lastAction = "drop-transfer-failed";
-                        lastError = tokErr;
-                        _finishBusy();
-                        return;
-                    }
-                    _transferToLocalDevice(gen, targetLower, true);
-                });
-                return;
-            }
-            if (status !== 200 || !data || !Array.isArray(data.devices)) {
+    function _transferToLocalDevice(gen: int, targetLower: string, authBudget: var): void {
+        _spotifyRequest(gen, {
+            method: "GET",
+            path: "/me/player/devices",
+            requireLocalOutput: true,
+            authBudget: authBudget
+        }, res => {
+            if (res.tokenFailed) {
                 lastAction = "drop-transfer-failed";
-                lastError = err || `devices-http-${status}`;
+                lastError = res.err;
                 _finishBusy();
                 return;
             }
-            const dev = data.devices.find(d => d && !d.is_restricted && String(d.name ?? "").trim().toLowerCase() === targetLower)
-                ?? data.devices.find(d => d && String(d.name ?? "").trim().toLowerCase() === targetLower);
+            if (res.status !== 200 || !res.data || !Array.isArray(res.data.devices)) {
+                lastAction = "drop-transfer-failed";
+                lastError = res.err || `devices-http-${res.status}`;
+                _finishBusy();
+                return;
+            }
+            const dev = res.data.devices.find(d => d && !d.is_restricted && String(d.name ?? "").trim().toLowerCase() === targetLower)
+                ?? res.data.devices.find(d => d && String(d.name ?? "").trim().toLowerCase() === targetLower);
             const devId = String(dev?.id ?? "").trim();
             if (devId === "") {
                 lastAction = "drop-device-missing";
@@ -1281,53 +1342,34 @@ Singleton {
                 _finishBusy();
                 return;
             }
-            const body = JSON.stringify({ device_ids: [devId], play: true });
-            _request(
-                gen, "PUT", `${apiBaseUrl}/me/player`,
-                { "Authorization": `Bearer ${_accessToken}`, "Content-Type": "application/json" },
-                body,
-                (putStatus, _putData, putErr) => {
-                    if (gen !== _gen)
-                        return;
-                    if (isMultiroomSink(Audio.sink)) {
-                        _finishBusy();
-                        return;
-                    }
-                    if (putStatus === 401 && !retriedAuth) {
-                        _accessToken = "";
-                        _tokenExpiresAt = 0;
-                        _ensureToken(gen, true, (ok, tokErr) => {
-                            if (gen !== _gen)
-                                return;
-                            if (isMultiroomSink(Audio.sink)) {
-                                _finishBusy();
-                                return;
-                            }
-                            if (!ok) {
-                                lastAction = "drop-transfer-failed";
-                                lastError = tokErr;
-                                _finishBusy();
-                                return;
-                            }
-                            _transferToLocalDevice(gen, targetLower, true);
-                        });
-                        return;
-                    }
-                    if (putStatus === 200 || putStatus === 204) {
-                        localSpotifyConfirmTimer.stop();
-                        airplayReleaseTimer.stop();
-                        _airplayOwned = false;
-                        _localSpotifyActive = true;
-                        _localSpotifyLastMs = 0;
-                        lastAction = "transferred";
-                        lastError = "";
-                    } else {
-                        lastAction = "drop-transfer-failed";
-                        lastError = putErr || `transfer-http-${putStatus}`;
-                    }
+            _spotifyRequest(gen, {
+                method: "PUT",
+                path: "/me/player",
+                contentType: "application/json",
+                body: JSON.stringify({ device_ids: [devId], play: true }),
+                requireLocalOutput: true,
+                authBudget: res.authBudget
+            }, putRes => {
+                if (putRes.tokenFailed) {
+                    lastAction = "drop-transfer-failed";
+                    lastError = putRes.err;
                     _finishBusy();
+                    return;
                 }
-            );
+                if (putRes.status === 200 || putRes.status === 204) {
+                    localSpotifyConfirmTimer.stop();
+                    airplayReleaseTimer.stop();
+                    _airplayOwned = false;
+                    _localSpotifyActive = true;
+                    _localSpotifyLastMs = 0;
+                    lastAction = "transferred";
+                    lastError = "";
+                } else {
+                    lastAction = "drop-transfer-failed";
+                    lastError = putRes.err || `transfer-http-${putRes.status}`;
+                }
+                _finishBusy();
+            });
         });
     }
 

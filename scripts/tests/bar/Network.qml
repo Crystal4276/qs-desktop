@@ -32,6 +32,9 @@ QtObject {
     property string vpnTab: ""
     property bool vpnPanelOpen: false
     property var signInFailure: null
+    property var wifiAttempt: null
+    property var wifiFailure: null
+    property string pendingFailureSummary: ""
     property real downBytesPerSecond: 0
     property real upBytesPerSecond: 0
     property var widestLabels: [" 0 B/s"]
@@ -49,6 +52,12 @@ QtObject {
     function isEnterprise(sec: int): bool { return false; }
     function isOpen(sec: int): bool { return true; }
     function isSigningIn(net: var): bool { return false; }
+    function isConnectingWifi(net: var): bool { return false; }
+    function connectWifi(net: var): void {}
+    function connectWifiWithPsk(net: var, psk: string): void {}
+    function abandonWifiAttempt(): void {}
+    function abandonWifiAttemptFor(net: var): void {}
+    function takeWifiFailure(): var { return null; }
     function needsEditor(sec: int): bool { return false; }
     function needsPsk(sec: int): bool { return false; }
     function passwordProfile(net: var): var { return null; }

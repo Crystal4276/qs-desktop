@@ -822,6 +822,7 @@ def run_qml_bench(source: Path):
             QS_HANDOFF_RESUME_MS="200",
             QS_HANDOFF_CONFIRM_MS="160",
             QS_HANDOFF_RELEASE_MS="350",
+            QS_HANDOFF_GRACE_MS="1200",
             GIO_USE_VFS="local",
             GVFS_DISABLE_FUSE="1",
             PATH=str(bindir) + ":" + os.environ["PATH"],
@@ -2104,6 +2105,225 @@ def run_qml_bench(source: Path):
             f"ok_401={ok_401}({st_401}) drop_blocks={ok_drop_blocks_control}(pcalls={srv.player_calls}/{pcalls_before} next={srv.next_calls} drops={drop_count()}/{drops_before})",
         )
 
+        # (m) REV-10: controlAirplay("play") while already playing MUST NOT grant skip-grace to a different AirPlay content!
+        time.sleep(0.55)
+        set_airplay("Playing")
+        set_airplay_title("Mezzanine")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        set_airplay("Paused")
+        wait_for(lambda: not handoff_status()["airplayPlaying"])
+        srv.player_mode = "ok"
+        srv.put_mode = "ok"
+        srv.next_calls.clear()
+        srv.pause_calls.clear()
+        srv.play_calls.clear()
+        drops_before = drop_count()
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Mezzanine"},
+        }
+        # Play request confirms iphone-1 is already playing (early return airplay-play).
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-play", timeout=5)
+        # Immediately switch AirPlay to a video (incompatible title) within the 5 s window!
+        set_airplay("Playing")
+        set_airplay_title("YouTube Tech Talk")
+        wait_for(lambda: handoff_status()["airplayPlaying"])
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_play_no_grace_next = len(srv.next_calls) == 0 and drop_count() == drops_before
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: drop_count() == drops_before + 1 and not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-drop", timeout=5)
+        ok_play_no_grace_pause = len(srv.pause_calls) == 0 and drop_count() == drops_before + 1
+        check(
+            "29m-rev10-play-when-already-playing-grants-no-skip-grace",
+            ok_play_no_grace_next and ok_play_no_grace_pause,
+            f"next_ok={ok_play_no_grace_next} pause_ok={ok_play_no_grace_pause} next={srv.next_calls} pause={srv.pause_calls} drops={drop_count()}/{drops_before}",
+        )
+
+        # (n) REV-10: PUT /play resume AND failed POST /next (HTTP 500) MUST NOT open skip-grace!
+        time.sleep(0.55)
+        set_airplay("Playing")
+        set_airplay_title("Mezzanine")
+        wait_for(lambda: run("qs", "ipc", "--pid", pid, "call", "bench", "mediaPlayer", env=env) == "org.mpris.MediaPlayer2.ShairportSync")
+        set_airplay("Paused")
+        wait_for(lambda: not handoff_status()["airplayPlaying"])
+        srv.play_calls.clear()
+        srv.next_calls.clear()
+        drops_before = drop_count()
+        srv.player_payload = {
+            "is_playing": False,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Mezzanine"},
+        }
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-play", timeout=5)
+        assert len(srv.play_calls) == 1
+        srv.player_payload["is_playing"] = True
+        set_airplay("Playing")
+        set_airplay_title("Different Video Clip")
+        wait_for(lambda: handoff_status()["airplayPlaying"])
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_resume_play_no_grace = len(srv.next_calls) == 0 and drop_count() == drops_before
+
+        # Failed POST /next (HTTP 500) must NOT open skip-grace either.
+        set_airplay_title("Mezzanine")
+        srv.put_mode = "fail"
+        srv.next_calls.clear()
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        srv.put_mode = "ok"
+        assert len(srv.next_calls) == 1 and handoff_status()["lastError"] == "next-http-500"
+        srv.next_calls.clear()
+        srv.player_payload["item"] = {"name": "Risingson"}
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_failed_next_no_grace = len(srv.next_calls) == 0 and drop_count() == drops_before
+        # Successful pause must NOT open skip-grace either.
+        set_airplay_title("Risingson")
+        srv.pause_calls.clear()
+        srv.next_calls.clear()
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "airplay-pause", timeout=5)
+        assert len(srv.pause_calls) == 1
+        set_airplay_title("Podcast Episode")
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_pause_no_grace = len(srv.next_calls) == 0 and drop_count() == drops_before
+        check(
+            "29n-rev10-resumed-play-pause-and-failed-next-grant-no-skip-grace",
+            ok_resume_play_no_grace and ok_failed_next_no_grace and ok_pause_no_grace,
+            f"resume_play={ok_resume_play_no_grace} failed_next={ok_failed_next_no_grace} pause={ok_pause_no_grace} next={srv.next_calls}",
+        )
+
+        # (o) REV-10: incompatible title switch, device switch, session restart, and grace expiry cancel skip-grace,
+        #     while rapid double-skip with intermediate lagging title and follow-up pause remain allowed!
+        srv.next_calls.clear()
+        srv.pause_calls.clear()
+        drops_before = drop_count()
+        set_airplay_title("Mezzanine")
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Mezzanine"},
+        }
+        # (o1) Rapid double-skip + intermediate title lag ("Risingson" while Spotify already moved to "Angel") + pause
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.next_calls) == 1, timeout=5)
+        srv.player_payload["item"] = {"name": "Risingson"}
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.next_calls) == 2, timeout=5)
+        srv.player_payload["item"] = {"name": "Angel"}
+        set_airplay_title("Risingson")  # delayed intermediate track from skip #1 arrives!
+        time.sleep(0.08)
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.next_calls) == 3, timeout=5)
+        srv.player_payload["item"] = {"name": "Teardrop"}
+        run("qs", "ipc", "--pid", pid, "call", "media", "playPause", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.pause_calls) == 1, timeout=5)
+        ok_double_skip_and_pause = len(srv.next_calls) == 3 and len(srv.pause_calls) == 1 and drop_count() == drops_before
+
+        # (o1b) previous ALSO opens skip-grace (follow-up previous during metadata lag succeeds!)
+        srv.prev_calls.clear()
+        set_airplay_title("Teardrop")
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Teardrop"},
+        }
+        run("qs", "ipc", "--pid", pid, "call", "media", "previous", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.prev_calls) == 1, timeout=5)
+        srv.player_payload["item"] = {"name": "Angel"}
+        run("qs", "ipc", "--pid", pid, "call", "media", "previous", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.prev_calls) == 2, timeout=5)
+        ok_prev_grace = len(srv.prev_calls) == 2 and drop_count() == drops_before
+
+        # (o2) Incompatible content switch within grace cancels grace immediately!
+        srv.next_calls.clear()
+        set_airplay_title("Teardrop")
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Teardrop"},
+        }
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.next_calls) == 1, timeout=5)
+        srv.player_payload["item"] = {"name": "Inertia Creeps"}
+        set_airplay_title("YouTube Cooking Show")
+        time.sleep(0.08)
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_incompat_title = len(srv.next_calls) == 1
+
+        # (o3) Different remote device ID cancels grace!
+        srv.next_calls.clear()
+        set_airplay_title("Inertia Creeps")
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.next_calls) == 1, timeout=5)
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "ipad-2", "name": "iPad", "is_active": True},
+            "item": {"name": "Exchange"},
+        }
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_diff_device = len(srv.next_calls) == 1
+
+        # (o4) Session change (AirPlay Stopped -> Playing) cancels grace even if title stayed identical!
+        srv.next_calls.clear()
+        set_airplay_title("Exchange")
+        srv.player_payload = {
+            "is_playing": True,
+            "device": {"id": "iphone-1", "name": "iPhone", "is_active": True},
+            "item": {"name": "Exchange"},
+        }
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.next_calls) == 1, timeout=5)
+        srv.player_payload["item"] = {"name": "Dissolved Girl"}
+        set_airplay("Stopped")
+        wait_for(lambda: not handoff_status()["airplayActive"])
+        set_airplay("Playing")
+        wait_for(lambda: handoff_status()["airplayPlaying"])
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_session_change = len(srv.next_calls) == 1
+
+        # (o5) Grace expiry (> QS_HANDOFF_GRACE_MS=1200 ms) rejects lagging mismatch!
+        srv.next_calls.clear()
+        set_airplay_title("Dissolved Girl")
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and len(srv.next_calls) == 1, timeout=5)
+        srv.player_payload["item"] = {"name": "Man Next Door"}
+        time.sleep(1.35)
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        ok_grace_expiry = len(srv.next_calls) == 1
+        check(
+            "29o-rev10-skip-grace-invalidation-and-double-skip-preservation",
+            ok_double_skip_and_pause and ok_prev_grace and ok_incompat_title and ok_diff_device and ok_session_change and ok_grace_expiry,
+            f"double={ok_double_skip_and_pause} prev={ok_prev_grace} incompat={ok_incompat_title} dev={ok_diff_device} sess={ok_session_change} exp={ok_grace_expiry}",
+        )
+
+        # (p) § 5.4 Consolidation C: shared auth-retry budget caps token refresh to 1 across GET /me/player + POST /next
+        set_airplay_title("Man Next Door")
+        srv.next_calls.clear()
+        toks_before = len(srv.token_calls)
+        srv.fail_next_401 = True      # GET /me/player returns 401 -> consumes the single auth retry
+        srv.fail_next_put_401 = True  # POST /next ALSO returns 401 -> must NOT refresh a 2nd time!
+        run("qs", "ipc", "--pid", pid, "call", "media", "next", env=env)
+        wait_for(lambda: not handoff_status()["busy"] and handoff_status()["lastAction"] == "control-skip", timeout=5)
+        st_p = handoff_status()
+        check(
+            "29p-shared-single-auth-retry-budget-across-player-and-action",
+            len(srv.token_calls) == toks_before + 1
+            and len(srv.next_calls) == 1
+            and st_p["lastAction"] == "control-skip"
+            and st_p["lastError"] == "next-http-401",
+            f"toks={len(srv.token_calls)}/{toks_before} next={srv.next_calls} st={st_p}",
+        )
+
         # 30. Multi-host remote-tunnel sink (`snapcast.url`) is ignored when local SnapcastMultiroom is destroyed!
         multi_node = pw_node("SnapcastMultiroom")
         run("pw-cli", "create-node", "adapter",
@@ -2136,7 +2356,7 @@ def run_qml_bench(source: Path):
 
         if failures:
             raise SystemExit(f"{len(failures)} bench check(s) FAILED")
-        print("ALL 43 HANDOFF BENCH CHECKS PASSED!")
+        print("ALL 47 HANDOFF BENCH CHECKS PASSED!")
     finally:
         srv.stop()
         for p in reversed(procs):
