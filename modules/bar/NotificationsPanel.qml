@@ -12,7 +12,36 @@ import qs.services
 Panel {
     id: root
 
+    // Lignes créées au premier affichage seulement, figées panneau fermé (zéro travail caché à l'arrivée ou au marquage
+    // des notifications) et synchronisées de façon incrémentale à la réouverture via ScriptModel (`objectProp: "key"`).
+    property var displayedHistory: []
+    property bool historyDirty: true
+
     readonly property bool remindersExpanded: remindersLoader.item?.expanded ?? false
+
+    function syncHistory(): void {
+        historyDirty = false;
+        displayedHistory = [...Notifs.history].reverse();
+    }
+
+    Component.onCompleted: {
+        if (visible)
+            syncHistory();
+    }
+
+    Connections {
+        target: Notifs
+        function onHistoryChanged(): void {
+            if (root.visible) {
+                root.syncHistory();
+            } else if (Notifs.history.length === 0) {
+                root.historyDirty = false;
+                root.displayedHistory = [];
+            } else {
+                root.historyDirty = true;
+            }
+        }
+    }
 
     title: "Notifications"
     hasSwitch: true
@@ -46,8 +75,11 @@ Panel {
 
     // Pas après un simple aperçu au survol de la cloche (Panel.qml, `wasPinned`).
     onVisibleChanged: {
-        if (visible)
+        if (visible) {
+            if (historyDirty)
+                syncHistory();
             historyList.contentY = historyList.originY;
+        }
         if (!visible) {
             remindersLoader.item?.closePicker();
             if (wasPinned)
@@ -167,7 +199,7 @@ Panel {
 
             Repeater {
                 model: ScriptModel {
-                    values: [...Notifs.history].reverse()
+                    values: root.displayedHistory
                     objectProp: "key"
                 }
 

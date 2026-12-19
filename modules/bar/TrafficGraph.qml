@@ -98,13 +98,13 @@ ColumnLayout {
         Legend {
             tint: Theme.network.down
             glyph: "↓"
-            value: Network.downBytesPerSecond
+            value: root.shown ? Network.downBytesPerSecond : 0
         }
 
         Legend {
             tint: Theme.network.up
             glyph: "↑"
-            value: Network.upBytesPerSecond
+            value: root.shown ? Network.upBytesPerSecond : 0
         }
 
         Item {

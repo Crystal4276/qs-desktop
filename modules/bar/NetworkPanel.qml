@@ -41,7 +41,7 @@ Panel {
     // ni ouvrir de champ de mot de passe (celui-ci attend l'épinglage).
     readonly property string displayedFailText: root.failText !== "" ? root.failText : (!root.pinned ? Network.pendingFailureSummary : "")
 
-    readonly property var others: Network.wifiNetworks.filter(n => n !== Network.currentWifi)
+    readonly property var others: visible ? Network.wifiNetworks.filter(n => n !== Network.currentWifi) : []
 
     // Fermé : le formulaire et le mot de passe en cours de saisie sont vidés ; les tentatives et échecs restent suivis
     // par le service et sont retrouvés à la réouverture (épinglée) du panneau.
@@ -210,10 +210,10 @@ Panel {
             Qt.callLater(() => (identity.visible && identity.text === "" ? identity : password).focusInput());
     }
 
-    // --- Ethernet : une carte par câble ---
+    // --- Ethernet : une carte par câble (construite seulement panneau affiché) ---
     Repeater {
         model: ScriptModel {
-            values: Network.wiredDevices
+            values: root.visible ? Network.wiredDevices : []
         }
 
         WiredCard {

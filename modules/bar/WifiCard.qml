@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import Quickshell
 import qs.config
 import qs.services
 
@@ -82,6 +83,7 @@ PanelCard {
                 color: root.qualityColor
 
                 Behavior on width {
+                    enabled: root.visible && (QsWindow.window?.visible ?? false)
                     NumberAnimation {
                         duration: Theme.wifi.levelDuration
                         easing.type: Easing.OutCubic

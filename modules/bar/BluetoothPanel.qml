@@ -21,7 +21,7 @@ Panel {
     // Ordre des appareils appairés figé à l'ouverture (GNOME) : une ligne ne bouge pas sous le pointeur quand son appareil se
     // connecte ; les nouveaux (appairés panneau ouvert) vont à la fin. Retrié à la prochaine ouverture.
     property var order: []
-    readonly property var pairedShown: Bluez.paired.map((d, i) => ({ d: d, rank: order.indexOf(d.address), i: i }))
+    readonly property var pairedShown: !visible || !Bluez.enabled ? [] : Bluez.paired.map((d, i) => ({ d: d, rank: order.indexOf(d.address), i: i }))
         .sort((a, b) => ((a.rank < 0 ? Infinity : a.rank) - (b.rank < 0 ? Infinity : b.rank)) || a.i - b.i).map(e => e.d)
 
     // Recherche : panneau épinglé seulement (pas pendant un aperçu au survol). Fermer le panneau l'arrête et annule un appairage
@@ -32,6 +32,7 @@ Panel {
             order = Bluez.paired.map(d => d.address);
             return;
         }
+        order = [];
         expanded = "";
         Bluez.cancelPairing();
     }
@@ -56,7 +57,7 @@ Panel {
 
     Repeater {
         model: ScriptModel {
-            values: Bluez.enabled ? root.pairedShown : []
+            values: root.pairedShown
         }
 
         BluetoothDeviceItem {
@@ -89,7 +90,7 @@ Panel {
 
             Repeater {
                 model: ScriptModel {
-                    values: Bluez.others
+                    values: root.visible && Bluez.enabled ? Bluez.others : []
                 }
 
                 PanelRow {

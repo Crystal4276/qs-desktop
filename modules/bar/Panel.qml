@@ -67,9 +67,15 @@ OverlayPopup {
         && (frame.focusedItem.parent instanceof PanelField ? frame.focusedItem.parent.pending : (frame.focusedItem.text ?? "") !== "")
 
     // Survol de `item` (bouton à PreviewArea.qml, qui le déclare en `hovered`) ; `buttons` : comme pour toggle().
+    // Panneau partagé déjà en aperçu sous un autre bouton (autre écran) : fermé puis rouvert sous `item`.
     function preview(item: Item, buttons: int): void {
-        if (visible || BarState.popupPinned)
+        if (BarState.popupPinned)
             return;
+        if (visible) {
+            if (!previewing || button === item)
+                return;
+            close();
+        }
         prepareOpen(item);
         ownerButtons = buttons;
         wasPinned = false;

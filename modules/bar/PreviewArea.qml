@@ -11,7 +11,9 @@ Item {
     id: root
 
     required property Item button
-    property var panel: null   // Panel.qml ; null tant qu'elle n'est pas chargée (réglages)
+    property var panel: null   // Panel.qml ; null tant qu'elle n'est pas chargée (chargeurs partagés)
+    readonly property bool openHere: (panel?.visible ?? false) && panel.button === button
+    readonly property bool suppressedHere: (panel?.previewSuppressed ?? false) && panel.button === button
     readonly property alias hovered: hover.hovered
     readonly property int buttons: Qt.LeftButton | Qt.RightButton
     property int panelButtons: buttons
@@ -29,8 +31,7 @@ Item {
     // Relancé aussi quand un popup épinglé qui bloquait l'aperçu se ferme, pointeur resté sur le bouton.
     Timer {
         interval: Theme.panel.previewDelay
-        running: root.button.visible && hover.hovered && !(root.panel?.previewSuppressed ?? false) && !(root.panel?.visible ?? false)
-            && !BarState.popupPinned
+        running: root.button.visible && hover.hovered && !root.suppressedHere && !root.openHere && !BarState.popupPinned
         onTriggered: root.previewRequested()
     }
 

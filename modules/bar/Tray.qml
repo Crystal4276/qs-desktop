@@ -91,7 +91,7 @@ Item {
 
             visible: Vpn.available || Tailscale.installed || ZeroTier.present || OpenConnect.present || NmVpn.present
             icon: Vpn.active ? Vpn.icon : ""
-            panel: vpnPanel
+            panelKind: "vpn"
 
             Text {
                 anchors.centerIn: parent
@@ -119,7 +119,7 @@ Item {
         TrayButton {
             visible: Network.shown
             icon: Network.iconWired ? Network.icon : ""
-            panel: networkPanel
+            panelKind: "network"
 
             WifiIcon {
                 visible: !Network.iconWired
@@ -150,7 +150,7 @@ Item {
 
             visible: Bluez.available
             icon: Bluez.trayIcon(blink)
-            panel: bluetoothPanel
+            panelKind: "bluetooth"
 
             Timer {
                 running: Bluez.busy
@@ -167,21 +167,10 @@ Item {
             id: notificationsButton
             icon: Notifs.doNotDisturb ? "notification-disabled"
                 : (Notifs.unseen || Reminders.active.length > 0) ? "notification-active" : "notification-inactive"
-            panel: notificationsPanel
+            panelKind: "notifications"
             panelButtons: Qt.LeftButton
             onOtherPressed: Notifs.setDoNotDisturb(!Notifs.doNotDisturb)
-
-            Component.onCompleted: BarState.register("notifications", notificationsButton)
-            Component.onDestruction: BarState.unregister("notifications", notificationsButton)
         }
-    }
-
-    VpnPanel {
-        id: vpnPanel
-    }
-
-    NetworkPanel {
-        id: networkPanel
     }
 
     DisksPanel {
@@ -201,13 +190,5 @@ Item {
     function openPrompt(): void {
         if (promptHere)
             disksPanel.openPrompt(disksButton);
-    }
-
-    BluetoothPanel {
-        id: bluetoothPanel
-    }
-
-    NotificationsPanel {
-        id: notificationsPanel
     }
 }

@@ -36,6 +36,11 @@ Panel {
             autoOpened = false;
     }
 
+    function closeAutoOpened(): void {
+        if (autoOpened && unlocking === null)
+            close();
+    }
+
     // Autre volume : rien de ce qui a été tapé pour le précédent ne lui est envoyé ; le champ reprend le focus (bouton Unlock
     // choisi au clavier, disque suivant). Plus rien à demander : fermé s'il s'était ouvert tout seul.
     onUnlockingChanged: {
@@ -44,7 +49,7 @@ Panel {
         if (unlocking !== null)
             passphrase.focusInput();
         else if (autoOpened)
-            close();
+            Qt.callLater(root.closeAutoOpened);
         else
             frameItem.forceActiveFocus();   // champ masqué : il ne garde pas les touches suivantes
     }

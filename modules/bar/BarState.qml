@@ -42,10 +42,11 @@ Singleton {
         openList = open ? [...others, popup] : others;
     }
 
-    // Panneaux ouverts par un bouton de barre ("menu", "settings") : un exemplaire de chacun, placé sous le bouton qui l'ouvre ;
-    // LazyLoader inscrits par modules/menus/Panels.qml (ce module n'importe pas celui des menus).
+    // Panneaux partagés ouverts par un bouton de barre ou du tray ("menu", "settings", "battery", "notifications", "network",
+    // "bluetooth", "vpn") : un seul exemplaire de chacun, placé sous le bouton qui l'ouvre ; LazyLoader inscrits par
+    // modules/menus/Panels.qml (ce module n'importe pas celui des menus).
     property var loaders: ({})
-    // Boutons des barres par panneau (inscrits par SettingsButton.qml et MenuButton.qml).
+    // Boutons des barres par panneau (inscrits par MenuButton, SettingsButton, BatteryModule et TrayButton).
     property var buttons: ({})
 
     function registerLoader(kind: string, loader: var): void {
@@ -84,7 +85,7 @@ Singleton {
     // sinon celui de l'écran principal (sa barre en a un, hosts/*.json), sinon le premier. Un panneau épinglé se ferme, quel que soit
     // son écran.
     function toggleFromShortcut(kind: string): void {
-        // Panneaux du tray : un par barre, sans chargeur ; celui qui est ouvert, quel que soit son écran.
+        // Panneau partagé (chargeur inscrit) ou panneau propre à une barre (disques) : celui qui est ouvert, quel que soit son écran.
         const panel = loaders[kind]?.item ?? (buttons[kind] ?? []).map(b => b.panel).find(p => p?.visible && !p.previewing);
         if (panel?.visible && !panel.previewing)
             panel.close();

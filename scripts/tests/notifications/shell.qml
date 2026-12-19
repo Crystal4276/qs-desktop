@@ -24,6 +24,9 @@ ShellRoot {
             Notifs.clearHistory();
             for (let i=0;i<n;i++) Notifs.archive({summary:`Message ${i}`,appName:"Test",body:"A notification with some text to read. ".repeat(5),icon:"dialog-information",timestamp:Date.now()},false);
         }
+        function push(n: int): void {
+            for (let i=0;i<n;i++) Notifs.archive({summary:`Extra ${i}`,appName:"Test",body:"Arrived while closed. ".repeat(4),icon:"dialog-information",timestamp:Date.now()},false);
+        }
         function quiet(on: bool): void { Notifs.setDoNotDisturb(on); }
         function media(on: bool): void { Media.player = on ? {trackTitle:"Example track",trackArtist:"Artist",trackAlbum:"Album"} : null; }
         function end(): void { panel.testList.contentY=panel.testList.contentHeight-panel.testList.height; }
@@ -51,7 +54,9 @@ ShellRoot {
         function shot(path: string): void { panel.frameItem.grabToImage(r=>r.saveToFile(path)); }
         function state(): string {
             const l=panel.testList,f=panel.frameItem;
-            return JSON.stringify({count:Notifs.history.length,first:Notifs.history[0]?.summary,seen:!Notifs.unseen,
+            const rows=l.contentItem.children[0].children.filter(c=>c.entry!==undefined);
+            return JSON.stringify({count:Notifs.history.length,rows:rows.length,first:Notifs.history[0]?.summary,
+                firstRowSeen:rows.length>0?rows[0].entry.seen:null,seen:!Notifs.unseen,
                 quiet:Notifs.quiet.length,popups:Notifs.popups.length,visible:panel.visible,width:f.width,height:f.height,max:f.maxHeight,outerY:f.children[0].contentY,
                 controlsY:panel.testControls.mapToItem(f,0,0).y,listHeight:l.height,content:l.contentHeight,y:l.contentY,
                 scrollbar:panel.testScrollbar.visible,focus:!!f.focusedItem});
