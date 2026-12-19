@@ -10,6 +10,25 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Banc de barre : mesures déterministes, résistance et isolation PipeWire (2026-12-19)
+
+- Constats reproduits sur clone isolé avant correction :
+  - `scripts/test-bar.py` échouait à `1480 px` (`level == 2` au lieu de `1` : `fixed = [1687.03, 1568.03, 1247.03]`) parce que le banc laissait fuir l'état réel de la machine dans la barre : 4 icônes du tray selon les services/outils de l'hôte (`155 px` au lieu de `44 px` pour 1 icône), GPU réel (`+101 px`), mémoire totale `/proc/meminfo`, horloge/locale système (`ddd-dd`), inhibiteur `Idle.qml` (`systemd-inhibit`/`gdbus` sur `logind`) et `Charging.qml` (`UPower`/`batteryctl.py`). La décision `compactLevel == 2` de `modules/bar/Bar.qml` était cohérente avec ces mesures.
+  - `ERROR quickshell.service.pipewire.loop: Failed to connect pipewire context. Errno: 112` subsistait malgré la simulation `Audio.qml` parce que `shell.qml` instancie `services/MultiroomHandoff.qml` (`Connections { target: Pipewire }`) et `Tray.qml`/`Bar.qml` instancient `services/Bluez.qml`.
+- Correctifs (aucun fichier QML de production modifié) :
+  - Simulations complètes dans `scripts/tests/bar/` (`MultiroomHandoff.qml`, `Bluez.qml`, `Gpu.qml`, `SystemStats.qml`, `Disks.qml`, `Network.qml`, `Charging.qml`, `Idle.qml`, `Vpn.qml`, `Tailscale.qml`, `ZeroTier.qml`, `OpenConnect.qml`, `NmVpn.qml`) et garde statique `check_mock_isolation()` interdisant tout import `Pipewire`/`UPower`/`Mpris`/`Bluetooth`/`Networking` dans ces fixtures ; horloge figée (`2026-01-14 14:35 UTC`, `LC_ALL=C.UTF-8`) dans la copie temporaire de `Clock.qml` et nettoyage complet des variables XDG/D-Bus/PipeWire/`QS_*`.
+  - `scripts/test-bar.py` et `scripts/tests/bar/probe.qml.inc` scindés en deux catégories explicites (`--mode deterministic|resilience|all`, support `--compositor sway|hyprland`) :
+    - **Dimensionnement déterministe** : nombre d'icônes du tray maîtrisé (`+37 px/icône` vérifié sur `extraIcons` et boutons natifs), contre-vérification des deltas `fixedWidth()` contre les largeurs réellement rendues (`clockDate`, `gpu+cpu+memory`, `updates`), seuils `compactLevel` `0 ↔ 1 ↔ 2` testés au pixel près (`ceil(fixed + 20)`) avec contrôle serré de l'écart rendu (`9,99 <= gap <= 14,0 px`) sur profils 1 icône et 4 icônes, et transitions `0 → 1 → 2` par croissance du tray à largeur fixe.
+    - **Résistance en environnement variable** : largeurs `1250..3440 px` sur deux profils réalistes (portable 1 icône sans GPU / bureau 4 icônes avec GPU), balayage serré `1250..1350 px` par pas de `5 px` + balayage ancré au plancher niveau 2 prouvant les 4 régimes d'élision média (icônes seules, artiste abrégé ≥ 3 lettres, artiste entier + titre abrégé, texte entier), maintien des contrôles essentiels, absence de chevauchement, mutations tray/matériel et absence média/batterie/GPU.
+  - Suppression de l'exemption PipeWire dans `assert_clean_log()` : **0 `ERROR`/`CRITICAL`/`FATAL`**, **0 `quickshell.service.pipewire`** et **0 avertissement QML**.
+- Revue de code indépendante (`code-reviewer`, 2 passes) : passe 1 (0 bloquant, 6 importants : fuite D-Bus système `Idle`/`Charging`, contre-vérification anti-circularité des deltas/écarts limites, balayage serré non vacuitaire + `1250 px`, seuil `Deftones` relevé à `extra >= 220`, liste complète `check_mock_isolation()` + variables d'env, durcissement démarrage Hyprland + préfixe court `qsb-`, et 7 mineurs) → tous corrigés ; passe 2 : **APPROVE** (0 bloquant, 0 important, 0 mineur).
+- Vérifié (tous lancés avec entrée par tube vide) :
+  - `python3 -m py_compile scripts/test-bar.py` ;
+  - `scripts/test-bar.py` sous **Sway** (avec locale/fuseau/`QS_HANDOFF_TEST` empoisonnés) : **PASS** (`deterministic` + `resilience`, 0 erreur PipeWire, 0 avertissement QML) ;
+  - `scripts/test-bar.py --compositor hyprland` : **PASS** (`deterministic` + `resilience`, 0 erreur PipeWire, 0 avertissement QML) ;
+  - tests voisins : `scripts/test-service-mocks.py` (**PASS**), `scripts/test-media.py` (**7/7 PASS**), `scripts/test-battery.py` (**PASS**), `scripts/test-charging.py --compositor sway` (**PASS**), `scripts/test-notifications.py` (**PASS**) ;
+  - bureau réel inchangé (`PID 2107072`, 3 écrans intacts, `ipc outputs blocks` OK, aucun QML de production modifié, aucun montage FUSE résiduel).
+
 ## Bancs de test : simulations Media/Battery et fiabilité clavier Wayland (2026-12-19)
 
 - Constats reproduits sur clone isolé avant correction :
