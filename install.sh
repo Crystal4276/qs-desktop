@@ -1003,6 +1003,327 @@ chromium_prefs() {  # dossier de données d'un profil, nom affiché, clés voulu
         "thème GTK, barre de titre du système$([[ "$3" == *external_uninstalls* ]] && echo ", sans les extensions du navigateur")"
 }
 
+# Mise à jour ciblée de [tui] status_line dans config.toml de Codex : analyse initiale et post-validation par tomllib,
+# sans dépendance externe. Toute forme non prise en charge ou invalide laisse le fichier intact avec un avertissement.
+toml_set_status_line() {    # fichier tableau-json
+    local file="$1" wanted="$2" content rc=0
+    command -v python3 >/dev/null || { echo "- python3 absent (installé à l'étape 1) : $file non réglé"; return; }
+    content="$(python3 -I - "$file" "$wanted" <<'EOF'
+import copy
+import json
+import math
+import sys
+import tomllib
+
+path, wanted_json = sys.argv[1], sys.argv[2]
+wanted = json.loads(wanted_json)
+
+try:
+    with open(path, encoding="utf-8", newline="") as f:
+        text = f.read()
+except FileNotFoundError:
+    text = ""
+except (OSError, UnicodeDecodeError) as exc:
+    print(f"lecture impossible : {exc}", file=sys.stderr)
+    sys.exit(1)
+
+try:
+    orig_data = tomllib.loads(text) if text else {}
+except tomllib.TOMLDecodeError as exc:
+    print(f"TOML invalide : {exc}", file=sys.stderr)
+    sys.exit(1)
+
+if "tui" in orig_data and not isinstance(orig_data["tui"], dict):
+    print("clé tui non-table", file=sys.stderr)
+    sys.exit(1)
+
+
+def toml_equal(a, b):
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, float):
+        return (math.isnan(a) and math.isnan(b)) or a == b
+    if isinstance(a, list):
+        return len(a) == len(b) and all(toml_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(toml_equal(a[k], b[k]) for k in a)
+    return a == b
+
+
+if isinstance(orig_data.get("tui"), dict) and toml_equal(orig_data["tui"].get("status_line"), wanted):
+    print("same.", end="")
+    sys.exit(0)
+
+
+def extract_single_path(doc):
+    parts = []
+    cur = doc
+    while isinstance(cur, dict) and len(cur) == 1:
+        k, v = next(iter(cur.items()))
+        parts.append(k)
+        cur = v
+    return tuple(parts)
+
+
+def scan_statements(src):
+    """Découpe un TOML valide en instructions logiques en respectant chaînes multilignes, tableaux et commentaires."""
+    stmts = []
+    n = len(src)
+    i = 0
+    while i < n:
+        line_start = i
+        while i < n and src[i] in " \t":
+            i += 1
+        if i >= n:
+            break
+        if src[i] in "\r\n":
+            i += 2 if src[i:i + 2] == "\r\n" else 1
+            continue
+        if src[i] == "#":
+            while i < n and src[i] != "\n":
+                i += 1
+            if i < n:
+                i += 1
+            continue
+
+        stmt_start = i
+        bracket_depth = 0
+        brace_depth = 0
+        state = None  # '"', "'", '"""', "'''"
+        code_end = i
+        while i < n:
+            ch = src[i]
+            if state == '"""':
+                if ch == "\\":
+                    i += 2
+                    continue
+                if src[i:i + 3] == '"""':
+                    q = i
+                    while q < n and src[q] == '"':
+                        q += 1
+                    if q - i <= 5:
+                        i = q
+                        state = None
+                        code_end = i
+                        continue
+                i += 1
+                continue
+            if state == "'''":
+                if src[i:i + 3] == "'''":
+                    q = i
+                    while q < n and src[q] == "'":
+                        q += 1
+                    if q - i <= 5:
+                        i = q
+                        state = None
+                        code_end = i
+                        continue
+                i += 1
+                continue
+            if state == '"':
+                if ch == "\\":
+                    i += 2
+                    continue
+                i += 1
+                if ch == '"':
+                    state = None
+                    code_end = i
+                continue
+            if state == "'":
+                i += 1
+                if ch == "'":
+                    state = None
+                    code_end = i
+                continue
+
+            if src[i:i + 3] == '"""':
+                state = '"""'
+                i += 3
+                continue
+            if src[i:i + 3] == "'''":
+                state = "'''"
+                i += 3
+                continue
+            if ch == '"':
+                state = '"'
+                i += 1
+                continue
+            if ch == "'":
+                state = "'"
+                i += 1
+                continue
+            if ch == "#":
+                while i < n and src[i] not in "\r\n":
+                    i += 1
+                continue
+            if ch == "[":
+                bracket_depth += 1
+                i += 1
+                code_end = i
+                continue
+            if ch == "]":
+                bracket_depth -= 1
+                i += 1
+                code_end = i
+                continue
+            if ch == "{":
+                brace_depth += 1
+                i += 1
+                code_end = i
+                continue
+            if ch == "}":
+                brace_depth -= 1
+                i += 1
+                code_end = i
+                continue
+            if ch in "\r\n":
+                if bracket_depth == 0 and brace_depth == 0:
+                    line_end = i
+                    i += 2 if src[i:i + 2] == "\r\n" else 1
+                    stmts.append((line_start, stmt_start, code_end, line_end))
+                    break
+                i += 1
+                continue
+            i += 1
+            if ch not in " \t":
+                code_end = i
+        else:
+            stmts.append((line_start, stmt_start, code_end, n))
+    return stmts
+
+
+def split_key_value(stmt_code):
+    """Sépare clé et valeur sur le premier '=' hors chaînes."""
+    state = None
+    i = 0
+    n = len(stmt_code)
+    while i < n:
+        ch = stmt_code[i]
+        if state == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                state = None
+        elif state == "'":
+            if ch == "'":
+                state = None
+        else:
+            if ch == '"':
+                state = '"'
+            elif ch == "'":
+                state = "'"
+            elif ch == "=":
+                return stmt_code[:i], stmt_code[i + 1:]
+        i += 1
+    return None, None
+
+
+first_line = text.splitlines(True)[0] if text else ""
+eol = "\r\n" if first_line.endswith("\r\n") else "\n"
+formatted = "[" + ", ".join(json.dumps(x, ensure_ascii=False) for x in wanted) + "]"
+stmts = scan_statements(text)
+
+current_table = ()
+tui_tables = []
+status_spans = []
+unsafe = isinstance(orig_data.get("tui"), dict) and isinstance(orig_data["tui"].get("status_line"), dict)
+
+for idx, (line_start, stmt_start, code_end, line_end) in enumerate(stmts):
+    code = text[stmt_start:code_end]
+    if code.startswith("["):
+        is_array_table = code.startswith("[[")
+        parsed_hdr = tomllib.loads(code)
+        if is_array_table:
+            parts = []
+            cur = parsed_hdr
+            while isinstance(cur, dict) and len(cur) == 1:
+                k, v = next(iter(cur.items()))
+                parts.append(k)
+                cur = v[0] if isinstance(v, list) and v else v
+            current_table = tuple(parts)
+            if current_table == ("tui",):
+                unsafe = True
+        else:
+            current_table = extract_single_path(parsed_hdr)
+            if current_table == ("tui",):
+                tui_tables.append(idx)
+        continue
+
+    lhs, _ = split_key_value(code)
+    if lhs is None:
+        unsafe = True
+        continue
+    rel_path = extract_single_path(tomllib.loads(lhs.strip() + " = 0"))
+    full_path = current_table + rel_path
+    if full_path == ("tui", "status_line"):
+        status_spans.append((stmt_start, code_end, lhs.rstrip()))
+    elif full_path == ("tui",):
+        unsafe = True
+    elif current_table == () and len(rel_path) >= 2 and rel_path[0] == "tui":
+        unsafe = True
+
+if unsafe or len(status_spans) > 1 or len(tui_tables) > 1:
+    print("forme TOML non modifiable en sécurité", file=sys.stderr)
+    sys.exit(1)
+
+if len(status_spans) == 1:
+    s_start, c_end, lhs_clean = status_spans[0]
+    new_text = text[:s_start] + f"{lhs_clean} = {formatted}" + text[c_end:]
+elif len(tui_tables) == 1:
+    t_idx = tui_tables[0]
+    # Dernière instruction du bloc [tui] avant le prochain en-tête de table (ou fin de fichier).
+    last_idx = t_idx
+    for j in range(t_idx + 1, len(stmts)):
+        if text[stmts[j][1]:stmts[j][2]].startswith("["):
+            break
+        last_idx = j
+    insert_after = stmts[last_idx][3]
+    if insert_after < len(text) and text[insert_after:insert_after + 2] == "\r\n":
+        insert_pos = insert_after + 2
+        prefix = ""
+    elif insert_after < len(text) and text[insert_after:insert_after + 1] == "\n":
+        insert_pos = insert_after + 1
+        prefix = ""
+    else:
+        insert_pos = insert_after
+        prefix = eol
+    new_text = text[:insert_pos] + f"{prefix}status_line = {formatted}{eol}" + text[insert_pos:]
+else:
+    if not text:
+        new_text = f"[tui]{eol}status_line = {formatted}{eol}"
+    else:
+        sep = "" if text.endswith("\n") else eol
+        gap = eol if text.strip() else ""
+        new_text = text + sep + gap + f"[tui]{eol}status_line = {formatted}{eol}"
+
+try:
+    new_data = tomllib.loads(new_text)
+except tomllib.TOMLDecodeError as exc:
+    print(f"validation TOML échouée : {exc}", file=sys.stderr)
+    sys.exit(1)
+
+expected = copy.deepcopy(orig_data)
+expected.setdefault("tui", {})["status_line"] = wanted
+if not toml_equal(new_data, expected):
+    print("validation TOML : différence inattendue sur d'autres clés", file=sys.stderr)
+    sys.exit(1)
+
+print(new_text + ".", end="")
+EOF
+)" || rc=$?
+    if (( rc != 0 )) || [[ "$content" != *. ]]; then
+        echo "! $file : TOML invalide ou forme non prise en charge, barre d'état Codex non réglée (fichier conservé)"
+        return 0
+    fi
+    content="${content%.}"
+    if [[ "$content" == same ]]; then
+        echo "= $file [tui] status_line"
+        return 0
+    fi
+    write_setting "$file" "$content" "[tui] status_line"
+}
+
 # Barres d'état de Claude Code et de Codex comme sur le desktop de référence : modèle, contexte utilisé, limites de
 # l'abonnement (5 h, semaine). Claude Code : script du dépôt (dotfiles/claude, lit le JSON de Claude Code avec jq) lié dans
 # son dossier, déclaré dans settings.json ; Codex : éléments natifs de sa barre ([tui] status_line). Seules ces clés
@@ -1021,7 +1342,7 @@ ai_statuslines() {
         echo "- Claude Code absent : barre d'état non réglée"
     fi
     if command -v codex >/dev/null; then
-        ini_set "${CODEX_HOME:-$HOME/.codex}/config.toml" tui status_line \
+        toml_set_status_line "${CODEX_HOME:-$HOME/.codex}/config.toml" \
             '["model-with-reasoning", "current-dir", "context-used", "five-hour-limit", "weekly-limit", "context-window-size", "used-tokens"]'
     else
         echo "- Codex absent : barre d'état non réglée"
@@ -1176,25 +1497,30 @@ sync_repo() {   # source (propriétaire/dépôt, ou chemin / adresse git) dossie
         elif [[ -n "$dry" ]]; then
             echo "+ git -C $dir pull --ff-only"
         else
-            GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -F "$dir/config" -o BatchMode=yes" git -C "$dir" pull -q --ff-only 2>/dev/null && echo "= $dir à jour" || echo "! $dir : mise à jour impossible (réseau ou accès GitHub), gardé tel quel"
+            GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git -C "$dir" pull -q --ff-only 2>/dev/null && echo "= $dir à jour" || echo "! $dir : mise à jour impossible (réseau ou accès GitHub), gardé tel quel"
         fi
         return
     fi
-    if [[ -e "$dir" ]]; then echo "= $dir existe déjà (pas un clone : gardé tel quel)"; return; fi
-    run mkdir -p "$(dirname "$dir")"
+    if [[ -e "$dir" || -L "$dir" ]]; then echo "= $dir existe déjà (pas un clone : gardé tel quel)"; return; fi
+    run mkdir -p -- "$(dirname -- "$dir")"
     [[ -n "$dry" ]] && { echo "+ clone de $src dans $dir"; return; }
     echo "Téléchargement : $what"
     # Progression de git affichée (objets reçus, Mo, débit).
     if [[ "$src" == */*/* || "$src" == /* || "$src" == *:* ]]; then
-        git clone --progress "$@" "$src" "$dir"
+        GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git clone --progress "$@" -- "$src" "$dir"
     elif command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
-        gh repo clone "$src" "$dir" -- --progress "$@"
+        GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" gh repo clone "$src" "$dir" -- --progress "$@"
     else
         # Dépôt public : HTTPS sans compte ; sinon clé SSH. Jamais de question de mot de passe (échec immédiat).
-        GIT_TERMINAL_PROMPT=0 git clone --progress "$@" "https://github.com/$src.git" "$dir" \
+        GIT_TERMINAL_PROMPT=0 git clone --progress "$@" -- "https://github.com/$src.git" "$dir" \
             || { echo "! HTTPS impossible : essai par SSH"
-                 GIT_SSH_COMMAND="ssh -F "$dir/config" -o BatchMode=yes" git clone --progress "$@" "git@github.com:$src.git" "$dir"; }
-    fi || { later "clonage de $src impossible (réseau, ou dépôt privé : gh auth login / clé SSH GitHub) ; relancer install.sh ensuite"; return 1; }
+                 [[ -n "$dir" && "$dir" != "/" && ! -L "$dir" && -e "$dir" ]] && rm -rf -- "$dir" || true
+                 GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git clone --progress "$@" -- "git@github.com:$src.git" "$dir"; }
+    fi || {
+        [[ -n "$dir" && "$dir" != "/" && ! -L "$dir" && -e "$dir" ]] && rm -rf -- "$dir" || true
+        later "clonage de $src impossible (réseau, ou dépôt privé : gh auth login / clé SSH GitHub) ; relancer install.sh ensuite"
+        return 1
+    }
 }
 
 step_wallpapers() {

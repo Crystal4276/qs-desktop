@@ -27,13 +27,23 @@ def git(*args, **kwargs):
 
 
 def private_path(path):
-    parts = PurePosixPath(path).parts
-    name = parts[-1]
-    return (any(p in {'.ssh', '.aws', '.shots'} for p in parts)
-            or name == '.env' or name.startswith('.env.')
+    parts = tuple(p for p in PurePosixPath(path.replace('\\', '/')).parts if p not in ('', '/', '.'))
+    if not parts:
+        return False
+    lower = tuple(p.lower() for p in parts)
+    name = lower[-1]
+    in_hosts = lower[0] == 'hosts'
+    in_samba_hosts = lower[:3] == ('dotfiles', 'samba', 'hosts')
+    return (any(p in {'.ssh', '.aws', '.shots'} for p in lower)
+            or any(p == '.env' or p.startswith('.env.') for p in lower)
             or name.endswith(('.pem', '.key', '.ovpn', '.kdbx', '.log'))
-            or name in {'zerotier-network', 'zerotier-network.local', 'authtoken.secret', 'identity.secret'}
-            or path.startswith('dotfiles/samba/hosts/') and name.endswith('.conf'))
+            or name in {
+                'zerotier-network', 'zerotier-network.local',
+                'multiroom-server', 'multiroom-server.local',
+                'authtoken.secret', 'identity.secret',
+            }
+            or (in_hosts and any(p.endswith('.local') or '.local.' in p for p in lower[1:]))
+            or (in_samba_hosts and name.endswith('.conf')))
 
 
 def added_line_issue(path, line, previous=b''):

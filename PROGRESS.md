@@ -10,6 +10,24 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Installateur & publication : TOML Codex, fichiers privés `hosts/` et SSH `sync_repo` (2026-12-19)
+
+- Constats reproduits sur clone isolé avant correction :
+  - `ini_set()` corrompait les tableaux TOML multilignes et dupliquait `[tui]` sur un en-tête commenté dans `~/.codex/config.toml`, sans validation `tomllib` ;
+  - `scripts/check-publication.py` (`private_path()`) ne bloquait pas `hosts/multiroom-server.local` ni les fichiers/répertoires `hosts/*.local*` en cas d'ajout forcé ;
+  - `sync_repo()` passait `GIT_SSH_COMMAND="ssh -F "$dir/config" -o BatchMode=yes"` (fichier appartenant au dépôt ou absent, et cassé par les espaces dans `$dir`).
+- Correctifs :
+  - `install.sh` (`toml_set_status_line()` appelée par `ai_statuslines()`) : traitement TOML séparé d'`ini_set()` utilisant uniquement `tomllib` (stdlib Python, zéro nouvelle dépendance) pour analyser le fichier initial, ne modifier que `tui.status_line` en préservant les autres valeurs/sections/commentaires/chaînes multilignes/CRLF, et post-valider le résultat (`toml_equal()` gérant `NaN` et l'égalité stricte des types) avant toute sauvegarde, écriture ou entrée de registre ; toute entrée invalide, non-UTF-8 ou non modifiable en sécurité (table inline `tui = {...}`, conflit `[tui.status_line]`, clé pointée concurrente) laisse le fichier intact avec avertissement.
+  - `.gitignore` et `scripts/check-publication.py` : alignement sur `hosts/**/*.local` et `hosts/**/*.local.*`, normalisation des chemins (`\`, `/`, `.`, casse) dans `private_path()` et couverture des sous-répertoires `.local`/`.local.*` sous `hosts/` ainsi que `.env`/`.env.*`, tout en préservant les configurations publiques attendues.
+  - `install.sh` (`sync_repo()`) : utilisation de la configuration SSH habituelle du compte avec `GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes"` (pull `--ff-only`, clone direct, `gh repo clone` et repli SSH après HTTPS), séparation d'options `--`, conservation des liens symboliques cassés et nettoyage d'un répertoire partiel en cas d'échec de clonage.
+- Tests de régression : `scripts/test-codex-toml.py` (11 tests), `scripts/test-publication.py` (4 tests + cohérence `.gitignore`/`git check-ignore`/ajout forcé) et `scripts/test-sync-repo.py` (4 tests dont chemins avec espaces, fichier leurre `config` dans le dépôt, `gh`, nettoyage partiel et refus sur dépôt modifié).
+- Revue de code indépendante (`code-reviewer`, 2 passes) : passe 1 (1 bloquant sur les répertoires `.local`/`.env.*` et la normalisation dans `private_path()`, 5 importants : `NaN`, `UnicodeDecodeError`, `gh repo clone`, lien cassé/nettoyage partiel/`--` dans `sync_repo()`, cas limites TOML, et 4 mineurs) → tous corrigés ; passe 2 : **APPROVE** (0 bloquant, 0 important, 0 mineur).
+- Vérifié :
+  - `bash -n install.sh`, `python3 -m py_compile scripts/check-publication.py scripts/test-codex-toml.py scripts/test-publication.py scripts/test-sync-repo.py` ;
+  - `scripts/test-codex-toml.py` (**11/11 OK**), `scripts/test-publication.py` (**4/4 OK**), `scripts/test-sync-repo.py` (**4/4 OK**) ;
+  - `scripts/test-install.py` (**0 échec**), `scripts/test-uninstall.py` (**17/17 OK**), `scripts/test-bench-isolation.py` (**8/8 OK**), `scripts/test-windows11.py` (**PASS**), `scripts/test-ssh-desktop.py` (**PASS**) ;
+  - bureau réel inchangé (`PID 2107072`, 3 écrans intacts, `ipc outputs blocks` OK, aucun QML modifié).
+
 ## Installateur : protection des données et reprise partielle lors du retrait (2026-12-19)
 
 - Constats reproduits sur clone isolé avant correction :
