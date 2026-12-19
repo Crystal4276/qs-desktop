@@ -164,11 +164,11 @@ try:
     else:
         bench_ipc = work / "bench-ipc.sh"
         bench_ipc.write_text(f'#!/bin/sh\n[ "${{1:-}}" = "overview" ] || exit 0\nexec qs ipc --pid {pid} call "$@"\n')
-        bench_ipc.chmod(0o755)
+        bench_ipc.chmod(0o700)
         c("eval", (
-            f'package.loaded["lua/programs"] = {{ ipc = {json.dumps(shlex.quote(str(bench_ipc)))}, '
+            f'package.loaded["lua/programs"] = {{ ipc = {json.dumps(shlex.quote(str(bench_ipc)), ensure_ascii=False)}, '
             'desktop = "true", chromium = "true", terminal = "true", fileManager = "true" }; '
-            f'dofile({json.dumps(str(copy / "dotfiles/hypr/lua/binds.lua"))})'
+            f'dofile({json.dumps(str(copy / "dotfiles/hypr/lua/binds.lua"), ensure_ascii=False)})'
         ))
         layout = {m["name"]: {"x": m["x"], "y": m["y"], "width": round(m["width"] / m["scale"]), "height": round(m["height"] / m["scale"])}
                   for m in json.loads(c("monitors", "-j"))}

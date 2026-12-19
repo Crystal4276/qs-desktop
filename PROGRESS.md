@@ -19,6 +19,7 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
     - **Hyprland** (`dotfiles/hypr/lua/binds.lua`) : horloge monotone `/proc/uptime` parsée en entiers (`(%d+)%.(%d%d)`, indépendante de `LC_NUMERIC`), zéro `hl.timer` créé par appui, zéro réveil inutile après `Super+<touche>`.
     - **Tests** (`scripts/test-overview.py`) : chargement direct des vraies lignes `Super_L` de `dotfiles/sway/config` et du vrai `dotfiles/hypr/lua/binds.lua` (`dofile` + wrapper IPC validé `pid.isdigit()`/`shlex.quote`), ajout des cas appui très court (10 ms), double appui rapide (10 ms + 40 ms + 10 ms), `Super+Z` non lié, `Super+W` suivi aussitôt de `Shift+Super_L`.
     - `docs/ARCHITECTURE.md` (§ 7.3b) et `deps/README.md` mis à jour.
+  - **Passe 2** (`code-reviewer`, contexte frais sur `d307cfb..cd57177`) : **APPROVE** (0 bloquant, 0 important, 0 mineur ; 2 remarques négligeables dans `scripts/test-overview.py` : `ensure_ascii=False` pour les chaînes Lua et `0o700` sur `bench-ipc.sh`, appliquées).
 - Vérifié :
   - `luac -p dotfiles/hypr/lua/binds.lua`, `hyprctl configerrors` vide, liaisons `SUPER_L` actives dans la session Hyprland réelle ;
   - `python3 scripts/test-overview.py sway` (**87/87 PASS**, 0 nouvel avertissement QML) ;
