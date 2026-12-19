@@ -7,7 +7,7 @@ import Quickshell.Services.Mpris
 import Quickshell.Services.Pipewire
 import qs.config
 
-// Coordination automatique AirPlay ↔ Multiroom ↔ sortie locale (+ transfert Spotify Connect via API Web PKCE).
+// Coordination automatique AirPlay ↔ Multiroom ↔ sortie locale (+ transfert Spotify Connect via services/SpotifyClient.qml).
 // Inactif hors présence d'un sink Snapcast et isolé sous `QS_TEST=1` (sauf `QS_HANDOFF_TEST=1` pour le banc).
 Singleton {
     id: root
@@ -16,27 +16,14 @@ Singleton {
     readonly property bool _testMode: Quickshell.env("QS_TEST") !== "" && Quickshell.env("QS_HANDOFF_TEST") === "1"
     readonly property bool enabled: !Quickshell.env("QS_TEST") || _testMode
 
-    function _validEndpoint(u: string): string {
-        const s = String(u ?? "").trim();
-        if (/^https:\/\/[^/\s@?#]+(?:\/[^\s]*)?$/i.test(s))
-            return s;
-        if (_testMode && /^http:\/\/(?:127\.0\.0\.1|\[::1\]|localhost)(?::\d+)?(?:\/[^\s]*)?$/i.test(s))
-            return s;
-        return "";
-    }
-
     readonly property string configPath: _testMode && Quickshell.env("QS_SPOTIFY_CONFIG") !== ""
         ? Quickshell.env("QS_SPOTIFY_CONFIG")
         : `${Quickshell.env("HOME")}/.config/qs-desktop.local/spotify.json`
     readonly property string tokenStatePath: _testMode && Quickshell.env("QS_SPOTIFY_STATE") !== ""
         ? Quickshell.env("QS_SPOTIFY_STATE")
         : `${Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")}/qs-desktop/spotify-token.json`
-    readonly property string accountsUrl: _testMode && Quickshell.env("QS_SPOTIFY_ACCOUNTS_URL") !== ""
-        ? _validEndpoint(Quickshell.env("QS_SPOTIFY_ACCOUNTS_URL"))
-        : "https://accounts.spotify.com/api/token"
-    readonly property string apiBaseUrl: _testMode && Quickshell.env("QS_SPOTIFY_API_URL") !== ""
-        ? _validEndpoint(Quickshell.env("QS_SPOTIFY_API_URL"))
-        : "https://api.spotify.com/v1"
+    readonly property string accountsUrl: spotify.effectiveAccountsUrl
+    readonly property string apiBaseUrl: spotify.effectiveApiBaseUrl
     readonly property int dropCooldownMs: _testMode && Number(Quickshell.env("QS_HANDOFF_COOLDOWN_MS")) > 0
         ? Math.max(100, Number(Quickshell.env("QS_HANDOFF_COOLDOWN_MS"))) : 1500
     readonly property int httpTimeoutMs: _testMode && Number(Quickshell.env("QS_HANDOFF_TIMEOUT_MS")) > 0
@@ -50,6 +37,21 @@ Singleton {
         ? Math.max(100, Number(Quickshell.env("QS_HANDOFF_RELEASE_MS"))) : 12000
     readonly property int skipGraceMs: _testMode && Number(Quickshell.env("QS_HANDOFF_GRACE_MS")) > 0
         ? Math.max(50, Number(Quickshell.env("QS_HANDOFF_GRACE_MS"))) : 5000
+
+    SpotifyClient {
+        id: spotify
+        enabled: root.enabled
+        allowLoopbackHttp: root._testMode
+        configPath: root.configPath
+        tokenStatePath: root.tokenStatePath
+        accountsUrl: root._testMode && Quickshell.env("QS_SPOTIFY_ACCOUNTS_URL") !== ""
+            ? Quickshell.env("QS_SPOTIFY_ACCOUNTS_URL")
+            : defaultAccountsUrl
+        apiBaseUrl: root._testMode && Quickshell.env("QS_SPOTIFY_API_URL") !== ""
+            ? Quickshell.env("QS_SPOTIFY_API_URL")
+            : defaultApiBaseUrl
+        timeoutMs: root.httpTimeoutMs
+    }
 
     function isMultiroomSink(node: PwNode): bool {
         return node?.properties?.["application.name"] === "Snapcast";
@@ -74,19 +76,8 @@ Singleton {
     property bool airplayActive: false
     property bool airplayPlaying: false
 
-    // Identifiants OAuth PKCE lus depuis `configPath` (lecture seule) et éventuel `refresh_token` rotatif en état privé.
-    property var _cfgData: null
-    property var _stateData: null
-    property string _clientId: ""
-    property string _sourceCreatedAt: ""
-    property string _sourceHash: ""
-    property string _refreshToken: ""
-    property string _deviceNameOverride: ""
-    property string _accessToken: ""
-    property double _tokenExpiresAt: 0
-
-    readonly property bool configured: _clientId !== "" && _refreshToken !== "" && accountsUrl !== "" && apiBaseUrl !== ""
-    readonly property string deviceName: _deviceNameOverride || Settings.hostname
+    readonly property bool configured: spotify.configured
+    readonly property string deviceName: spotify.deviceNameOverride || Settings.hostname
 
     property bool busy: false
     property string _busyKind: ""
@@ -112,12 +103,8 @@ Singleton {
     property double _lastAirplayActiveMs: 0
     property string _lastAirplayTitle: ""
     property bool _settlingStartup: true
-    property int _gen: 0
-    property int _activeCheckGen: -1
+    property int _activeCheckOp: 0
     property int _resumeRetriesLeft: 0
-    property var _xhr: null
-    property var _xhrDone: null
-    property var _afterConfigReload: null
 
     // Ignore la découverte initiale asynchrone d'un `ShairportSync` déjà en lecture au démarrage / rechargement à chaud.
     Timer {
@@ -174,7 +161,7 @@ Singleton {
     function _ensureAirplayRelease(): void {
         if (_airplayOwned && !airplayActive && !airplayReleaseTimer.running
                 && _busyKind !== "airplay" && _busyKind !== "control" && !airplayResumeTimer.running
-                && (!activeCheckProc.running || _activeCheckGen !== _gen)) {
+                && (!activeCheckProc.running || !spotify.isCurrent(_activeCheckOp))) {
             airplayReleaseTimer.restart();
         }
     }
@@ -261,96 +248,6 @@ Singleton {
         return false;
     }
 
-    function _parseJson(raw: string): var {
-        if (!raw || !raw.trim())
-            return null;
-        try {
-            const obj = JSON.parse(raw);
-            return (obj && typeof obj === "object" && !Array.isArray(obj)) ? obj : null;
-        } catch (e) {
-            return null;
-        }
-    }
-
-    function _syncCredentials(): void {
-        const cfg = _cfgData;
-        if (!cfg) {
-            _clientId = "";
-            _sourceCreatedAt = "";
-            _sourceHash = "";
-            _refreshToken = "";
-            _deviceNameOverride = "";
-            _accessToken = "";
-            _tokenExpiresAt = 0;
-            return;
-        }
-        const cid = String(cfg.client_id ?? "").trim();
-        const created = String(cfg.created_at ?? "").trim();
-        const baseRef = String(cfg.refresh_token ?? "").trim();
-        const baseHash = baseRef !== "" ? Qt.md5(baseRef) : "";
-        const dev = String(cfg.device_name ?? "").trim();
-        let ref = baseRef;
-        if (_stateData
-                && String(_stateData.client_id ?? "").trim() === cid
-                && String(_stateData.source_created_at ?? "").trim() === created
-                && (String(_stateData.source_hash ?? "").trim() === "" || String(_stateData.source_hash ?? "").trim() === baseHash)
-                && String(_stateData.refresh_token ?? "").trim() !== "") {
-            ref = String(_stateData.refresh_token).trim();
-        }
-        const seedChanged = (cid !== _clientId || created !== _sourceCreatedAt || baseHash !== _sourceHash);
-        const refChanged = (ref !== _refreshToken);
-        _clientId = cid;
-        _sourceCreatedAt = created;
-        _sourceHash = baseHash;
-        _refreshToken = ref;
-        _deviceNameOverride = dev;
-        if (seedChanged || refChanged) {
-            _accessToken = "";
-            _tokenExpiresAt = 0;
-        }
-    }
-
-    function _finishConfigReload(): void {
-        const cb = _afterConfigReload;
-        _afterConfigReload = null;
-        if (cb)
-            cb();
-    }
-
-    FileView {
-        id: configFile
-        path: root.enabled ? root.configPath : ""
-        blockLoading: true
-        printErrors: false
-        watchChanges: true
-        onFileChanged: reload()
-        onLoaded: {
-            root._cfgData = root._parseJson(text());
-            root._syncCredentials();
-            root._finishConfigReload();
-        }
-        onLoadFailed: {
-            root._cfgData = null;
-            root._syncCredentials();
-            root._finishConfigReload();
-        }
-    }
-
-    FileView {
-        id: stateFile
-        path: root.enabled ? root.tokenStatePath : ""
-        blockLoading: true
-        printErrors: false
-        onLoaded: {
-            root._stateData = root._parseJson(text());
-            root._syncCredentials();
-        }
-        onLoadFailed: {
-            root._stateData = null;
-            root._syncCredentials();
-        }
-    }
-
     function _refreshSinks(): void {
         const hasMulti = Pipewire.ready && _findMultiroomSink() !== null;
         if (_hasMultiroomSink !== hasMulti)
@@ -417,7 +314,7 @@ Singleton {
         if (spotifyOpen !== spOpen) {
             spotifyOpen = spOpen;
             if (spOpen && enabled && !configured)
-                configFile.reload();
+                spotify.refreshConfig();
         }
         const wasSpPlaying = _prevSpotifyPlaying;
         if (spotifyPlaying !== spPlaying)
@@ -599,18 +496,6 @@ Singleton {
         repeat: false
     }
 
-    Timer {
-        id: httpTimeout
-        interval: root.httpTimeoutMs
-        repeat: false
-        onTriggered: {
-            const cb = root._xhrDone;
-            root._clearXhr(true);
-            if (cb)
-                cb(0, null, "timeout");
-        }
-    }
-
     // Délai court avant de vérifier si une nouvelle session AirPlay est restée en pause après bascule depuis Spotify local.
     Timer {
         id: airplayResumeTimer
@@ -624,7 +509,7 @@ Singleton {
                 return;
             }
             if (!activeCheckProc.running) {
-                root._activeCheckGen = root._gen;
+                root._activeCheckOp = spotify.beginOperation();
                 activeCheckProc.running = true;
             }
         }
@@ -639,17 +524,20 @@ Singleton {
         ]
         stdout: StdioCollector { id: activeOut }
         onExited: exitCode => {
-            if (root._activeCheckGen !== root._gen) {
+            if (!spotify.isCurrent(root._activeCheckOp)) {
                 root._ensureAirplayRelease();
                 return;
             }
+            root._activeCheckOp = 0;
             if (!root.enabled || root.busy || dropProc.running || dropCooldown.running
                     || root._findMultiroomSink() === null) {
                 root._resumeRetriesLeft = 0;
+                spotify.cancel();
                 root._ensureAirplayRelease();
                 return;
             }
             if (exitCode !== 0 || activeOut.text.trim() !== "b true") {
+                spotify.cancel();
                 if (exitCode === 0)
                     root._lastAirplayTitle = "";
                 if (root._resumeRetriesLeft > 0) {
@@ -697,38 +585,21 @@ Singleton {
         }
     }
 
-    function _clearXhr(shouldAbort: bool): void {
-        httpTimeout.stop();
-        _xhrDone = null;
-        if (!_xhr)
-            return;
-        const x = _xhr;
-        _xhr = null;
-        x.onreadystatechange = null;
-        if (shouldAbort) {
-            try {
-                x.abort();
-            } catch (e) {}
-        }
-    }
-
     function _finishBusy(): void {
         busy = false;
         _busyKind = "";
         _controlAction = "";
+        spotify.cancel();
         _ensureAirplayRelease();
     }
 
     function _abortHandoff(): void {
-        _gen++;
-        _activeCheckGen = -1;
+        _activeCheckOp = 0;
         _resumeRetriesLeft = 0;
         _controlQueue = [];
         airplayResumeTimer.stop();
         if (activeCheckProc.running)
             activeCheckProc.running = false;
-        _afterConfigReload = null;
-        _clearXhr(true);
         _dropPending = false;
         _dropCallbacks = [];
         _dropPendingCallbacks = [];
@@ -747,153 +618,6 @@ Singleton {
         dropProc.running = true;
     }
 
-    function _request(gen: int, method: string, url: string, headers: var, body: string, onDone: var): void {
-        if (gen !== _gen)
-            return;
-        _clearXhr(true);
-        if (!url) {
-            Qt.callLater(() => {
-                if (gen === _gen)
-                    onDone(0, null, "invalid-url");
-            });
-            return;
-        }
-        try {
-            const xhr = new XMLHttpRequest();
-            _xhr = xhr;
-            _xhrDone = (status, data, err) => {
-                if (gen !== _gen)
-                    return;
-                onDone(status, data, err);
-            };
-            xhr.open(method, url);
-            if (headers) {
-                const keys = Object.keys(headers);
-                for (let i = 0; i < keys.length; i++)
-                    xhr.setRequestHeader(keys[i], headers[keys[i]]);
-            }
-            xhr.onreadystatechange = () => {
-                if (xhr.readyState !== XMLHttpRequest.DONE || _xhr !== xhr)
-                    return;
-                const cb = _xhrDone;
-                const status = xhr.status;
-                const text = xhr.responseText || "";
-                _clearXhr(false);
-                let parsed = null;
-                if (text !== "")
-                    parsed = _parseJson(text);
-                if (cb)
-                    cb(status, parsed, status === 0 ? "network" : "");
-            };
-            httpTimeout.restart();
-            if (body && body !== "")
-                xhr.send(body);
-            else if (method === "PUT" || method === "POST")
-                xhr.send("");
-            else
-                xhr.send();
-        } catch (e) {
-            _clearXhr(false);
-            Qt.callLater(() => {
-                if (gen === _gen)
-                    onDone(0, null, "xhr-error");
-            });
-        }
-    }
-
-    function _encodeForm(fields: var): string {
-        return Object.keys(fields)
-            .map(k => encodeURIComponent(k) + "=" + encodeURIComponent(String(fields[k])))
-            .join("&");
-    }
-
-    // Persiste un éventuel `refresh_token` rotatif PKCE en mode 0700/0600 atomique via stdin (jamais dans argv).
-    property string _pendingStatePayload: ""
-    Process {
-        id: stateWriter
-        command: [
-            "timeout", "5s", "python3", "-I", "-c",
-            "import json, os, secrets, sys; from pathlib import Path\n"
-            + "d = json.loads(sys.stdin.read())\n"
-            + "p = Path(d['path'])\n"
-            + "if p.is_symlink() or p.parent.is_symlink(): raise SystemExit(1)\n"
-            + "p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)\n"
-            + "rp = p.parent.resolve()\n"
-            + "if rp not in (Path.home().resolve(), Path('/tmp').resolve()) and rp.stat().st_uid == os.getuid(): os.chmod(p.parent, 0o700)\n"
-            + "raw = (json.dumps(d['data'], indent=2) + '\\n').encode('utf-8')\n"
-            + "tmp = p.parent / f'.{p.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}'\n"
-            + "fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)\n"
-            + "try:\n"
-            + "  with os.fdopen(fd, 'wb') as f:\n"
-            + "    os.fchmod(f.fileno(), 0o600); f.write(raw); f.flush(); os.fsync(f.fileno())\n"
-            + "  if p.is_symlink(): raise SystemExit(1)\n"
-            + "  os.replace(tmp, p)\n"
-            + "except BaseException:\n"
-            + "  try: os.unlink(tmp)\n"
-            + "  except OSError: pass\n"
-            + "  raise\n"
-        ]
-        stdinEnabled: true
-        onStarted: {
-            const payload = root._pendingStatePayload;
-            root._pendingStatePayload = "";
-            if (payload !== "")
-                write(payload);
-            stdinEnabled = false;
-        }
-        onExited: exitCode => {
-            if (exitCode !== 0)
-                console.warn(`MultiroomHandoff: failed to persist rotated token state (exit ${exitCode})`);
-            if (root._pendingStatePayload !== "") {
-                stdinEnabled = true;
-                running = true;
-            }
-        }
-    }
-
-    function _persistRotatedToken(newRefresh: string): void {
-        const data = {
-            client_id: _clientId,
-            source_created_at: _sourceCreatedAt,
-            source_hash: _sourceHash,
-            refresh_token: newRefresh
-        };
-        _stateData = data;
-        _pendingStatePayload = JSON.stringify({ path: tokenStatePath, data });
-        if (!stateWriter.running) {
-            stateWriter.stdinEnabled = true;
-            stateWriter.running = true;
-        }
-    }
-
-    function _ensureToken(gen: int, forceRefresh: bool, onDone: var): void {
-        if (!forceRefresh && _accessToken !== "" && Date.now() < _tokenExpiresAt - 60000) {
-            onDone(true, "");
-            return;
-        }
-        const form = _encodeForm({
-            grant_type: "refresh_token",
-            client_id: _clientId,
-            refresh_token: _refreshToken
-        });
-        _request(gen, "POST", accountsUrl, { "Content-Type": "application/x-www-form-urlencoded" }, form, (status, data, err) => {
-            if (status === 200 && data && typeof data.access_token === "string" && data.access_token !== "") {
-                _accessToken = data.access_token;
-                const ttlSec = Math.max(60, Number(data.expires_in) || 3600);
-                _tokenExpiresAt = Date.now() + ttlSec * 1000;
-                if (typeof data.refresh_token === "string" && data.refresh_token.trim() !== "" && data.refresh_token.trim() !== _refreshToken) {
-                    _refreshToken = data.refresh_token.trim();
-                    _persistRotatedToken(_refreshToken);
-                }
-                onDone(true, "");
-            } else {
-                _accessToken = "";
-                _tokenExpiresAt = 0;
-                onDone(false, err || `token-http-${status}`);
-            }
-        });
-    }
-
     function _switchToMultiroomIfNeeded(actionName: string): void {
         const targetSink = _findMultiroomSink();
         if (targetSink && Audio.sink !== targetSink) {
@@ -903,82 +627,36 @@ Singleton {
         }
     }
 
-    // Requête Spotify Web API authentifiée avec limitation centralisée à une seule nouvelle tentative d'authentification
-    // (`authBudget.retried`). Préserve les annulations par `_gen`, les réponses HTTP 204, les erreurs réseau et la
-    // vérification optionnelle de sortie audio locale (`requireLocalOutput`).
-    function _spotifyRequest(gen: int, opts: var, onDone: var): void {
-        const requireLocal = opts.requireLocalOutput === true;
-        const authBudget = opts.authBudget ?? ({ retried: false });
-        const attempt = forceRefresh => {
-            _ensureToken(gen, forceRefresh, (tokOk, tokErr) => {
-                if (gen !== _gen)
-                    return;
-                if (requireLocal && isMultiroomSink(Audio.sink)) {
-                    _finishBusy();
-                    return;
-                }
-                if (!tokOk) {
-                    onDone({ tokenFailed: true, status: 0, data: null, err: tokErr, authBudget: authBudget });
-                    return;
-                }
-                const headers = { "Authorization": `Bearer ${_accessToken}` };
-                if (opts.contentType)
-                    headers["Content-Type"] = opts.contentType;
-                _request(gen, opts.method, `${apiBaseUrl}${opts.path}`, headers, opts.body ?? "", (status, data, err) => {
-                    if (gen !== _gen)
-                        return;
-                    if (requireLocal && isMultiroomSink(Audio.sink)) {
-                        _finishBusy();
-                        return;
-                    }
-                    if (status === 401 && !authBudget.retried) {
-                        authBudget.retried = true;
-                        _accessToken = "";
-                        _tokenExpiresAt = 0;
-                        attempt(true);
-                        return;
-                    }
-                    onDone({ tokenFailed: false, status: status, data: data, err: err, authBudget: authBudget });
-                });
-            });
-        };
-        attempt(false);
-    }
-
-    // Lecture authentifiée de l'état Spotify distant (`/me/player`), partagée entre reprise AirPlay, contrôle média et
-    // transfert vers la sortie locale.
-    function _fetchSpotifyPlayer(gen: int, opts: var, onDone: var): void {
-        _spotifyRequest(gen, {
-            method: "GET",
-            path: "/me/player?additional_types=track,episode",
-            requireLocalOutput: opts?.requireLocalOutput === true,
-            authBudget: opts?.authBudget ?? ({ retried: false })
-        }, onDone);
+    function _localGuard(): var {
+        return { guard: () => !isMultiroomSink(Audio.sink) };
     }
 
     function _resumeAirplaySpotify(): void {
         const retriesLeft = _resumeRetriesLeft;
         _abortHandoff();
         _resumeRetriesLeft = retriesLeft;
-        const gen = _gen;
+        const op = spotify.beginOperation();
         _busyKind = "airplay";
         busy = true;
         // Relit `spotify.json` (parité avec `_startLocalHandoff()` après ré-authentification `os.replace()`).
-        _afterConfigReload = () => {
-            if (gen !== _gen)
+        spotify.reloadConfig(op, () => {
+            if (!spotify.isCurrent(op))
                 return;
             if (!configured) {
                 _resumeRetriesLeft = 0;
                 _finishBusy();
                 return;
             }
-            _checkAndResumeAirplay(gen);
-        };
-        configFile.reload();
+            _checkAndResumeAirplay(op);
+        });
     }
 
-    function _checkAndResumeAirplay(gen: int): void {
-        _fetchSpotifyPlayer(gen, {}, res => {
+    function _checkAndResumeAirplay(op: int): void {
+        spotify.fetchPlayer(op, {}, res => {
+            if (res.aborted) {
+                _finishBusy();
+                return;
+            }
             if (res.tokenFailed) {
                 _resumeRetriesLeft = 0;
                 lastError = res.err;
@@ -1033,16 +711,11 @@ Singleton {
                 console.info("MultiroomHandoff: resume-skip (title-mismatch)");
                 return;
             }
-            const playPath = activeId !== ""
-                ? `/me/player/play?device_id=${encodeURIComponent(activeId)}`
-                : "/me/player/play";
-            _spotifyRequest(gen, {
-                method: "PUT",
-                path: playPath,
-                contentType: "application/json",
-                body: "{}",
-                authBudget: res.authBudget
-            }, playRes => {
+            spotify.playerAction(op, "play", activeId, {}, playRes => {
+                if (playRes.aborted) {
+                    _finishBusy();
+                    return;
+                }
                 if (playRes.tokenFailed) {
                     _resumeRetriesLeft = 0;
                     lastError = playRes.err;
@@ -1105,21 +778,20 @@ Singleton {
             _localSpotifyActive = false;
             _localSpotifyLastMs = 0;
         }
-        const gen = _gen;
+        const op = spotify.beginOperation();
         _busyKind = "control";
         _controlAction = action;
         busy = true;
         lastError = "";
-        _afterConfigReload = () => {
-            if (gen !== _gen)
+        spotify.reloadConfig(op, () => {
+            if (!spotify.isCurrent(op))
                 return;
             if (!configured) {
                 _finishAirplayControlFallback(action, "");
                 return;
             }
-            _executeAirplayControl(gen, action);
-        };
-        configFile.reload();
+            _executeAirplayControl(op, action);
+        });
         return true;
     }
 
@@ -1127,8 +799,7 @@ Singleton {
         if (_controlQueue.length > 0 && enabled && _findMultiroomSink() !== null && !dropProc.running) {
             const nextAct = _controlQueue[0];
             _controlQueue = _controlQueue.slice(1);
-            _gen++;
-            const gen = _gen;
+            const op = spotify.beginOperation();
             _controlAction = nextAct;
             if (nextAct === "pause") {
                 localSpotifyConfirmTimer.stop();
@@ -1139,7 +810,7 @@ Singleton {
                 _finishAirplayControlFallback(nextAct, "");
                 return;
             }
-            _executeAirplayControl(gen, nextAct);
+            _executeAirplayControl(op, nextAct);
             return;
         }
         _controlQueue = [];
@@ -1162,8 +833,12 @@ Singleton {
         _finishBusy();
     }
 
-    function _executeAirplayControl(gen: int, action: string): void {
-        _fetchSpotifyPlayer(gen, {}, res => {
+    function _executeAirplayControl(op: int, action: string): void {
+        spotify.fetchPlayer(op, {}, res => {
+            if (res.aborted) {
+                _finishBusy();
+                return;
+            }
             if (res.tokenFailed) {
                 _finishAirplayControlFallback(action, res.err);
                 return;
@@ -1203,15 +878,11 @@ Singleton {
             }
             const isTrackChange = action === "next" || action === "previous";
             const preAirplayTitle = _currentAirplayTitle();
-            const method = isTrackChange ? "POST" : "PUT";
-            const suffix = activeId !== "" ? `?device_id=${encodeURIComponent(activeId)}` : "";
-            _spotifyRequest(gen, {
-                method: method,
-                path: `/me/player/${action}${suffix}`,
-                contentType: action === "play" ? "application/json" : "",
-                body: action === "play" ? "{}" : "",
-                authBudget: res.authBudget
-            }, actRes => {
+            spotify.playerAction(op, action, activeId, {}, actRes => {
+                if (actRes.aborted) {
+                    _finishBusy();
+                    return;
+                }
                 if (actRes.tokenFailed) {
                     _finishAirplayControlFallback(action, actRes.err);
                     return;
@@ -1240,13 +911,13 @@ Singleton {
             lastError = "";
             return;
         }
-        const gen = _gen;
+        const op = spotify.beginOperation();
         _busyKind = "local";
         busy = true;
         lastError = "";
         // Relit `spotify.json` (création après démarrage ou remplacement atomique `os.replace()`).
-        _afterConfigReload = () => {
-            if (gen !== _gen)
+        spotify.reloadConfig(op, () => {
+            if (!spotify.isCurrent(op))
                 return;
             if (isMultiroomSink(Audio.sink)) {
                 _finishBusy();
@@ -1258,13 +929,16 @@ Singleton {
                 _finishBusy();
                 return;
             }
-            _checkAndTransfer(gen);
-        };
-        configFile.reload();
+            _checkAndTransfer(op);
+        });
     }
 
-    function _checkAndTransfer(gen: int): void {
-        _fetchSpotifyPlayer(gen, { requireLocalOutput: true }, res => {
+    function _checkAndTransfer(op: int): void {
+        spotify.fetchPlayer(op, _localGuard(), res => {
+            if (res.aborted) {
+                _finishBusy();
+                return;
+            }
             if (res.tokenFailed) {
                 _dropAirplay(null);
                 lastAction = "drop-after-error";
@@ -1303,24 +977,23 @@ Singleton {
             }
             // Attendre la fin de l'arrêt AirPlay avant de transférer la lecture Spotify en local.
             _dropAirplay(() => {
-                if (gen !== _gen)
+                if (!spotify.isCurrent(op))
                     return;
                 if (isMultiroomSink(Audio.sink)) {
                     _finishBusy();
                     return;
                 }
-                _transferToLocalDevice(gen, targetLower, res.authBudget);
+                _transferToLocalDevice(op, targetLower);
             });
         });
     }
 
-    function _transferToLocalDevice(gen: int, targetLower: string, authBudget: var): void {
-        _spotifyRequest(gen, {
-            method: "GET",
-            path: "/me/player/devices",
-            requireLocalOutput: true,
-            authBudget: authBudget
-        }, res => {
+    function _transferToLocalDevice(op: int, targetLower: string): void {
+        spotify.fetchDevices(op, _localGuard(), res => {
+            if (res.aborted) {
+                _finishBusy();
+                return;
+            }
             if (res.tokenFailed) {
                 lastAction = "drop-transfer-failed";
                 lastError = res.err;
@@ -1342,14 +1015,11 @@ Singleton {
                 _finishBusy();
                 return;
             }
-            _spotifyRequest(gen, {
-                method: "PUT",
-                path: "/me/player",
-                contentType: "application/json",
-                body: JSON.stringify({ device_ids: [devId], play: true }),
-                requireLocalOutput: true,
-                authBudget: res.authBudget
-            }, putRes => {
+            spotify.transferPlayback(op, devId, true, _localGuard(), putRes => {
+                if (putRes.aborted) {
+                    _finishBusy();
+                    return;
+                }
                 if (putRes.tokenFailed) {
                     lastAction = "drop-transfer-failed";
                     lastError = putRes.err;

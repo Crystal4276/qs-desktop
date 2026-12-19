@@ -7,6 +7,7 @@ import http.server
 import importlib.util
 import json
 import os
+import re
 import select
 import shutil
 import signal
@@ -24,6 +25,9 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO / "scripts"))
+from tests.bench import assert_clean_log, cleanup_bench, install_stubs, isolated_env, qs_ipc, start_quickshell
 
 
 def load_auth_module():
@@ -2348,7 +2352,7 @@ def run_qml_bench(source: Path):
         log = (work / "qs.log").read_text()
         qs_bad = [
             l for l in log.splitlines()
-            if any(k in l for k in ("MultiroomHandoff.qml", "Media.qml", "ReferenceError", "TypeError", "Binding loop", "Unable to assign"))
+            if any(k in l for k in ("MultiroomHandoff.qml", "SpotifyClient.qml", "Media.qml", "ReferenceError", "TypeError", "Binding loop", "Unable to assign"))
         ]
         all_secrets = ["ref-init", "ref-rotated-2", "ref-atomic-3", "ref-rotated-4"] + [f"acc-{i}" for i in range(1, srv.token_counter + 1)]
         leaked = [t for t in all_secrets if t in log]
@@ -2369,16 +2373,478 @@ def run_qml_bench(source: Path):
         shutil.rmtree(work, ignore_errors=True)
 
 
+CLIENT_UNIT_SHELL = r'''import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.services
+
+ShellRoot {
+    id: root
+
+    property var results: []
+    property int tempCallbacks: 0
+
+    function record(tag, opId, res) {
+        results = results.concat([{ tag: tag, opId: opId, res: res }]);
+    }
+
+    SpotifyClient {
+        id: client
+        enabled: true
+        allowLoopbackHttp: true
+        configPath: Quickshell.env("QS_SPOTIFY_CONFIG")
+        tokenStatePath: Quickshell.env("QS_SPOTIFY_STATE")
+        accountsUrl: Quickshell.env("QS_SPOTIFY_ACCOUNTS_URL")
+        apiBaseUrl: Quickshell.env("QS_SPOTIFY_API_URL")
+        timeoutMs: 300
+    }
+
+    SpotifyClient {
+        id: strictClient
+        enabled: true
+        allowLoopbackHttp: false
+    }
+
+    LazyLoader {
+        id: tempLoader
+        active: false
+
+        SpotifyClient {
+            enabled: true
+            allowLoopbackHttp: true
+            configPath: Quickshell.env("QS_SPOTIFY_CONFIG")
+            tokenStatePath: Quickshell.env("QS_SPOTIFY_STATE")
+            accountsUrl: Quickshell.env("QS_SPOTIFY_ACCOUNTS_URL")
+            apiBaseUrl: Quickshell.env("QS_SPOTIFY_API_URL")
+            timeoutMs: 300
+            Component.onCompleted: {
+                const op = beginOperation();
+                reloadConfig(op, () => fetchPlayer(op, {}, () => { root.tempCallbacks++; }));
+            }
+        }
+    }
+
+    IpcHandler {
+        target: "client-unit"
+
+        function endpointChecks(): string {
+            return JSON.stringify({
+                httpsOk: strictClient.validEndpoint("https://api.spotify.com/v1"),
+                strictRejectsLoopback: strictClient.validEndpoint("http://127.0.0.1:8080/v1"),
+                strictRejectsEvilHttp: strictClient.validEndpoint("http://evil.example/v1"),
+                strictRejectsFile: strictClient.validEndpoint("file:///etc/passwd"),
+                testAllowsIpv4: client.validEndpoint("http://127.0.0.1:8080/v1"),
+                testAllowsIpv6: client.validEndpoint("http://[::1]:8080/v1"),
+                testRejectsEvilHttp: client.validEndpoint("http://evil.example/v1")
+            });
+        }
+
+        function state(): string {
+            return JSON.stringify({
+                configured: client.configured,
+                deviceNameOverride: client.deviceNameOverride,
+                activeOpId: client.activeOpId,
+                busy: client.busy,
+                results: root.results
+            });
+        }
+
+        function clearResults(): void { root.results = []; }
+        function beginOp(): string { return String(client.beginOperation()); }
+        function cancel(): void { client.cancel(); }
+        function isCurrent(opId: int): string { return client.isCurrent(opId) ? "true" : "false"; }
+        function setTimeoutMs(ms: int): void { client.timeoutMs = ms; }
+
+        function reloadAndCheck(opId: int, tag: string): void {
+            client.reloadConfig(opId, () => root.record(tag, opId, {
+                configured: client.configured,
+                device: client.deviceNameOverride
+            }));
+        }
+
+        function fetchPlayer(opId: int, tag: string): void {
+            client.fetchPlayer(opId, {}, res => root.record(tag, opId, res));
+        }
+
+        function fetchPlayerGuarded(opId: int, tag: string, allow: bool): void {
+            client.fetchPlayer(opId, { guard: () => allow }, res => root.record(tag, opId, res));
+        }
+
+        function fetchDevices(opId: int, tag: string): void {
+            client.fetchDevices(opId, {}, res => root.record(tag, opId, res));
+        }
+
+        function playerAction(opId: int, action: string, deviceId: string, tag: string): void {
+            client.playerAction(opId, action, deviceId, {}, res => root.record(tag, opId, res));
+        }
+
+        function transfer(opId: int, deviceId: string, play: bool, tag: string): void {
+            client.transferPlayback(opId, deviceId, play, {}, res => root.record(tag, opId, res));
+        }
+
+        function startTempFetch(): void {
+            root.tempCallbacks = 0;
+            tempLoader.active = true;
+        }
+
+        function destroyTemp(): void {
+            tempLoader.active = false;
+        }
+
+        function tempState(): string {
+            return JSON.stringify({ active: tempLoader.active, callbacks: root.tempCallbacks });
+        }
+    }
+}
+'''
+
+EXPECTED_HANDOFF_PROPS = {
+    "accountsUrl", "airplayActive", "airplayPlaying", "airplayReleaseMs", "apiBaseUrl",
+    "busy", "canControlAirplay", "configPath", "configured", "deviceName",
+    "dropCooldownMs", "enabled", "fastResumeMs", "httpTimeoutMs", "lastAction",
+    "lastError", "localConfirmMs", "multiroomActive", "resumeDelayMs", "shairportState",
+    "skipGraceMs", "spotifyOpen", "spotifyPlaying", "tokenStatePath",
+}
+EXPECTED_HANDOFF_FUNCS = {"controlAirplay", "isMultiroomSink"}
+
+
+def run_spotify_client_unit_tests(source: Path):
+    """Isolated offscreen unit tests for services/SpotifyClient.qml and MultiroomHandoff public API parity."""
+    auth_mod = load_auth_module()
+    failures = []
+
+    def check(name, cond, detail=""):
+        if cond:
+            print(f"PASS {name}")
+        else:
+            print(f"FAIL {name}: {detail}")
+            failures.append(f"{name}: {detail}")
+
+    # 0. Static public interface preservation of MultiroomHandoff.qml & isolation of SpotifyClient.qml
+    handoff_src = (source / "services" / "MultiroomHandoff.qml").read_text()
+    client_src = (source / "services" / "SpotifyClient.qml").read_text()
+    prop_re = re.compile(r"^[ ]{4}(?:readonly\s+)?property\s+\S+\s+([A-Za-z_][A-Za-z0-9_]*)\s*:", re.M)
+    func_re = re.compile(r"^[ ]{4}function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.M)
+    actual_props = {m.group(1) for m in prop_re.finditer(handoff_src) if not m.group(1).startswith("_")}
+    actual_funcs = {m.group(1) for m in func_re.finditer(handoff_src) if not m.group(1).startswith("_")}
+    has_ipc = 'target: "handoff"' in handoff_src and "function status(): string" in handoff_src
+    isolated = (
+        "pragma Singleton" not in client_src
+        and "SpotifyClient {" in handoff_src
+        and "XMLHttpRequest" not in handoff_src
+        and "stateWriter" not in handoff_src
+    )
+    check(
+        "client-0-public-interface-and-isolation",
+        EXPECTED_HANDOFF_PROPS <= actual_props
+        and EXPECTED_HANDOFF_FUNCS <= actual_funcs
+        and has_ipc
+        and isolated,
+        f"missing_props={sorted(EXPECTED_HANDOFF_PROPS - actual_props)} missing_funcs={sorted(EXPECTED_HANDOFF_FUNCS - actual_funcs)} ipc={has_ipc} isolated={isolated}",
+    )
+
+    work = Path(tempfile.mkdtemp(prefix="qs-spotify-client-unit-"))
+    event_log = work / "events.log"
+    event_log.write_text("")
+    srv = FakeSpotifyServer(event_log)
+    proc = None
+    runtime = None
+    try:
+        stage = work / "shell"
+        (stage / "services").mkdir(parents=True)
+        shutil.copy2(source / "services" / "SpotifyClient.qml", stage / "services" / "SpotifyClient.qml")
+        (stage / "shell.qml").write_text(CLIENT_UNIT_SHELL)
+
+        spotify_cfg = work / "private" / "spotify.json"
+        spotify_state = work / "state" / "qs-desktop" / "spotify-token.json"
+        bindir = install_stubs(work / "bin")
+        env, runtime = isolated_env(
+            work,
+            bindir=bindir,
+            extra={
+                "HOME": str(work),
+                "QT_QPA_PLATFORM": "offscreen",
+                "QS_SPOTIFY_CONFIG": str(spotify_cfg),
+                "QS_SPOTIFY_STATE": str(spotify_state),
+                "QS_SPOTIFY_ACCOUNTS_URL": f"http://127.0.0.1:{srv.port}/api/token",
+                "QS_SPOTIFY_API_URL": f"http://127.0.0.1:{srv.port}/v1",
+            },
+        )
+        log_path = work / "unit.log"
+        proc, pid = start_quickshell(stage, env, log_path, ipc_target="client-unit", bus_file=work / "bus")
+
+        def ipc(method, *args):
+            return qs_ipc(pid, "client-unit", method, *args, env=env)
+
+        def st():
+            return json.loads(ipc("state"))
+
+        def find_res(tag):
+            for entry in st()["results"]:
+                if entry["tag"] == tag:
+                    return entry
+            return None
+
+        # 1. Endpoint validation + unconfigured missing spotify.json (0 HTTP)
+        ep = json.loads(ipc("endpointChecks"))
+        op0 = int(ipc("beginOp"))
+        ipc("fetchPlayer", op0, "unconf")
+        r_unconf = wait_for(lambda: find_res("unconf"), timeout=3)
+        check(
+            "client-1-endpoint-validation-and-unconfigured",
+            ep["httpsOk"] == "https://api.spotify.com/v1"
+            and ep["strictRejectsLoopback"] == ""
+            and ep["strictRejectsEvilHttp"] == ""
+            and ep["strictRejectsFile"] == ""
+            and ep["testAllowsIpv4"] == "http://127.0.0.1:8080/v1"
+            and ep["testAllowsIpv6"] == "http://[::1]:8080/v1"
+            and ep["testRejectsEvilHttp"] == ""
+            and not st()["configured"]
+            and r_unconf["res"]["tokenFailed"] is True
+            and r_unconf["res"]["err"] == "not-configured"
+            and len(srv.token_calls) == 0
+            and srv.player_calls == 0,
+            f"ep={ep} r={r_unconf} toks={len(srv.token_calls)} pcalls={srv.player_calls}",
+        )
+
+        # Write spotify.json and reload via single operation tracker
+        auth_mod.save_credentials(spotify_cfg, "unit-cid", "ref-unit-1", device_name="unit-pc")
+        ipc("clearResults")
+        op_cfg = int(ipc("beginOp"))
+        ipc("reloadAndCheck", op_cfg, "cfg")
+        r_cfg = wait_for(lambda: find_res("cfg"), timeout=3)
+        assert r_cfg["res"]["configured"] is True and r_cfg["res"]["device"] == "unit-pc", r_cfg
+
+        # 2. Cancel in-flight request + reject stale response + reject stale opId calls after cancel
+        ipc("clearResults")
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        op1 = int(ipc("beginOp"))
+        ipc("fetchPlayer", op1, "cancelled-op")
+        assert srv.player_started.wait(timeout=5.0), "Held GET /v1/me/player did not start (client-2)"
+        st_busy = st()
+        ipc("cancel")
+        st_after_cancel = st()
+        op1_curr = ipc("isCurrent", op1)
+        srv.player_release.set()
+        time.sleep(0.2)
+        pcalls_after_cancel = srv.player_calls
+        # Calling fetchPlayer / reloadConfig with the stale cancelled op1 must be silently ignored (0 HTTP, 0 callbacks)
+        ipc("reloadAndCheck", op1, "stale-reload-after-cancel")
+        ipc("fetchPlayer", op1, "stale-after-cancel")
+        time.sleep(0.15)
+        check(
+            "client-2-cancel-inflight-and-reject-stale",
+            st_busy["busy"] is True
+            and st_busy["activeOpId"] == op1
+            and st_after_cancel["busy"] is False
+            and st_after_cancel["activeOpId"] == 0
+            and op1_curr == "false"
+            and st()["results"] == []
+            and srv.player_calls == pcalls_after_cancel,
+            f"busy={st_busy} after={st_after_cancel} curr={op1_curr} res={st()['results']} pcalls={srv.player_calls}/{pcalls_after_cancel}",
+        )
+
+        # 3. Starting a new operation preempts in-flight request and rejects stale old op response
+        ipc("clearResults")
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        op_old = int(ipc("beginOp"))
+        ipc("fetchPlayer", op_old, "old-op")
+        assert srv.player_started.wait(timeout=5.0), "Held GET did not start (client-3)"
+        op_new = int(ipc("beginOp"))
+        ipc("fetchDevices", op_new, "new-op")
+        srv.player_release.set()
+        r_new = wait_for(lambda: find_res("new-op"), timeout=3)
+        time.sleep(0.2)
+        pcalls_before_stale = srv.player_calls
+        ipc("fetchPlayer", op_old, "stale-during-new")
+        time.sleep(0.1)
+        all_tags = [e["tag"] for e in st()["results"]]
+        check(
+            "client-3-new-operation-preempts-and-rejects-old",
+            op_new > op_old
+            and r_new["res"]["status"] == 200
+            and len(r_new["res"]["data"]["devices"]) == 2
+            and all_tags == ["new-op"]
+            and srv.player_calls == pcalls_before_stale
+            and ipc("isCurrent", op_new) == "true",
+            f"ops={op_old}->{op_new} tags={all_tags} r_new={r_new}",
+        )
+
+        # 4. Single 401 refresh: transient succeeds, persistent caps at 1 (no loop), shared across multi-step op
+        ipc("clearResults")
+        srv.player_mode = "ok"
+        toks0 = len(srv.token_calls)
+        srv.fail_next_401 = True
+        op_t401 = int(ipc("beginOp"))
+        ipc("fetchPlayer", op_t401, "transient-401")
+        r_t401 = wait_for(lambda: find_res("transient-401"), timeout=3)
+        ok_transient = r_t401["res"]["status"] == 200 and len(srv.token_calls) == toks0 + 1
+
+        toks1 = len(srv.token_calls)
+        srv.always_401 = True
+        op_p401 = int(ipc("beginOp"))
+        ipc("fetchPlayer", op_p401, "persistent-401")
+        r_p401 = wait_for(lambda: find_res("persistent-401"), timeout=3)
+        srv.always_401 = False
+        ok_persistent = (
+            r_p401["res"]["status"] == 401
+            and r_p401["res"]["tokenFailed"] is False
+            and len(srv.token_calls) == toks1 + 1
+            and not st()["busy"]
+        )
+
+        toks2 = len(srv.token_calls)
+        srv.next_calls.clear()
+        srv.fail_next_401 = True
+        srv.fail_next_put_401 = True
+        op_shared = int(ipc("beginOp"))
+        ipc("fetchPlayer", op_shared, "shared-step1")
+        r_s1 = wait_for(lambda: find_res("shared-step1"), timeout=3)
+        ipc("playerAction", op_shared, "next", "iphone-1", "shared-step2")
+        r_s2 = wait_for(lambda: find_res("shared-step2"), timeout=3)
+        ok_shared = (
+            r_s1["res"]["status"] == 200
+            and r_s2["res"]["status"] == 401
+            and len(srv.token_calls) == toks2 + 1
+            and len(srv.next_calls) == 1
+        )
+        check(
+            "client-4-single-401-refresh-no-infinite-loop",
+            ok_transient and ok_persistent and ok_shared,
+            f"transient={ok_transient} persistent={ok_persistent}(toks={len(srv.token_calls)}/{toks1}) shared={ok_shared}(toks={len(srv.token_calls)}/{toks2} next={srv.next_calls})",
+        )
+
+        # 5. Timeout expiry (token refresh & API call) + no duplicate callback after late release + recovery
+        ipc("clearResults")
+        ipc("setTimeoutMs", 300)
+        srv.token_mode = "hang"
+        srv.fail_next_401 = True
+        srv.player_started.clear()
+        srv.player_release.clear()
+        op_tto = int(ipc("beginOp"))
+        ipc("fetchPlayer", op_tto, "tok-timeout")
+        assert srv.player_started.wait(timeout=5.0), "Hanging token request did not start (client-5a)"
+        r_tto = wait_for(lambda: find_res("tok-timeout"), timeout=3)
+        srv.player_release.set()
+        srv.token_mode = "ok"
+        time.sleep(0.2)
+        tok_timeout_count = sum(1 for e in st()["results"] if e["tag"] == "tok-timeout")
+        ok_tok_timeout = (
+            r_tto["res"]["tokenFailed"] is True
+            and r_tto["res"]["status"] == 0
+            and r_tto["res"]["err"] == "timeout"
+            and tok_timeout_count == 1
+            and not st()["busy"]
+        )
+
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        op_ato = int(ipc("beginOp"))
+        ipc("fetchPlayer", op_ato, "api-timeout")
+        assert srv.player_started.wait(timeout=5.0), "Hanging API request did not start (client-5b)"
+        r_ato = wait_for(lambda: find_res("api-timeout"), timeout=3)
+        srv.player_release.set()
+        srv.player_mode = "ok"
+        time.sleep(0.2)
+        api_timeout_count = sum(1 for e in st()["results"] if e["tag"] == "api-timeout")
+        ok_api_timeout = (
+            r_ato["res"]["tokenFailed"] is False
+            and r_ato["res"]["status"] == 0
+            and r_ato["res"]["err"] == "timeout"
+            and api_timeout_count == 1
+            and not st()["busy"]
+        )
+
+        op_rec = int(ipc("beginOp"))
+        ipc("fetchPlayer", op_rec, "recover")
+        r_rec = wait_for(lambda: find_res("recover"), timeout=3)
+        check(
+            "client-5-timeout-expiry-and-recovery",
+            ok_tok_timeout and ok_api_timeout and r_rec["res"]["status"] == 200,
+            f"tok={ok_tok_timeout}({r_tto}) api={ok_api_timeout}({r_ato}) rec={r_rec}",
+        )
+
+        # 6. Guard abort (0 HTTP) + atomic PKCE refresh_token rotation persistence (0700/0600)
+        ipc("clearResults")
+        pcalls_g = srv.player_calls
+        op_guard = int(ipc("beginOp"))
+        ipc("fetchPlayerGuarded", op_guard, "guarded", "false")
+        r_guard = wait_for(lambda: find_res("guarded"), timeout=3)
+        ok_guard = r_guard["res"]["aborted"] is True and st()["activeOpId"] == 0 and srv.player_calls == pcalls_g
+
+        srv.put_calls.clear()
+        srv.rotate_refresh_to = "ref-unit-rot-2"
+        srv.fail_next_put_401 = True
+        op_rot = int(ipc("beginOp"))
+        ipc("transfer", op_rot, "pc-local-1", "true", "rot")
+        r_rot = wait_for(lambda: find_res("rot"), timeout=3)
+        wait_for(lambda: spotify_state.exists(), timeout=5)
+        st_json = json.loads(spotify_state.read_text())
+        ok_rot = (
+            r_rot["res"]["status"] == 204
+            and srv.put_calls[-1] == {"device_ids": ["pc-local-1"], "play": True}
+            and st_json.get("refresh_token") == "ref-unit-rot-2"
+            and stat.S_IMODE(spotify_state.parent.stat().st_mode) == 0o700
+            and stat.S_IMODE(spotify_state.stat().st_mode) == 0o600
+            and json.loads(spotify_cfg.read_text())["refresh_token"] == "ref-unit-1"
+        )
+        check("client-6-guard-abort-and-token-rotation", ok_guard and ok_rot, f"guard={ok_guard}({r_guard}) rot={ok_rot}({st_json})")
+
+        # 7. Cold start picks up rotated token from stateFile AND Component.onDestruction cancels in-flight XHR & timer cleanly
+        srv.player_mode = "hold"
+        srv.player_started.clear()
+        srv.player_release.clear()
+        toks_before_temp = len(srv.token_calls)
+        ipc("startTempFetch")
+        assert srv.player_started.wait(timeout=5.0), "Temp SpotifyClient GET did not start (client-7)"
+        temp_refresh = srv.token_calls[-1].get("refresh_token", [""])[0] if len(srv.token_calls) > toks_before_temp else ""
+        ipc("destroyTemp")
+        time.sleep(0.45)  # past timeoutMs=300 ms
+        srv.player_release.set()
+        srv.player_mode = "ok"
+        time.sleep(0.15)
+        ts = json.loads(ipc("tempState"))
+        assert_clean_log(log_path)
+        log_text = log_path.read_text(errors="replace")
+        secrets = ["ref-unit-1", "ref-unit-rot-2"] + [f"acc-{i}" for i in range(1, srv.token_counter + 1)]
+        leaked = [s for s in secrets if s in log_text]
+        check(
+            "client-7-destruction-cancels-inflight-and-clean-log",
+            temp_refresh == "ref-unit-rot-2" and ts["active"] is False and ts["callbacks"] == 0 and not leaked,
+            f"refresh={temp_refresh} temp={ts} leaked={leaked}",
+        )
+
+        if failures:
+            raise SystemExit(f"{len(failures)} client unit test(s) FAILED")
+        print("ALL 8 SPOTIFY CLIENT UNIT TESTS PASSED!")
+    finally:
+        srv.stop()
+        cleanup_bench(runtime, proc)
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--auth-only", action="store_true")
+    parser.add_argument("--client-only", action="store_true")
     parser.add_argument("--bench-only", action="store_true")
     parser.add_argument("--source", type=Path, default=REPO)
     args = parser.parse_args()
+    if args.auth_only:
+        run_auth_tests()
+        return
+    if args.client_only:
+        run_spotify_client_unit_tests(args.source)
+        return
     if not args.bench_only:
         run_auth_tests()
-    if not args.auth_only:
-        run_qml_bench(args.source)
+    run_spotify_client_unit_tests(args.source)
+    run_qml_bench(args.source)
 
 
 if __name__ == "__main__":
