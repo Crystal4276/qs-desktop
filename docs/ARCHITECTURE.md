@@ -60,7 +60,9 @@ Le choix en attente sert aux rafales et la notification confirme la sortie globa
 | Module | `Quickshell.I3` (`I3.workspaces`, `I3.monitors`, `I3.dispatch()`, `I3IpcListener`) | `Quickshell.Hyprland` (`Hyprland.workspaces`, `.monitors`, `.dispatch()`, `.usingLua`) |
 
 Interface commune : `workspaces` (num, nom, écran, focalisé, visible, urgent, vide), `outputs` (nom, description, x, y, taille
-logique, scale, focalisé), `focusedOutput`, et les actions (`focusWorkspace`, `moveWorkspace`, `createWorkspace`,
+logique, scale, focalisé), `focusedOutput`, `boundsFor(outputs)` (rectangle englobant pur en px logiques, réutilisé par
+`WallpaperView`, `WorkspaceThumb` et `ScreenshotTool`, chaque appelant conservant son choix de sorties, son recadrage et son
+échelle), et les actions (`focusWorkspace`, `moveWorkspace`, `createWorkspace`,
 `moveWindowToWorkspace`, `setPower`, `showAppWindow`, `focusNextActivation`, `exit`…).
 
 - **Hyprland en config Lua uniquement** : `hyprctl keyword` n'existe plus, `dispatch` attend une expression Lua
@@ -432,8 +434,14 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
   `DesktopEntries.heuristicLookup(app_id)` (idée du dock d'Omarchy). Sous Sway, arbre relu à l'ouverture et, vue ouverte, sur
   les événements de fenêtres, titres compris (`swaymsg -t get_tree` : `Quickshell.I3` ne suit pas les fenêtres) ; sous
   Hyprland, `Quickshell.Hyprland`, géométrie relue sur les événements de fenêtres même vue fermée (à jour dès l'ouverture).
+- `modules/overview/OverviewLayout.js` (`.pragma library`, sur le modèle de `services/CpuUsage.js`) : calculs purs de grille,
+  clé de placement et projection des fenêtres (`sortOutputs`, `outputLabels`, `placementKey`, `parsePlacement`, `canonicalGrids`,
+  `computeLayout`, `computeScene`), recevant explicitement sorties, répartition des espaces, dimensions et mesures du thème ;
+  regroupe les fenêtres par espace en un passage avant le tri, préserve l'ordre de navigation et reste indépendant du texte
+  recherché. Clavier, souris, glisser-déposer et rendu restent dans `OverviewWindow.qml`.
 - `ScriptModel` (clés : numéro d'espace, id de fenêtre) : miniatures, images et captures gardées quand la disposition est
-  recalculée ; fond flouté gardé chargé après la première ouverture. Test : `scripts/test-overview.py`.
+  recalculée ; fond flouté gardé chargé après la première ouverture. Tests : `scripts/test-overview-layout.py` (unitaire sans
+  compositeur) et `scripts/test-overview.py` (Sway et Hyprland).
 
 ### 7.4 Menu d'applications (`modules/menus/AppMenu.qml`, bouton Arch)
 

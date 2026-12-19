@@ -142,7 +142,7 @@ Hyprland imbriqué + bus privé ; **Matériel réel** : vérification manuelle s
 | **Média** | `test-service-mocks.py` | `test-media.py`, `test-bar.py`, `test-notifications.py`, `test-reminders.py` | Touches média, players réels |
 | **Batterie & charge** | `test-battery.py`, `test-service-mocks.py`, `test-lid-power.py` | `test-charging.py --compositor sway\|hyprland`, `test-bar.py` | Seuils 30 % / 15 %, secteur/dock laptop |
 | **Réseau & Wi-Fi** | `test-network.py --setup-only`, `test-openconnect.py --setup-only`, `test-zerotier.py`, `test-samba.py` | `test-network.py`, `test-openconnect.py` (tous deux sous compositeur isolé) | Portail captif réel, Wi-Fi/câble, VPN KAUST |
-| **Écrans & vue d'ensemble** | `test-workspace-startup.py` | `test-outputs.sh [sway\|hyprland]`, `test-overview.py [sway\|hyprland]` | Câble physique, capot fermé/ouvert, Super 300 ms |
+| **Écrans & vue d'ensemble** | `test-overview-layout.py`, `test-workspace-startup.py` | `test-outputs.sh [sway\|hyprland]`, `test-overview.py [sway\|hyprland]` | Câble physique, capot fermé/ouvert, Super 300 ms |
 | **Veille & verrouillage** | `test-sleep.py`, `test-idle-inhibit.py` | `test-idle-lock.py`, `test-sleep-mode.py` | Veille réelle, hibernation, LED clavier, réveil |
 | **Luminosité** | — | `test-brightness.py` (offscreen + Sway DRM factice) | Capot laptop sur dock, rétroéclairage eDP |
 | **Multiroom & audio** | `test-multiroom-handoff.py --auth-only`, `dbus-run-session -- python3 scripts/test-audio.py` | `test-multiroom-handoff.py`, `test-snapcast.py` | AirPlay 2 iPhone, DAC USB, synchro pièces |
