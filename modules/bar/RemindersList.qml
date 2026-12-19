@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Liste groupée des rappels calendrier Thunderbird (partagée entre popup et panneau de la cloche).
 ColumnLayout {

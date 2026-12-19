@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.config
+import qs.modules.controls
 
 // Sélecteur de report d'un rappel (options rapides Thunderbird + durée libre).
 ColumnLayout {

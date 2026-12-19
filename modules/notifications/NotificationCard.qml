@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell.Services.Notifications
 import qs.config
 import qs.services
-import qs.modules.bar
+import qs.modules.controls
 
 // Une notification, géométrie de Dunst 1.13 (draw.c) : cadre de 1 px compris, largeur 600 + 3 × cadre comme Dunst ;
 // icône à gauche (100 px), texte centré verticalement, barre de progression centrée sous le texte. Ajout (ton choix du

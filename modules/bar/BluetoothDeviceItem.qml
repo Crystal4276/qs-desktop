@@ -4,6 +4,7 @@ import Quickshell.Bluetooth
 import Quickshell.Widgets
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Appareil appairé du panneau Bluetooth (ta demande du 2026-10-26, modèle de KDE) : ligne (icône qui pulse pendant une action,
 // nom, état · type · batterie, « Connection failed » après un échec), Connect / Disconnect et Forget ; un clic sur la ligne déplie

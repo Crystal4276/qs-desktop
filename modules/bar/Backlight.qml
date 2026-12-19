@@ -1,6 +1,7 @@
 import QtQuick
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Rétroéclairage (Waybar `backlight`, pour le laptop) : 9 paliers (getIcon de Waybar), pêche.
 // Molette : ±5 % par cran (comme les touches et la molette du volume). Masqué sans rétroéclairage. Taille : celle du texte

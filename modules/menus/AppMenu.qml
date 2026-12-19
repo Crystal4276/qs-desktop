@@ -6,6 +6,7 @@ import Quickshell.Widgets
 import qs.config
 import qs.services
 import qs.modules.bar
+import qs.modules.controls
 
 // Menu d'applications (remplace nwg-menu) : disposition de Cinnamon, style de nwg-menu (THEME.md § 7). Comportement :
 // ARCHITECTURE § 7.4 (survol, visée vers la liste, clavier, recherche jamais effacée par le survol).

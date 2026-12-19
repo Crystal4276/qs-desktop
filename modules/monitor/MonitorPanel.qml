@@ -4,6 +4,7 @@ import Quickshell
 import qs.config
 import qs.services
 import qs.modules.bar
+import qs.modules.controls
 
 // Panneau de statistiques système (remplace btop et nvtop, ARCHITECTURE § 7.16 ; fenêtre flottante centrée) :
 // processeur (total, température, cœurs), mémoire et swap, GPU (charge, mémoire vidéo, température, consommation, ventilateur,

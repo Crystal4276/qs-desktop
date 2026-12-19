@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // NordVPN dans l'onglet VPN du panneau VPN, sous les profils (ARCHITECTURE § 7.9 ; carte comme Tailscale, ta demande du
 // 2026-11-17) : carte (interrupteur : dernière entrée des récents / déconnexion ; détails de la connexion), pause, choix d'un

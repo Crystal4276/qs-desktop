@@ -1,6 +1,7 @@
 import QtQuick
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Lecture en cours (Waybar `mpris`) : `{player_icon} {status_icon} {dynamic}`, identique en lecture, pause et arrêt ;
 // icône d'état seulement en pause. Texte trop long (ton choix du 2026-11-11) : artiste entier et titre abrégé dans la place

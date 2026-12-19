@@ -176,12 +176,14 @@ def wait_for(predicate, description: str, timeout: float = 15):
 
 def launch_probe(work: Path, media_mock: Path, battery_mock: Path):
     root = work / "shell"
-    for d in ("services", "config", "modules/bar"):
+    for d in ("services", "config", "modules/bar", "modules/controls"):
         (root / d).mkdir(parents=True, exist_ok=True)
     shutil.copy2(REPO / "config/Theme.qml", root / "config/Theme.qml")
     (root / "assets").symlink_to(REPO / "assets")
     for qml in (REPO / "modules/bar").glob("*.qml"):
         shutil.copy2(qml, root / "modules/bar" / qml.name)
+    for qml in (REPO / "modules/controls").glob("*.qml"):
+        shutil.copy2(qml, root / "modules/controls" / qml.name)
     shutil.copy2(media_mock, root / "services/Media.qml")
     shutil.copy2(battery_mock, root / "services/Battery.qml")
     (root / "shell.qml").write_text(PROBE_SHELL)

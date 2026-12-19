@@ -386,6 +386,7 @@ def test_qml_bench(shots_dir: Path | None):
         shutil.copytree(REPO / "config", shell_dir / "config")
         shutil.copytree(REPO / "assets", shell_dir / "assets")
         shutil.copytree(REPO / "modules/bar", shell_dir / "modules/bar")
+        shutil.copytree(REPO / "modules/controls", shell_dir / "modules/controls")
         (shell_dir / "services").mkdir()
         for name in ("CliRunner.qml", "SleepMode.qml", "Session.qml", "Compositor.qml"):
             shutil.copy2(REPO / "services" / name, shell_dir / "services" / name)

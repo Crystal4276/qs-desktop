@@ -151,6 +151,7 @@ import Quickshell.Wayland
 import qs.config
 import qs.services
 import qs.modules.bar
+import qs.modules.controls
 import qs.modules.notifications
 
 ShellRoot {

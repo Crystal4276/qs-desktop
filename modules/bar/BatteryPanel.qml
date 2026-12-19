@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.config
 import qs.services
+import qs.modules.controls
 
 Panel {
     id: root

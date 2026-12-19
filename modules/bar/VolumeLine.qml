@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell.Services.Pipewire
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Volume d'un nœud (panneau audio) : curseur, pourcentage, bouton muet ; `meter` : niveau capté sous le rail (entrées).
 ColumnLayout {

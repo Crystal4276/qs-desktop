@@ -6,6 +6,7 @@ import Quickshell.Widgets
 import qs.config
 import qs.services
 import qs.modules.bar
+import qs.modules.controls
 
 // Utilitaire de changement de fond (ARCHITECTURE § 7.11) : vignettes du dossier des fonds, par onglet — images simples,
 // panoramas (plusieurs écrans), triptyques (trois écrans). Un clic, Entrée ou une flèche applique le fond tout de suite ; la

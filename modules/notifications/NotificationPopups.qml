@@ -2,7 +2,6 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import qs.config
-import qs.modules.bar
 import qs.services
 
 // Notifications affichées, empilées dans le coin bas-droit (dunstrc : origin bottom-right, offset 4x4, gap 20) de l'écran

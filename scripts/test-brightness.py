@@ -17,11 +17,11 @@ REPO = Path(__file__).resolve().parents[1]
 def check(maximum):
     with tempfile.TemporaryDirectory(prefix='qs-brightness-test-') as tmp:
         work = Path(tmp)
-        for name in ('services', 'config', 'modules/bar', 'bin', 'runtime', 'sys/class/backlight/test'):
+        for name in ('services', 'config', 'modules/bar', 'modules/controls', 'bin', 'runtime', 'sys/class/backlight/test'):
             (work / name).mkdir(parents=True, exist_ok=True)
         (work / 'runtime').chmod(0o700)
         for name in ('services/Brightness.qml', 'config/Theme.qml', 'modules/bar/VolumeSlider.qml',
-                     'modules/bar/WheelSteps.qml', 'modules/bar/GradientFill.qml'):
+                     'modules/controls/WheelSteps.qml', 'modules/bar/GradientFill.qml'):
             shutil.copy2(REPO / name, work / name)
         (work / 'assets').symlink_to(REPO / 'assets')
         device = work / 'sys/class/backlight/test'
@@ -201,11 +201,11 @@ def check_panel_visibility():
     """Exercise DRM connector matching against real Wayland screens on isolated Sway headless."""
     with tempfile.TemporaryDirectory(prefix='qs-brightness-lid-') as tmp:
         work = Path(tmp)
-        for name in ('services', 'config', 'modules/bar', 'bin', 'runtime', 'sys/class/backlight/intel_backlight'):
+        for name in ('services', 'config', 'modules/bar', 'modules/controls', 'bin', 'runtime', 'sys/class/backlight/intel_backlight'):
             (work / name).mkdir(parents=True, exist_ok=True)
         (work / 'runtime').chmod(0o700)
         for name in ('services/Brightness.qml', 'config/Theme.qml', 'modules/bar/Backlight.qml',
-                     'modules/bar/WheelSteps.qml'):
+                     'modules/controls/WheelSteps.qml'):
             shutil.copy2(REPO / name, work / name)
         (work / 'assets').symlink_to(REPO / 'assets')
         device = work / 'sys/class/backlight/intel_backlight'

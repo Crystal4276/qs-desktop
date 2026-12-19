@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Networking as NM
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Panneau réseau (remplace le menu de nm-applet, ARCHITECTURE § 7.6 ; THEME.md § 3 « Panneau réseau » et « Module Wi-Fi ») :
 // Ethernet puis Wi-Fi (ta demande du 2026-11-17 ; Tailscale et ZeroTier : panneau VPN). Une carte par câble (WiredCard.qml),

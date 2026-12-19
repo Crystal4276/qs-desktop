@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // OpenConnect dans l'onglet VPN du panneau VPN (au-dessus de NordVPN) (services/OpenConnect.qml) : une carte par profil (interrupteur, état,
 // détails du tunnel) ; à l'allumage, le mot de passe du trousseau, sinon demandé dans la carte (premier, ou refusé : raison

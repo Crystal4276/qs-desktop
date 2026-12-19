@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Services.Pipewire
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Panneau audio (ton choix du 2026-10-16 : remplace pavucontrol au clic droit sur le volume) : interrupteur du son (muet),
 // sortie et entrée par défaut en carte avec leur volume, clients multiroom Snapcast si actifs, niveau capté par chaque entrée

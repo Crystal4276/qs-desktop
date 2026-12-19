@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Calendrier de l'horloge (ARCHITECTURE.md § 7.17, THEME.md § 3 « Calendrier ») : remplace le tooltip calendrier de Waybar. Une carte
 // comme celles du tray (Panel.qml) : aperçu du mois en cours au survol, épinglée au clic, mêmes fermetures.

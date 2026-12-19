@@ -7,6 +7,7 @@ import Quickshell.Widgets
 import qs.config
 import qs.services
 import qs.modules.bar
+import qs.modules.controls
 
 // Fenêtre de l'agent polkit (services/Polkit.qml ; ARCHITECTURE § 7.14) : style des panneaux, centrée sur l'écran focalisé,
 // au clavier exclusif — icône et message de l'application, invite et champ (masqué si polkit le demande), message

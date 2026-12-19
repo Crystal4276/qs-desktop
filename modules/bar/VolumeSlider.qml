@@ -1,5 +1,6 @@
 import QtQuick
 import qs.config
+import qs.modules.controls
 
 // Curseur de volume (THEME.md § 3) : rail `crust`, partie remplie `text`, bouton `surface2`. Barre (Slider.qml) et panneau audio.
 // Clic / glisser : 0–100 % ; molette ±5 %. `gradient` : remplissage en dégradé (GradientFill.qml) au lieu de `fill` ;

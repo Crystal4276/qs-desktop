@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Espaces de travail de l'écran de la barre (THEME.md § 3), précédés sous Hyprland de l'indicateur d'agrandissement.
 // Boutons : exactement les numéros du bloc de cet écran (services/Outputs.qml), qu'ils existent ou non, pas la position

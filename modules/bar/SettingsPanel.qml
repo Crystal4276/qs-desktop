@@ -6,6 +6,7 @@ import Quickshell.Services.UPower
 import Quickshell.Wayland
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Panneau de réglages façon GNOME (ARCHITECTURE § 7.5) : ouvert par l'engrenage de la barre ou `qs ipc call settings toggle`.
 // Remplace le power menu Rofi. De haut en bas, dans l'ordre des réglages rapides de GNOME 51 :

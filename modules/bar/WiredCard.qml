@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell.Networking as NM
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Carte d'une connexion filaire (THEME.md § 3 « Panneau réseau ») : même cadre que la carte Wi-Fi. En-tête (icône, état et
 // vitesse du lien, Connect / Disconnect), graphe du trafic si ce câble est la connexion principale (Network.primaryWired ; KDE),

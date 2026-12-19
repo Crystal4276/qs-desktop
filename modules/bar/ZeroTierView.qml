@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Onglet ZeroTier du panneau VPN (ta demande du 2026-10-19 ; services/ZeroTier.qml) : carte du nœud (en ligne, identifiant
 // à copier), réseaux (nom, état, adresses ; DNS du réseau, quitter avec confirmation), rejoindre un réseau par son identifiant.

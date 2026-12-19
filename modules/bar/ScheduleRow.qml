@@ -1,6 +1,7 @@
 import QtQuick
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Horaire d'une bascule (services/Schedule.qml : « ne pas déranger », veilleuse ; SettingsPanel.qml) : heures modifiables (Entrée
 // ou sortie du champ), interrupteur. `fieldLeft` : Entrée ou Échap dans un champ, le panneau doit reprendre le clavier (Échap,

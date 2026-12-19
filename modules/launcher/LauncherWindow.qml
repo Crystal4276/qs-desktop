@@ -6,6 +6,7 @@ import Quickshell.Widgets
 import qs.config
 import qs.services
 import qs.modules.bar
+import qs.modules.controls
 
 // Fenêtre du lanceur : thème `launcher.rasi` (THEME.md § 5) et comportement de Rofi 2.0.0 (code lu, ARCHITECTURE § 7.3).
 // Surface de la couche Overlay qui couvre la zone utile de l'écran focalisé (hors barres) : le cadre y est centré comme Rofi,

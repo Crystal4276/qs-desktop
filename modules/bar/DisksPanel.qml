@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Panneau des disques amovibles (remplace le menu d'udiskie, ARCHITECTURE § 7.8) : par disque, ses volumes (monter, démonter,
 // ouvrir, déverrouiller avec phrase de passe, verrouiller) et l'éjection. Montage automatique et notifications : Disks.qml.

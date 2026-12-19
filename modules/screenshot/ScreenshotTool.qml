@@ -4,7 +4,7 @@ import Quickshell
 import Quickshell.Wayland
 import qs.config
 import qs.services
-import qs.modules.bar
+import qs.modules.controls
 
 // Outil de capture (modèle de l'outil de GNOME, service : Screenshot.qml) : à l'ouverture, une image figée de chaque écran ; voile et
 // cadre de ta sélection actuelle (slurp). Capture dès que le choix est fait (demande du 2026-10-19) : zone (tracer, capture au

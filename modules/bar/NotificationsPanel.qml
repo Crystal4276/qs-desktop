@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // Centre de notifications (ta demande du 2026-10-16) : cloche du tray. Historique (100 dernières, la plus récente en haut),
 // effacement une par une ou tout ; interrupteur : notifications affichées, ou « ne pas déranger » (seules les critiques

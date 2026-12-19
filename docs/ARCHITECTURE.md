@@ -33,6 +33,10 @@ Celle de `CLAUDE.md`, plus :
 - Le dépôt est désigné par le lien de la config Quickshell (`~/.config/quickshell/desktop`), jamais par un chemin personnel.
 - `shell.qml` : `//@ pragma IconTheme Papirus-Dark` (§ 8.1), `//@ pragma ShellId desktop` (même identifiant pour `qs ipc` et les
   dossiers d'état, que la config soit lancée par `-p` ou par `-c`). Imports `qs.config`, `qs.services`, `qs.modules.*`, sans `qmldir`.
+- `modules/controls/` : contrôles d'interface autonomes partagés entre la barre, les panneaux, le lanceur, le moniteur, les
+  notifications, polkit, la capture et le sélecteur de fonds (`PanelButton`, `PanelField`, `ClearButton`, `PanelFrame`,
+  `PanelSwitch`, `QuickButton`, `WheelSteps`). Dépend uniquement de Qt, `config/Theme.qml` et des contrôles du même groupe
+  (aucune dépendance sur `services/` ni `modules/bar/`).
 
 Le choix d’une sortie audio (`Audio.setDefaultSink`, panneau ou `$mod+s`) utilise uniquement le défaut natif Quickshell.
 WirePlumber fait suivre les applications : `55-playback-follow-default.conf` empêche la restauration d’anciennes destinations
@@ -307,6 +311,9 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `ag
 - Une barre par écran actif (`Variants { model: Quickshell.screens }`), créée et détruite à chaud, disposition de la config machine
   (§ 4). Au démarrage, le contenu attend que chaque écran affiche son fond (au plus 3 s) ; pas au rechargement à chaud.
 - Aucun tooltip dans la barre ; les modules du tray et l'engrenage ont un **aperçu au survol** (carte, 150 ms), épinglé au clic.
+- **Contrôles partagés** (`modules/controls/`) : `PanelButton`, `PanelField`, `ClearButton`, `PanelFrame`, `PanelSwitch`,
+  `QuickButton` et `WheelSteps` sont autonomes (Qt, `config/Theme.qml` et entre eux uniquement), tandis que `BarState`,
+  `OverlayPopup`, `TrayButton`, `PreviewArea` et la coordination des popups restent dans `modules/bar/`.
 - **Popups** : surfaces Overlay à clavier exclusif (`modules/bar/OverlayPopup.qml`, base du lanceur, du menu, du panneau de
   réglages, des cartes du tray, de polkit) — un popup Wayland « grab » ouvert depuis une barre ne reçoit jamais le clavier sous Sway.
   Fermeture : Échap, appui à côté (non transmis à ce qui est dessous), sur une barre, sur un autre écran (`OutsideClick.qml`, surfaces

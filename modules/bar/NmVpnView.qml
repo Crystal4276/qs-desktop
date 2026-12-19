@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.config
 import qs.services
+import qs.modules.controls
 
 // VPN de NetworkManager dans l'onglet VPN du panneau VPN, sous OpenConnect (services/NmVpn.qml) : profils VPN et WireGuard de NetworkManager, un interrupteur
 // chacun. Création et réglages : éditeur de connexions (panneau réseau).

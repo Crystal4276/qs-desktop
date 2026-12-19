@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.services
+import qs.modules.controls
 
 // Pied du panneau réseau : « Network settings… » à droite, ferme le panneau et ouvre l'éditeur de connexions
 // (`nm-connection-editor`) ; seulement si NetworkManager gère le réseau.

@@ -103,7 +103,9 @@ d'icônes, `0 px` avant le tray (qui porte ses `trayPadding` = 6 px des deux cô
 
 **Panneaux** (`Theme.panel`, cartes du tray, calendrier, réglages, audio, polkit) : style commun — fond `mantle`, bordure 1 px
 `overlay0`, rayon 20, largeur 500 (celle du lanceur), 10 px sous la pilule ; titre jaune ; sections, lignes, boutons, interrupteurs
-et onglets par les composants partagés de `modules/bar/` (`Panel*`, `CardHeader`, `QuickToggle`…). Délais : aperçu 150 ms, passage
+et onglets par les composants partagés de `modules/controls/` (`PanelFrame`, `PanelButton`, `PanelField`, `PanelSwitch`,
+`QuickButton`, `ClearButton`, `WheelSteps`) et `modules/bar/` (`PanelRow`, `PanelSection`, `PanelCard`, `CardHeader`,
+`QuickToggle`…). Délais : aperçu 150 ms, passage
 icône ↔ carte 300 ms, fermeture automatique 2 s.
 
 Composants propres : calendrier (`Theme.calendar` ; au-dessus du mois, section `Today` en `PanelSection` listant les rendez-vous en cours et à venir d'aujourd'hui — heure seule, `All day` ou `Until HH:mm`, `Nothing planned` si vide — masquée sans agenda couvrant aujourd'hui ; sous le mois, les trois prochains rendez-vous à partir de demain — jour abrégé `ddd d` sans `Tomorrow`, plus heure — ou les rendez-vous du jour choisi ; chaque section présente est séparée du mois par un filet `Theme.panel.border` en `Theme.panel.borderColor`, comme `AppMenuPanel.qml` ; lignes `CalendarEventRow.qml` : pastille `eventDot`, jour/heure en `weekday`, titre en `text` coupé à la largeur du mois ; sous chaque jour occupé, un point `dayDot` par calendrier, espacés de `dayDotSpacing` —
