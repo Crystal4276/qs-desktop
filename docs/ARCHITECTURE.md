@@ -917,8 +917,12 @@ lisible seulement avec le focus), disposition des écrans à la `wdisplays` (pas
 
 ### Contenu ouvert par application d'origine
 
-Le processus `scripts/open-origin.py` appartient à `Compositor` : démarrage en session, reprise après 5 s s'il s'arrête, arrêt
-et nettoyage du socket au rechargement ; un verrou assure une seule instance. Désactivé sur les bancs généraux `QS_TEST=1`.
+Le processus `scripts/open-origin.py` appartient à `Compositor` (`setpriv --pdeathsig TERM`, comme son abonnement `swaymsg` sous
+Sway) : démarrage en session, arrêt explicite au démontage QML, reprise rapide après un arrêt isolé (5 s) puis espacement jusqu'à
+60 s en cas d'échecs persistants avec retour au délai normal après 30 s stables. Le verrou exclusif est acquis avant l'import
+GObject, la découverte D-Bus et les requêtes compositeur ; seul son propriétaire remplace ou nettoie le socket et l'état.
+Sous Sway, `new_window` transmet son relevé `get_tree` à `Policy.opened` (une seule lecture par nouvelle fenêtre). Désactivé sur
+les bancs généraux `QS_TEST=1` (activable explicitement sur banc dédié par `QS_OPEN_ORIGIN_TEST=1`).
 La politique suit les origines Deluge / Thunderbird / Steam par identité de processus et les chemins natifs GIO, GApplication,
 GTK CommandLine, FileManager1, portail et MPRIS. Les programmes enfants directs sont aussi suivis à la création de leur fenêtre.
 Les jeux lancés par Steam (`reaper` dans l'ascendance) n'en sont pas : leurs règles de compositeur s'appliquent.

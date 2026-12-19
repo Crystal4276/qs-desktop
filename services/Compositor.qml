@@ -18,17 +18,58 @@ Singleton {
     readonly property bool isSway: type === "sway"
     readonly property bool isHyprland: type === "hyprland"
 
+    readonly property bool externalOpensEnabled: (root.isSway || root.isHyprland)
+        && (Quickshell.env("QS_TEST") !== "1" || Quickshell.env("QS_OPEN_ORIGIN_TEST") === "1")
+    property int externalOpensBaseMs: 5000
+    property int externalOpensMaxMs: 60000
+    property int externalOpensStableMs: 30000
+    property int externalOpensFailures: 0
+    property bool externalOpensStopping: false
+
+    function externalOpensDelay(failures: int): int {
+        return Math.min(externalOpensBaseMs * Math.pow(2, Math.min(Math.max(failures - 1, 0), 10)), externalOpensMaxMs);
+    }
+
+    function stopExternalOpens(): void {
+        externalOpensStopping = true;
+        externalOpensRetry.stop();
+        externalOpensStable.stop();
+        if (externalOpens.running)
+            externalOpens.running = false;
+    }
+
     Process {
         id: externalOpens
-        command: ["python3", Quickshell.shellPath("scripts/open-origin.py")]
-        running: (root.isSway || root.isHyprland) && Quickshell.env("QS_TEST") !== "1"
-        onRunningChanged: if (!running) externalOpensRetry.restart()
+        // Arrêté avec Quickshell (`pdeathsig TERM`) ; arrêté explicitement au démontage QML (rechargement).
+        command: ["setpriv", "--pdeathsig", "TERM", "python3", Quickshell.shellPath("scripts/open-origin.py")]
+        running: root.externalOpensEnabled
+        onStarted: {
+            externalOpensRetry.stop();
+            externalOpensStable.restart();
+        }
+        onRunningChanged: {
+            if (!running) {
+                externalOpensStable.stop();
+                if (!root.externalOpensStopping && root.externalOpensEnabled) {
+                    root.externalOpensFailures++;
+                    externalOpensRetry.interval = root.externalOpensDelay(root.externalOpensFailures);
+                    externalOpensRetry.restart();
+                }
+            }
+        }
+    }
+    Timer {
+        id: externalOpensStable
+        interval: root.externalOpensStableMs
+        onTriggered: root.externalOpensFailures = 0
     }
     Timer {
         id: externalOpensRetry
-        interval: 5000
-        onTriggered: if ((root.isSway || root.isHyprland) && Quickshell.env("QS_TEST") !== "1") externalOpens.running = true
+        interval: root.externalOpensBaseMs
+        onTriggered: if (!root.externalOpensStopping && root.externalOpensEnabled) externalOpens.running = true
     }
+
+    Component.onDestruction: root.stopExternalOpens()
 
     // Description d'un écran (`make`, `model`, `serial` de l'IPC), identique sous Sway et Hyprland : clé de hosts/*.json, des
     // fonds par écran et des fonds exportés pour l'écran de connexion (qui tourne sous Sway, même pour une session Hyprland).

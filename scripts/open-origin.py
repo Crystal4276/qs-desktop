@@ -17,14 +17,33 @@ import sys
 import threading
 import time
 
-import gi
-from gi.repository import Gio, GLib
+if __name__ != '__main__':
+    import gi
+    from gi.repository import Gio, GLib
 
 REPO = Path(__file__).resolve().parent.parent
 SOURCES = {'deluge', 'deluge-gtk', 'thunderbird', 'steam', 'steamwebhelper'}
 SOURCE_CLASSES = {'deluge', 'org.mozilla.thunderbird', 'thunderbird', 'steam'}
 # Steam starts every game through reaper: a game's own windows are not opened content (its links still are).
 GAME_BARRIERS = {'reaper'}
+
+
+def runtime_socket_path():
+    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+    if not runtime:
+        raise RuntimeError('XDG_RUNTIME_DIR is not set')
+    return Path(runtime) / 'qs-open-origin.sock'
+
+
+def acquire_lock(sock_path=None):
+    path = sock_path if sock_path is not None else runtime_socket_path()
+    lock_fd = os.open(path.with_suffix('.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock_fd)
+        raise
+    return lock_fd
 
 
 def identity(pid):
@@ -155,49 +174,149 @@ class Policy:
         self.pending=remaining
         return True
 
-    def opened(self, window):
+    def opened(self, window, windows=None):
         if window['app'] in SOURCE_CLASSES:return
         # Later windows of an existing viewer need their own open request, not its old ancestry.
-        if any(w['pid']==window['pid'] and w['id']!=window['id'] for w in self.desktop.windows()):return
+        if windows is None:
+            windows = self.desktop.windows()
+        if any(w['pid']==window['pid'] and w['id']!=window['id'] for w in windows):return
         source=source_of(window['pid'], GAME_BARRIERS) or startup_source(window['pid'])
         if source:self.desktop.place(window,self.primary())
 
 
 class Observer:
-    def __init__(self):
-        self.desktop=Desktop();self.cached_primary='';self.policy=Policy(self.desktop,self.primary)
-        self.control=Gio.bus_get_sync(Gio.BusType.SESSION,None)
-        self.name_pending=[];self.origins={};self.child=None
-        self.control.signal_subscribe('org.freedesktop.DBus','org.freedesktop.DBus','NameOwnerChanged','/org/freedesktop/DBus',None,Gio.DBusSignalFlags.NONE,self.owner_changed)
-        names=self.control.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus','ListNames',None,None,Gio.DBusCallFlags.NONE,1000,None).unpack()[0]
-        for name in names:
-            if name.startswith(':'):self.cache_origin(name)
-        address=Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION,None)
-        self.monitor=Gio.DBusConnection.new_for_address_sync(address,Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT|Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,None,None)
-        rules=["type='method_call',interface='org.freedesktop.portal.OpenURI'",
-               "type='method_call',interface='org.freedesktop.Application',member='Open'",
-               "type='method_call',interface='org.gtk.Application',member='Open'",
-               "type='method_call',interface='org.gtk.Application',member='CommandLine'",
-               "type='method_call',interface='org.freedesktop.FileManager1'",
-               "type='method_call',interface='org.mpris.MediaPlayer2.Player',member='OpenUri'",
-               "type='signal',interface='org.gtk.gio.DesktopAppInfo',member='Launched'"]
-        self.monitor.call_sync('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus.Monitoring','BecomeMonitor',GLib.Variant('(asu)',(rules,0)),None,Gio.DBusCallFlags.NONE,2000,None)
-        self.monitor.add_filter(self.message,None)
-        self.polling=False
-        self.primary()
-        self.socket=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-        self.path=Path(os.environ['XDG_RUNTIME_DIR'])/'qs-open-origin.sock'
-        self.lock=os.open(self.path.with_suffix('.lock'),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-        fcntl.flock(self.lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        self.path.unlink(missing_ok=True);self.socket.bind(str(self.path));self.path.chmod(0o600);self.socket.listen(5)
-        GLib.io_add_watch(self.socket.fileno(),GLib.IO_IN,self.origin_query)
-        self.state_path=self.path.with_suffix('.state')
-        self.policy.publish=self.publish
-        self.publish()
-        self.watch_windows()
+    def __init__(self, lock_fd=None):
+        self.lock = lock_fd
+        self._owns_lock = lock_fd is not None
+        self._socket_bound = False
+        self._state_written = False
+        self._sock_watch = None
+        self._owner_sub = None
+        self.control = None
+        self.monitor = None
+        self.socket = None
+        self.child = None
+        try:
+            self.path = runtime_socket_path()
+            self.state_path = self.path.with_suffix('.state')
+            # Acquire the single-instance lock before any D-Bus discovery or compositor query.
+            if self.lock is None:
+                self.lock = acquire_lock(self.path)
+                self._owns_lock = True
+            self.desktop = Desktop()
+            self.cached_primary = ''
+            self.policy = Policy(self.desktop, self.primary)
+            self.name_pending = []
+            self.origins = {}
+            self.polling = False
+            self.primary()
+            self.control = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            self._owner_sub = self.control.signal_subscribe(
+                'org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                '/org/freedesktop/DBus', None, Gio.DBusSignalFlags.NONE, self.owner_changed,
+            )
+            names = self.control.call_sync(
+                'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                'ListNames', None, None, Gio.DBusCallFlags.NONE, 1000, None,
+            ).unpack()[0]
+            for name in names:
+                if name.startswith(':'):
+                    self.cache_origin(name)
+            address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+            self.monitor = Gio.DBusConnection.new_for_address_sync(
+                address,
+                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+                None,
+                None,
+            )
+            rules = [
+                "type='method_call',interface='org.freedesktop.portal.OpenURI'",
+                "type='method_call',interface='org.freedesktop.Application',member='Open'",
+                "type='method_call',interface='org.gtk.Application',member='Open'",
+                "type='method_call',interface='org.gtk.Application',member='CommandLine'",
+                "type='method_call',interface='org.freedesktop.FileManager1'",
+                "type='method_call',interface='org.mpris.MediaPlayer2.Player',member='OpenUri'",
+                "type='signal',interface='org.gtk.gio.DesktopAppInfo',member='Launched'",
+            ]
+            self.monitor.call_sync(
+                'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus.Monitoring',
+                'BecomeMonitor', GLib.Variant('(asu)', (rules, 0)), None,
+                Gio.DBusCallFlags.NONE, 2000, None,
+            )
+            self.monitor.add_filter(self.message, None)
+            self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.path.unlink(missing_ok=True)
+            self.socket.bind(str(self.path))
+            self._socket_bound = True
+            self.path.chmod(0o600)
+            self.socket.listen(5)
+            self._sock_watch = GLib.io_add_watch(self.socket.fileno(), GLib.IO_IN, self.origin_query)
+            self.policy.publish = self.publish
+            self.publish()
+            self.watch_windows()
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        child = getattr(self, 'child', None)
+        self.child = None
+        if child is not None:
+            try:
+                child.terminate()
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+            except OSError:
+                pass
+        sock_watch = getattr(self, '_sock_watch', None)
+        self._sock_watch = None
+        if sock_watch is not None:
+            GLib.source_remove(sock_watch)
+        owner_sub = getattr(self, '_owner_sub', None)
+        self._owner_sub = None
+        control = getattr(self, 'control', None)
+        if owner_sub is not None and control is not None:
+            try:
+                control.signal_unsubscribe(owner_sub)
+            except GLib.Error:
+                pass
+        monitor = getattr(self, 'monitor', None)
+        self.monitor = None
+        if monitor is not None:
+            try:
+                monitor.close_sync(None)
+            except (OSError, GLib.Error):
+                pass
+        sock = getattr(self, 'socket', None)
+        self.socket = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if getattr(self, '_owns_lock', False):
+            if getattr(self, '_socket_bound', False):
+                self.path.unlink(missing_ok=True)
+                self._socket_bound = False
+            if getattr(self, '_state_written', False):
+                self.state_path.unlink(missing_ok=True)
+                self.state_path.with_suffix('.tmp').unlink(missing_ok=True)
+                self._state_written = False
+        lock = getattr(self, 'lock', None)
+        self.lock = None
+        self._owns_lock = False
+        if lock is not None:
+            try:
+                os.close(lock)
+            except OSError:
+                pass
 
     def publish(self):
-        if self.desktop.sway:return
+        if self.desktop.sway or not getattr(self, '_owns_lock', False):
+            return
+        self._state_written = True
         primary=self.cached_primary
         value=primary+'\n'+''.join(f"{pid} {row[0]} {row[1]:.3f}\n" for pid,row in self.policy.routed.items() if row[1]>time.monotonic())
         temp=self.state_path.with_suffix('.tmp')
@@ -315,24 +434,32 @@ class Observer:
         return True
 
     def watch_windows(self):
-        def observe():
-            if self.desktop.sway:
-                process=subprocess.Popen(['swaymsg','-r','-m','-t','subscribe','["window"]'],stdout=subprocess.PIPE,text=True)
-                self.child=process
+        if self.desktop.sway:
+            process = subprocess.Popen(
+                ['setpriv', '--pdeathsig', 'TERM', 'swaymsg', '-r', '-m', '-t', 'subscribe', '["window"]'],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            self.child = process
+            def observe_sway():
                 for line in process.stdout:
                     try:
-                        event=json.loads(line)
-                        if isinstance(event,dict) and event.get('change')=='new':GLib.idle_add(self.new_window,event['container'].get('id'))
-                    except (ValueError,KeyError):pass
-            else:
-                path=Path(os.environ['XDG_RUNTIME_DIR'])/'hypr'/os.environ['HYPRLAND_INSTANCE_SIGNATURE']/'.socket2.sock'
-                with socket.socket(socket.AF_UNIX) as sock:
-                    sock.connect(str(path))
-                    with sock.makefile() as stream:
-                        for line in stream:
-                            if line.startswith(('monitoradded>>','monitorremoved>>','configreloaded>>')):
-                                GLib.timeout_add(1000,self.refresh_primary)
-        threading.Thread(target=observe,daemon=True).start()
+                        event = json.loads(line)
+                        if isinstance(event, dict) and event.get('change') == 'new':
+                            GLib.idle_add(self.new_window, event['container'].get('id'))
+                    except (ValueError, KeyError):
+                        pass
+            threading.Thread(target=observe_sway, daemon=True).start()
+            return
+        def observe_hypr():
+            path = Path(os.environ['XDG_RUNTIME_DIR']) / 'hypr' / os.environ['HYPRLAND_INSTANCE_SIGNATURE'] / '.socket2.sock'
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.connect(str(path))
+                with sock.makefile() as stream:
+                    for line in stream:
+                        if line.startswith(('monitoradded>>', 'monitorremoved>>', 'configreloaded>>')):
+                            GLib.timeout_add(1000, self.refresh_primary)
+        threading.Thread(target=observe_hypr, daemon=True).start()
 
     def refresh_primary(self):
         try:
@@ -343,23 +470,49 @@ class Observer:
     def new_window(self,identifier):
         if not self.desktop.sway:return False
         try:
-            window=next((w for w in self.desktop.windows() if w['id']==identifier),None)
-            if window:self.policy.opened(window)
+            windows = self.desktop.windows()
+            window = next((w for w in windows if w['id'] == identifier), None)
+            if window:
+                self.policy.opened(window, windows)
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
         return False
 
 
+def _add_unix_signal(sig, callback):
+    try:
+        from gi.repository import GLibUnix
+        return GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, sig, callback)
+    except ImportError:
+        return GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, callback)
+
+
 if __name__=='__main__':
-    observer=Observer()
-    loop=GLib.MainLoop()
-    signal.signal(signal.SIGTERM,lambda *_:loop.quit())
-    signal.signal(signal.SIGINT,lambda *_:loop.quit())
-    try:loop.run()
+    try:
+        lock_fd = acquire_lock()
+    except BlockingIOError:
+        print('open-origin: lock already held', file=sys.stderr)
+        sys.exit(1)
+    except (RuntimeError, OSError) as error:
+        print(f'open-origin: {error}', file=sys.stderr)
+        sys.exit(1)
+    try:
+        import gi
+        from gi.repository import Gio, GLib
+    except BaseException:
+        os.close(lock_fd)
+        raise
+    try:
+        observer = Observer(lock_fd=lock_fd)
+    except (RuntimeError, OSError, subprocess.SubprocessError, GLib.Error) as error:
+        print(f'open-origin: {error}', file=sys.stderr)
+        sys.exit(1)
+    loop = GLib.MainLoop()
+    def _stop(*_unused):
+        loop.quit()
+        return GLib.SOURCE_REMOVE
+    _add_unix_signal(signal.SIGTERM, _stop)
+    _add_unix_signal(signal.SIGINT, _stop)
+    try:
+        loop.run()
     finally:
-        if observer.child:
-            observer.child.terminate()
-            try:observer.child.wait(timeout=2)
-            except subprocess.TimeoutExpired:observer.child.kill();observer.child.wait()
-        observer.monitor.close_sync(None);observer.socket.close();observer.path.unlink(missing_ok=True)
-        observer.state_path.unlink(missing_ok=True)
-        os.close(observer.lock)
+        observer.close()
