@@ -14,10 +14,10 @@
 
 ## Dernière modification validée
 
-- **Consolidation bancs, défilement partagé et documentation (2026-12-19)** :
-  - `scripts/tests/bench.py` (+ `scripts/test-bench-helpers.py`) : petite bibliothèque interne de bancs isolés (copie dépôt, environnement XDG nettoyé, commandes sensibles neutralisées, Sway/Hyprland isolés, Quickshell sur D-Bus privé avec PID vérifié, IPC par `--pid`, nettoyage groupes/FUSE, analyse des journaux sans ANSI) ; `scripts/test-notifications.py` et `scripts/test-wallpapers.py` migrés en premier.
-  - `modules/bar/PanelScrollView.qml` : composant étroit de défilement partagé entre `NotificationsPanel.qml` et `RemindersList.qml` (recalage `clampPosition()`, gouttière constante et barre `Theme.notificationCentre` exclusivement ; modèles, focus clavier, sélections et actions conservés dans chaque panneau).
-  - `PROGRESS.md` restructuré autour de la reprise immédiate (format court) avec archivage intégral de l'historique détaillé du 2026-11-09 au 2026-12-19 dans `docs/archive/PROGRESS-2026-11-12.md` ; `docs/DEVELOPMENT.md` enrichi de la répartition documentaire, de la table des tests par domaine et du modèle de compte rendu.
+- **Maîtrise des processus en arrière-plan (2026-12-19)** :
+  - `services/Compositor.qml` + `scripts/open-origin.py` : durée de vie de l'observateur (et de son abonnement `swaymsg`) rattachée au parent par `setpriv --pdeathsig TERM`, arrêt explicite au démontage QML (`Component.onDestruction`), verrou exclusif pris avant l'import GObject, la découverte D-Bus et les requêtes compositeur (seul le propriétaire remplace/nettoie le socket et l'état), reprise rapide après arrêt isolé (5 s) puis backoff jusqu'à 60 s avec retour au délai normal après 30 s stables, et lecture unique de l'arbre Sway par nouvelle fenêtre (`new_window` → `Policy.opened`).
+  - Audit et alignement des autres observateurs permanents : `setpriv --pdeathsig TERM` ajouté à `services/Rfkill.qml` (`rfkill event`) et `services/Gpu.qml` (`intel_gpu_top`), backoff jusqu'à 60 s (retour à 5 s après 30 s stables) et arrêt explicite `Component.onDestruction` alignés sur `Rfkill.qml`, `Gpu.qml`, `Disks.qml` (`monitor`) et `Idle.qml` (`inhibitor`, `sleepEvents`, `lidInhibitor`).
+  - Validation : `scripts/test-open-origin.py` étendu (**21/21 OK**, incluant verrou pris sans D-Bus/compositeur, mort brutale du parent, rechargement QML sur Sway isolé + bus privé, backoff progressif + reset après période stable, lecture unique Sway), `test-browser-links.py` (10/10), `test-workspace-startup.py` (6/6), `test-idle-inhibit.py` (4/4), `test-sleep.py` (PASS) et banc dédié `Rfkill`/`Gpu`/`Disks`/`Idle` (0 avertissement QML).
 
 ## Problèmes ouverts
 
@@ -67,6 +67,7 @@
 
 ## Historique récent
 
+- **2026-12-19 — Processus en arrière-plan (Phase 1)** : `open-origin.py` et `Compositor.qml` (`setpriv --pdeathsig TERM`, verrou avant D-Bus/compositeur, backoff 5→60 s + reset après 30 s stables, lecture unique Sway `get_tree`) ; alignement `Rfkill.qml`, `Gpu.qml`, `Disks.qml`, `Idle.qml` (`test-open-origin.py` 21/21, `test-browser-links.py` 10/10, `test-sleep.py` PASS).
 - **2026-12-19 — Bancs, défilement partagé et documentation** : bibliothèque de bancs `scripts/tests/bench.py` (+ migration `test-notifications.py`, `test-wallpapers.py`), `modules/bar/PanelScrollView.qml`, allègement de `PROGRESS.md` + archive `docs/archive/PROGRESS-2026-11-12.md`, enrichissement `docs/DEVELOPMENT.md`.
 - **2026-12-19 — Multiroom et Wi-Fi (`ebf1c94`)** : `MultiroomHandoff.qml` (tolérance AirPlay 5 s limitée aux changements de piste réussis, liée à l'appareil/titres pré-saut, lecteur Spotify commun `_spotifyRequest`/`_fetchSpotifyPlayer` à 1 réessai 401) et suivi des connexions Wi-Fi simples déplacé dans `Network.qml` sans rétention de mot de passe (`test-multiroom-handoff.py` 55/55, `test-network.py` Sway + Hyprland).
 - **2026-12-19 — Fenêtres, capture, agenda et notifications (`4a1ca6a`)** : suppression de `hyprctl clients` sur `openwindow` dans `open-origin.py`, cycle de vie `Screenshot.qml`/`ScreenshotTool.qml` (ID unique, délai 3 s/étape, verrouillage, nettoyage `.bmp`), validation stricte + `Process` par requête dans `Agenda.qml`, décodage URI sûr + confinement `pruneIcons()` dans `Notifs.qml`.

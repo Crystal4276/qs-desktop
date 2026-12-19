@@ -69,6 +69,10 @@ Singleton {
         }
     }
 
+    readonly property bool intelActive: vendor === "intel" && intelTool && cardPath !== ""
+    property int intelFailures: 0
+    property bool intelStopping: false
+
     function clearIntel(): void {
         intelStats = null;
         usage = -1;
@@ -76,12 +80,14 @@ Singleton {
 
     Process {
         id: intelTop
-        running: root.vendor === "intel" && root.intelTool && root.cardPath !== ""
-        command: ["intel_gpu_top", "-J", "-s", "5000", "-o", "-", "-d", "drm:/dev/dri/" + root.cardPath.split("/").pop()]
+        running: root.intelActive
+        command: ["setpriv", "--pdeathsig", "TERM", "intel_gpu_top", "-J", "-s", "5000", "-o", "-", "-d", "drm:/dev/dri/" + root.cardPath.split("/").pop()]
         onStarted: {
             root.intelStream = IntelGpu.stream();
             root.intelWarmup = true;
             root.intelLastFrame = Date.now();
+            intelRetry.stop();
+            intelStable.restart();
         }
         stdout: SplitParser {
             onRead: line => {
@@ -101,28 +107,59 @@ Singleton {
                 }
             }
         }
-        // Do not repeat permission errors every five seconds in the desktop log.
+        // Do not repeat permission errors in the desktop log.
         stderr: StdioCollector {}
         onExited: code => {
             root.clearIntel();
             if (code !== 0 && !root.intelReportedFailure) {
-                console.info("Gpu: intel_gpu_top indisponible (outil ou droits PMU), nouvelle tentative dans 5 s");
+                console.info("Gpu: intel_gpu_top indisponible (outil ou droits PMU), nouvelles tentatives espacées");
                 root.intelReportedFailure = true;
+            }
+        }
+        onRunningChanged: {
+            if (!running) {
+                intelStable.stop();
+                if (!root.intelStopping && root.intelActive) {
+                    root.intelFailures++;
+                    intelRetry.interval = Math.min(5000 * Math.pow(2, Math.min(root.intelFailures - 1, 10)), 60000);
+                    intelRetry.restart();
+                }
             }
         }
     }
 
     Timer {
+        id: intelWatchdog
         interval: 5000
-        running: root.vendor === "intel" && root.intelTool
+        running: root.intelActive && intelTop.running
         repeat: true
         onTriggered: {
-            if (!intelTop.running) intelTop.running = true;
-            else if (Date.now() - root.intelLastFrame > 15000) {
+            if (Date.now() - root.intelLastFrame > 15000) {
                 root.clearIntel();
                 intelTop.running = false;
             }
         }
+    }
+
+    Timer {
+        id: intelStable
+        interval: 30000
+        onTriggered: root.intelFailures = 0
+    }
+
+    Timer {
+        id: intelRetry
+        interval: 5000
+        onTriggered: if (!root.intelStopping && root.intelActive && !intelTop.running) intelTop.running = true
+    }
+
+    Component.onDestruction: {
+        intelStopping = true;
+        intelWatchdog.stop();
+        intelStable.stop();
+        intelRetry.stop();
+        if (intelTop.running)
+            intelTop.running = false;
     }
 
     Timer {

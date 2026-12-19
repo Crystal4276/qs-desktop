@@ -443,6 +443,9 @@ Singleton {
         }
     }
 
+    property int monitorFailures: 0
+    property bool monitorStopping: false
+
     // Tout signal d'UDisks2 (ajout, retrait, montage…) déclenche une relecture, sauf ceux des tâches (« jobs », relus par leurs
     // effets). Relancé s'il s'arrête ; ses lignes d'en-tête (« Monitoring signals… ») relisent tout à chaque démarrage : c'est la
     // première lecture, faite une fois l'écoute en place (aucun changement perdu entre les deux ; une lecture de plus au
@@ -458,21 +461,44 @@ Singleton {
                     root.scheduleRefresh();
             }
         }
+        onStarted: {
+            restartMonitor.stop();
+            monitorStable.restart();
+        }
         // `running` faux aussi quand gdbus ne démarre pas (pas d'`exited`).
         onRunningChanged: {
             if (!running) {
-                restartMonitor.start();
-                if (!root.loaded && !root.fallbackRead) {   // jamais lu (gdbus absent) : une lecture, puis `retry` et son espacement
-                    root.fallbackRead = true;
-                    root.scheduleRefresh();
+                monitorStable.stop();
+                if (!root.monitorStopping) {
+                    root.monitorFailures++;
+                    restartMonitor.interval = Math.min(5000 * Math.pow(2, Math.min(root.monitorFailures - 1, 10)), 60000);
+                    restartMonitor.restart();
+                    if (!root.loaded && !root.fallbackRead) {   // jamais lu (gdbus absent) : une lecture, puis `retry` et son espacement
+                        root.fallbackRead = true;
+                        root.scheduleRefresh();
+                    }
                 }
             }
         }
     }
 
     Timer {
+        id: monitorStable
+        interval: 30000
+        onTriggered: root.monitorFailures = 0
+    }
+
+    Timer {
         id: restartMonitor
         interval: 5000
-        onTriggered: monitor.running = true
+        onTriggered: if (!root.monitorStopping) monitor.running = true
+    }
+
+    Component.onDestruction: {
+        monitorStopping = true;
+        monitorStable.stop();
+        restartMonitor.stop();
+        if (monitor.running)
+            monitor.running = false;
     }
 }

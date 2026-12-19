@@ -34,11 +34,50 @@ Singleton {
         }
     }
 
+    property int watcherFailures: 0
+    property bool stopping: false
+
     Process {
+        id: watcher
         running: true
-        command: ["rfkill", "event"]
+        // Arrêté avec Quickshell (`pdeathsig TERM`) ; reprise avec espacement jusqu'à 60 s si `rfkill event` échoue.
+        command: ["setpriv", "--pdeathsig", "TERM", "rfkill", "event"]
         stdout: SplitParser {
             onRead: list.running = true
         }
+        onStarted: {
+            watcherRetry.stop();
+            watcherStable.restart();
+        }
+        onRunningChanged: {
+            if (!running) {
+                watcherStable.stop();
+                if (!root.stopping) {
+                    root.watcherFailures++;
+                    watcherRetry.interval = Math.min(5000 * Math.pow(2, Math.min(root.watcherFailures - 1, 10)), 60000);
+                    watcherRetry.restart();
+                }
+            }
+        }
+    }
+
+    Timer {
+        id: watcherStable
+        interval: 30000
+        onTriggered: root.watcherFailures = 0
+    }
+
+    Timer {
+        id: watcherRetry
+        interval: 5000
+        onTriggered: if (!root.stopping) watcher.running = true
+    }
+
+    Component.onDestruction: {
+        stopping = true;
+        watcherRetry.stop();
+        watcherStable.stop();
+        if (watcher.running)
+            watcher.running = false;
     }
 }

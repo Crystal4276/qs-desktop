@@ -137,28 +137,88 @@ Singleton {
     // veille (`holding` faux), repris au réveil.
     property bool holding: true
     property bool preparingSleep: false
+    readonly property bool inhibitorWanted: lockBeforeSleep && holding
+    readonly property bool sleepEventsWanted: lockBeforeSleep || Compositor.isHyprland
+    property int inhibitorFailures: 0
+    property int sleepEventsFailures: 0
+    property bool stopping: false
+
+    onInhibitorWantedChanged: {
+        if (!inhibitorWanted) {
+            inhibitorRetry.stop();
+            inhibitorStable.stop();
+            inhibitorFailures = 0;
+        } else if (!stopping && !inhibitor.running) {
+            inhibitorRetry.stop();
+            inhibitor.running = Qt.binding(() => root.inhibitorWanted);
+        }
+    }
+
+    onSleepEventsWantedChanged: {
+        if (!sleepEventsWanted) {
+            sleepEventsRetry.stop();
+            sleepEventsStable.stop();
+            sleepEventsFailures = 0;
+        } else if (!stopping && !sleepEvents.running) {
+            sleepEventsRetry.stop();
+            sleepEvents.running = Qt.binding(() => root.sleepEventsWanted);
+        }
+    }
 
     Process {
         id: inhibitor
-        running: root.lockBeforeSleep && root.holding
+        running: root.inhibitorWanted
         command: ["setpriv", "--pdeathsig", "TERM", "systemd-inhibit", "--what=sleep", "--mode=delay", "--who=Quickshell",
             "--why=Lock the screen before sleep", "sleep", "infinity"]   // pdeathsig : verrou relâché si Quickshell plante
+        onStarted: {
+            inhibitorRetry.stop();
+            inhibitorStable.restart();
+        }
+        onRunningChanged: {
+            if (!running) {
+                inhibitorStable.stop();
+                if (!root.stopping && root.inhibitorWanted) {
+                    root.inhibitorFailures++;
+                    inhibitorRetry.interval = Math.min(5000 * Math.pow(2, Math.min(root.inhibitorFailures - 1, 10)), 60000);
+                    inhibitorRetry.restart();
+                }
+            }
+        }
     }
 
-    // Réessai espacé si le processus meurt, jamais après une libération volontaire.
+    Timer {
+        id: inhibitorStable
+        interval: 30000
+        onTriggered: root.inhibitorFailures = 0
+    }
+
+    // Réessai espacé jusqu'à 60 s si le processus meurt, jamais après une libération volontaire.
     // Qt.binding conserve le lien avec holding après la relance.
     Timer {
+        id: inhibitorRetry
         interval: 5000
-        repeat: true
-        running: root.lockBeforeSleep && root.holding && !inhibitor.running
-        onTriggered: inhibitor.running = Qt.binding(() => root.lockBeforeSleep && root.holding)
+        onTriggered: if (!root.stopping && root.inhibitorWanted) inhibitor.running = Qt.binding(() => root.inhibitorWanted)
     }
 
     // Annonces de logind : PrepareForSleep(true) avant la veille, (false) au réveil.
     Process {
         id: sleepEvents
-        running: root.lockBeforeSleep || Compositor.isHyprland
+        running: root.sleepEventsWanted
         command: ["setpriv", "--pdeathsig", "TERM", "gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1", "--object-path", "/org/freedesktop/login1"]
+        onStarted: {
+            sleepEventsRetry.stop();
+            sleepEventsStable.restart();
+        }
+        onRunningChanged: {
+            if (!running) {
+                sleepEventsStable.stop();
+                if (!root.stopping && root.sleepEventsWanted) {
+                    root.sleepEventsFailures++;
+                    sleepEventsRetry.interval = Math.min(5000 * Math.pow(2, Math.min(root.sleepEventsFailures - 1, 10)), 60000);
+                    sleepEventsRetry.restart();
+                }
+            }
+        }
         stdout: SplitParser {
             onRead: line => {
                 if (!line.includes("PrepareForSleep"))
@@ -183,10 +243,15 @@ Singleton {
     }
 
     Timer {
+        id: sleepEventsStable
+        interval: 30000
+        onTriggered: root.sleepEventsFailures = 0
+    }
+
+    Timer {
+        id: sleepEventsRetry
         interval: 5000
-        repeat: true
-        running: (root.lockBeforeSleep || Compositor.isHyprland) && !sleepEvents.running
-        onTriggered: sleepEvents.running = Qt.binding(() => root.lockBeforeSleep || Compositor.isHyprland)
+        onTriggered: if (!root.stopping && root.sleepEventsWanted) sleepEvents.running = Qt.binding(() => root.sleepEventsWanted)
     }
 
     // Attendre la confirmation : logind borne déjà le délai (InhibitDelayMaxSec).
@@ -212,8 +277,23 @@ Singleton {
     // détaché (sysfs `enabled`, vérifié sous Hyprland) : capot fermé, il mettrait le laptop en veille. Bloqué tant qu'un externe
     // est actif (connecteurs externes comptés par logind ; l'USB-C est un DP).
     Process {
+        id: lidInhibitor
         running: Battery.available && Compositor.outputs.some(o => /^(DP|HDMI|DVI|VGA)-/.test(o.name)) && !Quickshell.env("QS_TEST")
         command: ["setpriv", "--pdeathsig", "TERM", "systemd-inhibit", "--what=handle-lid-switch", "--mode=block", "--who=Quickshell",
             "--why=External display active", "sleep", "infinity"]
+    }
+
+    Component.onDestruction: {
+        stopping = true;
+        inhibitorStable.stop();
+        inhibitorRetry.stop();
+        sleepEventsStable.stop();
+        sleepEventsRetry.stop();
+        if (inhibitor.running)
+            inhibitor.running = false;
+        if (sleepEvents.running)
+            sleepEvents.running = false;
+        if (lidInhibitor.running)
+            lidInhibitor.running = false;
     }
 }
