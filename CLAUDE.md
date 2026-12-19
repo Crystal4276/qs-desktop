@@ -85,10 +85,6 @@ un rapport court + captures. Je valide, puis on passe à la suite.
 
 - **Dépôts officiels d'abord** : pas de paquet AUR installé par `install.sh` (seule exception : `paru-bin`, qu'il construit) ; ce qui
   n'existe qu'en AUR est documenté dans `README.md`. Pas d'import manuel quand un paquet officiel existe.
-- `arch-pacman.txt` (le bureau, un par ligne, commentaire = usage), `apps.txt` (applications de base), `games.txt` (profil
-  jeux), `work.txt` (profil travail), `gpu.txt` (selon la carte détectée), `themes.txt` (archives Catppuccin officielles, empreintes SHA-256),
-  `optional.txt` (matériel ou module optionnel), `README.md` (par module, prérequis d'un nouveau PC). Autres distributions :
-  plus tard (`BACKLOG.md`).
 - Toute commande externe, police, thème d'icônes ou module Quickshell ajouté met à jour `deps/` **dans le même commit**.
 
 ### `install.sh`
@@ -98,25 +94,6 @@ un rapport court + captures. Je valide, puis on passe à la suite.
 étape système (sudo, avec confirmation : greeter, sonde réseau, `scripts/system-setup.sh`). Détail : `README.md`.
 Tests : `python3 scripts/test-install.py` (dossier personnel jetable), puis VM Arch vierge (`docs/DEVELOPMENT.md`, « VM d'installation »).
 Toute nouvelle config d'application ou étape système passe par `install.sh` et son test.
-
-## Structure du dépôt
-
-```
-shell.qml                 # point d'entrée (pragmas IconTheme, ShellId desktop, NativeTextRendering)
-config/Theme.qml          # singleton : toutes les valeurs de la charte
-config/Settings.qml       # singleton : options + config machine
-hosts/                    # config Quickshell par machine (<hostname>.json) + default.json
-services/                 # singletons d'état (Compositor, Outputs, Audio, Notifs, …)
-modules/                  # bar, notifications, launcher, menus, osd, lock, polkit, screenshot, wallpaper, monitor
-assets/                   # images et polices embarquées
-scripts/                  # desktop.sh, ipc.sh, dev.sh, qs-env.sh, test-outputs.sh, shot.sh, crop.sh, perf.sh
-dotfiles/                 # sway/, hypr/ (+ hosts/), wireplumber/, webapps/
-deps/                     # listes de dépendances
-docs/                     # ARCHITECTURE, THEME, DEVELOPMENT, PERFORMANCE, ROLLBACK, reference/, archive/
-install.sh                # installation d'une machine (README.md)
-README.md                 # installation sur une nouvelle machine
-PROGRESS.md, BACKLOG.md
-```
 
 ## Conventions QML
 
@@ -150,13 +127,6 @@ PROGRESS.md, BACKLOG.md
 ## Phases
 
 Chaque phase : lire `PROGRESS.md` → faire → vérifier → mettre à jour `PROGRESS.md` → committer → **s'arrêter pour validation**.
-
-Faites : 0 audit · 1 squelette · 2 espaces et horloge · 3 écrans dynamiques · 4 modules système · 5 tray, réseau, Bluetooth,
-disques, NordVPN · 6 notifications · 7 lanceur · 8 menus et scripts · 8b fond, verrouillage, veille, polkit, capture, statistiques ·
-9 parité Hyprland · 10 bascule (retour arrière : `docs/ROLLBACK.md`).
-
-Faites aussi : 11 écran de connexion (greetd + greeter Quickshell au design du verrouillage ; `ARCHITECTURE.md` § 9) ·
-12 portabilité (`install.sh`, `deps/`, `README.md`, VM ; restent les tests sur le vrai laptop, `PROGRESS.md`).
 
 Après : pas de nouvelle phase ; chaque évolution (affinage de l'interface, idée de `BACKLOG.md`) suit la même boucle : lire
 `PROGRESS.md` → faire → vérifier → mettre à jour `PROGRESS.md` → committer → s'arrêter pour validation.
