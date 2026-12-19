@@ -312,9 +312,13 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `ag
   Fermeture : Échap, appui à côté (non transmis à ce qui est dessous), sur une barre, sur un autre écran (`OutsideClick.qml`, surfaces
   transparentes créées après l'affichage). Un seul popup à la fois (`BarState.closePopups`). Un appui sur le bouton d'un popup ouvert
   le ferme. Écran ou bouton disparu : popup fermé. Pendant le verrouillage, aucun `OverlayPopup` ne s'ouvre.
-- Menu d'applications et panneau de réglages : **un seul exemplaire**, placé sous le bouton qui l'ouvre ; le raccourci le ferme s'il
-  est ouvert, sinon l'ouvre sous le bouton de l'écran focalisé (`BarState.toggle`, `toggleFromShortcut`). Créés par
-  `modules/menus/Panels.qml`, qui inscrit leurs `LazyLoader` dans `BarState` (pas d'import circulaire). Panneaux du tray créés d'avance.
+- Menu d'applications, réglages, batterie et panneaux natifs du tray (notifications, réseau, Bluetooth, VPN) : **un seul exemplaire**
+  partagé entre toutes les barres, chargé à la première ouverture sous le bouton qui l'ouvre ; le raccourci le ferme s'il est ouvert,
+  sinon l'ouvre sous le bouton de l'écran focalisé (`BarState.toggleFromShortcut`). Créés par `modules/menus/Panels.qml`, qui inscrit
+  leurs `LazyLoader` dans `BarState` (pas d'import circulaire). `NotificationsPanel` gèle ses lignes panneau fermé (synchronisation
+  incrémentale `ScriptModel` à la réouverture, vidage immédiat si l'historique devient vide) ; `NetworkPanel`, `BluetoothPanel` et
+  `VpnPanel` libèrent leurs listes/vues dynamiques à la fermeture. `DisksPanel` (ouverture automatique sur disque chiffré) et
+  `AppMenuPanel` (un par application du tray) restent locaux à `Tray.qml`.
 - **Menus des applications du tray** : cartes (`AppMenuPanel.qml`) — titre = nom de l'application, entrées dbusmenu en lignes,
   sous-menus en sections ; clics gauche et droit ouvrent la carte. Steam : après une entrée autre qu'un jeu ou « Exit Steam », sa
   fenêtre et son espace sont affichés (`Compositor.showAppWindow` ; Sway : `mouse_warping none` le temps de ce focus).

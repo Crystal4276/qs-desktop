@@ -37,7 +37,9 @@ bureau. **À garder identique à `qs-env.sh`.** Sans ce fichier, `qs` fonctionne
 - Quickshell détruit la fenêtre Qt masquée : chaque affichage crée un thread et un contexte graphique (~43 ms). Les surfaces
   `OutsideClick` des autres écrans sont donc créées **après** l'affichage du popup et l'obtention du clavier. Clavier `on_demand` sans
   surfaces : écarté (Sway reprend aussitôt le clavier ; le banc ne le reproduisait pas).
-- Panneaux du tray créés d'avance (4 à 16 ms chacun) : gardés ; un différé coûterait ~20 ms à la première ouverture.
+- Panneaux natifs du tray (`NotificationsPanel`, `NetworkPanel`, `BluetoothPanel`, `VpnPanel`) : chargés à la première ouverture
+  via des `LazyLoader` partagés dans `modules/menus/Panels.qml` (section « Chargement paresseux des panneaux du tray » ci-dessous) ;
+  seuls `DisksPanel` (ouverture auto sur disque chiffré) et `AppMenuPanel` (par application) restent instanciés dans `Tray.qml`.
 - Sans levier : compilation du QML à chaque lancement (le cache disque de Qt ne prend pas les chemins `qs:@/…`) ; un contexte
   OpenGL par fenêtre (40 à 75 ms de premier affichage chacune). Essayés sans gain : Vulkan, fenêtres à la demande, barres créées
   après les écrans.
@@ -174,3 +176,27 @@ corrompue est oubliée puis régénérée ; un onglet caché ne réserve pas de 
 
 Banc de diagnostic et rapport détaillé conservés dans /tmp : profile-wallpaper-tabs.py et corelab-tabs-profiling.md.
 Le premier décodage à cache vide reste nécessaire et asynchrone ; aucun paquet ou outil natif ajouté.
+
+## Chargement paresseux des panneaux du tray (2026-12-19)
+
+Constat sur banc Sway headless (`1920×1200`, 1 et 2 écrans avec tray, 100 notifications, 1 câble + 16 réseaux Wi-Fi, 8 appareils
+Bluetooth appairés + 5 à proximité, NordVPN/Tailscale/ZeroTier factices) : `Tray.qml` instancie d'avance tous les panneaux natifs
+(**1 173 QQuickItems** au démarrage sur 1 tray / **2 346** sur 2 trays ; **100 / 200 `NotificationRow`** et **1 358 / 2 716 items**
+avant la première ouverture avec 100 notifications ; **30 / 60** mises à jour `TrafficGraph` toutes les 25 s et churn QML à chaque
+notification ou scan Wi-Fi panneau fermé).
+
+Architecture retenue : `LazyLoader` partagés dans `modules/menus/Panels.qml` pour `notifications`, `network`, `bluetooth` et `vpn`
+(un seul exemplaire pour toutes les barres, **0 panneau / 0 ligne / 0 item** avant première ouverture ; `DisksPanel` et `AppMenuPanel`
+conservés dans `Tray.qml`). Comparaison sur `NotificationsPanel` (100 messages, `MALLOC_CONF=narenas:2`, `QSG_ATLAS=1024`) :
+
+- **Maintien naïf après 1re ouverture** : réouverture 44 ms, mais 5 / 20 / 100 lignes recréées en arrière-plan panneau fermé.
+- **Destruction des 100 lignes à chaque fermeture** : 0 travail caché, mais réouverture dégradée à **108–122 ms** (+57 à +78 ms,
+  2,1–2,8×) pour seulement ~1,5 Mo de RSS libérés.
+- **Variante retenue (gel panneau fermé + synchronisation incrémentale `ScriptModel` à la réouverture + vidage immédiat si vide)** :
+  **0 ligne** avant première ouverture, **0 travail caché** panneau fermé (y compris lors de `markSeen()`), réouverture **45 ms**
+  (0 nouvelle notification), **60 ms** (+5 nouvelles), **62 ms** (+20 nouvelles).
+
+Pour `NetworkPanel` (listes Ethernet/Wi-Fi liées à `root.visible`, `TrafficGraph` légendes et animation `WifiCard` gardés par
+visibilité), `BluetoothPanel` (listes appairés/à proximité liées à `root.visible && Bluez.enabled`) et `VpnPanel` (vues d'onglets
+déjà en `Loader` sur `root.ready`) : **0 item** au démarrage, **0 travail caché** panneau fermé, objets fermés réduits à 101 / 36 / 25
+(contre 445 / 699 / 25 sur 1 tray et 889 / 1 397 / 49 sur 2 trays), pour un surcoût de réouverture contenu (+2 à +13 ms, 56–69 ms).
