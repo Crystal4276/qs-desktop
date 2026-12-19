@@ -6,24 +6,36 @@ Requires the existing Sway/Quickshell bench dependencies (DEVELOPMENT.md).
 import argparse
 import json
 import os
-import re
 from pathlib import Path
 import shutil
-import signal
-import subprocess
+import sys
 import tempfile
 import time
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO / "scripts"))
+
+from tests.bench import (
+    assert_clean_log,
+    cleanup_bench,
+    copy_repo,
+    install_stubs,
+    isolated_env,
+    qs_ipc,
+    run_cmd,
+    start_compositor,
+    start_quickshell,
+    stop_proc_group,
+)
 
 
 def run(*args, **kwargs):
-    return subprocess.check_output(args, text=True, timeout=40, **kwargs).strip()
+    return run_cmd(*args, timeout=40, **kwargs)
 
 
 def test(work, compositor="sway", scale=1, shots=None):
-    root = work / 'shell'
-    shutil.copytree(REPO, root, ignore=shutil.ignore_patterns('.git', '.shots', '.agents', '.codex', '__pycache__'))
+    root = copy_repo(work / 'shell', repo=REPO)
     wallpapers = work / 'wallpapers'
     import struct, zlib
     def chunk(kind, data):
@@ -156,67 +168,25 @@ def test(work, compositor="sway", scale=1, shots=None):
 }
 '''
     probe.write_text(qml)
-    runtime = work / 'r'
-    runtime.mkdir(mode=0o700)
-    bindir = work / 'bin'
-    bindir.mkdir()
-    for name in ('nordvpn', 'systemctl', 'brightnessctl', 'notify-send'):
-        target = bindir / name
-        target.write_text('#!/bin/sh\nexit 1\n')
-        target.chmod(0o755)
-    env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), WLR_BACKENDS='headless', WLR_RENDERER='pixman',
-               WLR_LIBINPUT_NO_DEVICES='1', QS_TEST='1', GIO_USE_VFS='local', GVFS_DISABLE_FUSE='1',
-               XDG_STATE_HOME=str(work / 'state'), XDG_CACHE_HOME=str(work / 'cache'),
-               PATH=str(bindir) + ':' + os.environ['PATH'])
-    for key in ('SWAYSOCK', 'I3SOCK', 'HYPRLAND_INSTANCE_SIGNATURE', 'WAYLAND_DISPLAY', 'DISPLAY', 'QS_IDLE_SOCKET', 'QS_LOCK_STATE'):
-        env.pop(key, None)
+    bindir = install_stubs(work / 'bin')
+    env, runtime = isolated_env(work, bindir=bindir)
     shell = None
     sway = None
     try:
-        if compositor == 'hyprland':
-            config=work/'hyprland.lua'
-            config.write_text('hl.config({misc={disable_hyprland_logo=true,disable_splash_rendering=true,disable_autoreload=true},ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},cursor={no_warps=true}})\n')
-            parent=dict(os.environ)
-            nested=dict(env,AQ_BACKEND='wayland',WAYLAND_DISPLAY=str(Path(parent['XDG_RUNTIME_DIR'])/parent['WAYLAND_DISPLAY']))
-            sway=subprocess.Popen(['Hyprland','-c',str(config)],env=nested,stdout=(work/'sway.log').open('w'),stderr=subprocess.STDOUT)
-            for _ in range(100):
-                ipc_sockets=list((runtime/'hypr').glob('*/.socket.sock'))
-                sockets=[p for p in runtime.glob('wayland-*') if p.is_socket()]
-                if ipc_sockets and sockets: break
-                if sway.poll() is not None: raise AssertionError((work/'sway.log').read_text())
-                time.sleep(.1)
-            assert ipc_sockets and sockets, (work/'sway.log').read_text()
-            time.sleep(.4)
-            for window in json.loads(run('hyprctl','clients','-j',env=parent)):
-                if window['pid']==sway.pid:
-                    run('hyprctl','dispatch','hl.dsp.window.move({window="address:'+window['address']+'",workspace="special:qs-wallpaper-test",follow=false})',env=parent)
-            env.update(HYPRLAND_INSTANCE_SIGNATURE=ipc_sockets[0].parent.name,WAYLAND_DISPLAY=sockets[0].name,QT_QPA_PLATFORM='wayland')
-            run('hyprctl','output','create','headless',env=env); time.sleep(.25)
-            run('hyprctl','eval',f'hl.monitor({{output="HEADLESS-1",mode="{round(1920*scale)}x{round(1200*scale)}@60",position="0x0",scale={scale}}}); hl.monitor({{output="WAYLAND-1",disabled=true}})',env=env)
-            time.sleep(.5)
-        else:
-            config = work / 'sway.conf'
-            config.write_text(f'xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode {round(1920*scale)}x{round(1200*scale)} scale {scale}\n')
-            sway = subprocess.Popen(['sway', '-c', str(config)], env=env, stdout=(work / 'sway.log').open('w'), stderr=subprocess.STDOUT)
-            sock = runtime / f'sway-ipc.{os.getuid()}.{sway.pid}.sock'
-            for _ in range(60):
-                if sock.exists(): break
-                if sway.poll() is not None: raise AssertionError((work / 'sway.log').read_text())
-                time.sleep(.1)
-            assert sock.exists(), 'Sway did not start'
-            env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))
-            # Obtain the actual socket chosen by this compositor.
-            run('swaymsg', 'exec', f'echo $WAYLAND_DISPLAY > {work}/wayland', env=env)
-            for _ in range(60):
-                if (work / 'wayland').exists(): break
-                time.sleep(.1)
-            env.update(WAYLAND_DISPLAY=(work / 'wayland').read_text().strip(), QT_QPA_PLATFORM='wayland')
-        shell = subprocess.Popen(['dbus-run-session', '--', 'qs', '-p', str(root)], env=env,
-                                 stdout=(work / 'qs.log').open('w'), stderr=subprocess.STDOUT, start_new_session=True)
-        time.sleep(4)
-        pid = run('pgrep', '-P', str(shell.pid), 'qs')
+        sway, _ = start_compositor(
+            work,
+            runtime,
+            env,
+            compositor=compositor,
+            width=1920,
+            height=1200,
+            scale=scale,
+            workspace_tag='qs-wallpaper-test',
+        )
+        qs_log = work / 'qs.log'
+        shell, pid = start_quickshell(root, env, qs_log, ipc_target='corelab-test')
         def ipc(method, *args):
-            return run('qs', 'ipc', '--pid', pid, 'call', 'corelab-test', method, *map(str, args), env=env)
+            return qs_ipc(pid, 'corelab-test', method, *args, env=env, timeout=40)
         def state():
             return json.loads(ipc('state'))
         def wait_for(predicate):
@@ -323,10 +293,8 @@ def test(work, compositor="sway", scale=1, shots=None):
         assert 'design1_' in resolve(1920,1200)
         assert any('design1_' in p for p in state()['keep'])
         time.sleep(.5)
-        os.killpg(shell.pid, signal.SIGTERM); shell.wait(timeout=5)
-        shell = subprocess.Popen(['dbus-run-session', '--', 'qs', '-p', str(root)], env=env,
-                                 stdout=(work / 'qs.log').open('a'), stderr=subprocess.STDOUT, start_new_session=True)
-        time.sleep(3); pid = run('pgrep', '-P', str(shell.pid), 'qs')
+        stop_proc_group(shell)
+        shell, pid = start_quickshell(root, env, qs_log, ipc_target='corelab-test', append_log=True)
         assert 'design1_' in resolve(1920,1200)
         assert state()['selection']['path'] == 'corelab/design0'
         profile('jeux')
@@ -341,7 +309,7 @@ def test(work, compositor="sway", scale=1, shots=None):
         (wallpapers/'corelab/design1/design1_1920x1200.png').unlink()
         ipc('refresh'); time.sleep(.4)
         assert resolve(1920,1200).endswith('_1280x800.png')
-        run('qs', 'ipc', '--pid', pid, 'call', 'wallpaper', 'set', 'simple', 'simple/old.png', env=env)
+        qs_ipc(pid, 'wallpaper', 'set', 'simple', 'simple/old.png', env=env)
         ipc('own'); time.sleep(.3)
         shutil.rmtree(wallpapers/'corelab')
         ipc('refresh'); wait_for(lambda v: not v['lib']['corelab'])
@@ -545,17 +513,10 @@ def test(work, compositor="sway", scale=1, shots=None):
                 run('grim','-o','HEADLESS-1',str(shots/f'wallpaper-sidebar-{width}.png'),env=env)
             ipc('close')
         print(f'PASS sidebar ({compositor}, scale {scale}): placement, 1/3 columns, threshold, fixed controls, scrolling, empty state, wide previews, screen choice')
-        log = (work/'qs.log').read_text()
-        unexpected='\n'.join(line for line in log.splitlines() if 'WARN scene:' in line and not ('Cannot open:' in line or 'Error decoding:' in line))
-        assert not unexpected and not re.search(r'^\s*ERROR(?! quickshell.service.pipewire.loop:)\b', log, re.MULTILINE), log
+        assert_clean_log(qs_log, ignore_patterns=('Cannot open:', 'Error decoding:'), allow_pipewire=True)
         print(f'PASS Core Lab ({compositor}): selection, resolutions, stable cache/model, invalidation, concurrent writes, directory, persistence, profiles')
     finally:
-        if shell:
-            try: os.killpg(shell.pid, signal.SIGTERM)
-            except ProcessLookupError: pass
-            shell.wait(timeout=5)
-        if sway:
-            sway.terminate(); sway.wait(timeout=5)
+        cleanup_bench(runtime, shell, sway)
 
 
 if __name__ == '__main__':
@@ -564,7 +525,7 @@ if __name__ == '__main__':
     parser.add_argument('--scale',type=float,default=1)
     parser.add_argument('--shots',type=Path,help='Save optional isolated screenshots; QS_TEST_WALLPAPERS selects the image library')
     args=parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='qw-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='qw-', dir='/tmp') as temporary:
         try:
             test(Path(temporary),args.compositor,args.scale,args.shots)
         except Exception:

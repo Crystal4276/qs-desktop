@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls.Basic as Controls
 import Quickshell
 import qs.config
 import qs.services
@@ -175,211 +174,178 @@ ColumnLayout {
         }
     }
 
-    Flickable {
+    PanelScrollView {
         id: listFlick
-        Layout.fillWidth: true
-        Layout.preferredHeight: Math.min(rows.implicitHeight, root.maxListHeight)
-        contentHeight: rows.implicitHeight
-        clip: true
-        interactive: contentHeight > height
-        boundsBehavior: Flickable.StopAtBounds
+        maxHeight: root.maxListHeight
+        contentSpacing: Theme.panel.spacing
 
-        function clampPosition(): void {
-            contentY = Math.max(originY, Math.min(contentY, originY + Math.max(0, contentHeight - height)));
-        }
-        onContentHeightChanged: Qt.callLater(clampPosition)
-        onHeightChanged: Qt.callLater(clampPosition)
-
-        Controls.ScrollBar.vertical: Controls.ScrollBar {
-            id: scrollbar
-            visible: listFlick.contentHeight > listFlick.height && listFlick.height > 0
-            policy: Controls.ScrollBar.AlwaysOn
-            implicitWidth: Theme.notificationCentre.scrollbarWidth
-            padding: Theme.notificationCentre.scrollbarInset
-            minimumSize: Math.min(1, Theme.notificationCentre.scrollbarMinLength / Math.max(1, availableHeight))
-            hoverEnabled: true
-            background: null
-            contentItem: Rectangle {
-                radius: width / 2
-                color: scrollbar.hovered || scrollbar.pressed
-                    ? Theme.notificationCentre.scrollbarHover : Theme.notificationCentre.scrollbar
+        Repeater {
+            model: ScriptModel {
+                values: root.items
+                objectProp: "key"
             }
-        }
 
-        ColumnLayout {
-            id: rows
-            // Gouttière constante : pas de boucle ni de changement de largeur lors de l'apparition du curseur.
-            width: Math.max(0, listFlick.width - Theme.notificationCentre.scrollbarWidth)
-            spacing: Theme.panel.spacing
+            RowLayout {
+                id: row
 
-            Repeater {
-                model: ScriptModel {
-                    values: root.items
-                    objectProp: "key"
+                required property var modelData
+                readonly property var r: modelData ?? ({
+                    key: "",
+                    title: "",
+                    start: "",
+                    end: "",
+                    alarmTime: "",
+                    allDay: false,
+                    isTodo: false,
+                    location: "",
+                    locationUrl: "",
+                    calendar: 0,
+                    canSnooze: false
+                })
+                readonly property bool rowBusy: Reminders.isPending(r.key)
+
+                Layout.fillWidth: true
+                spacing: Theme.calendar.spacing
+
+                Rectangle {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: Math.max(0, Math.floor((titleMetrics.height - Theme.calendar.eventDot) / 2))
+                    implicitWidth: Theme.calendar.eventDot
+                    implicitHeight: Theme.calendar.eventDot
+                    radius: Theme.calendar.eventDot / 2
+                    color: Theme.calendar.calendars[Math.max(0, row.r.calendar) % Theme.calendar.calendars.length]
                 }
 
-                RowLayout {
-                    id: row
-
-                    required property var modelData
-                    readonly property var r: modelData ?? ({
-                        key: "",
-                        title: "",
-                        start: "",
-                        end: "",
-                        alarmTime: "",
-                        allDay: false,
-                        isTodo: false,
-                        location: "",
-                        locationUrl: "",
-                        calendar: 0,
-                        canSnooze: false
-                    })
-                    readonly property bool rowBusy: Reminders.isPending(r.key)
-
+                ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.calendar.spacing
+                    spacing: Math.floor(Theme.panel.spacing / 2)
 
-                    Rectangle {
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: Math.max(0, Math.floor((titleMetrics.height - Theme.calendar.eventDot) / 2))
-                        implicitWidth: Theme.calendar.eventDot
-                        implicitHeight: Theme.calendar.eventDot
-                        radius: Theme.calendar.eventDot / 2
-                        color: Theme.calendar.calendars[Math.max(0, row.r.calendar) % Theme.calendar.calendars.length]
+                    Text {
+                        Layout.fillWidth: true
+                        text: row.r.title
+                        textFormat: Text.PlainText
+                        font.family: Theme.font.text
+                        font.pixelSize: Theme.panel.smallFontSize
+                        font.bold: true
+                        color: Theme.panel.text
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
                     }
 
-                    ColumnLayout {
+                    Text {
                         Layout.fillWidth: true
-                        spacing: Math.floor(Theme.panel.spacing / 2)
+                        text: root.formatSchedule(row.r, root.clock)
+                        textFormat: Text.PlainText
+                        font.family: Theme.font.text
+                        font.pixelSize: Theme.panel.smallFontSize
+                        font.features: { "tnum": 1 }
+                        color: Theme.panel.secondaryText
+                        elide: Text.ElideRight
+                    }
 
-                        Text {
-                            Layout.fillWidth: true
-                            text: row.r.title
-                            textFormat: Text.PlainText
-                            font.family: Theme.font.text
-                            font.pixelSize: Theme.panel.smallFontSize
-                            font.bold: true
-                            color: Theme.panel.text
-                            wrapMode: Text.Wrap
-                            maximumLineCount: 2
-                            elide: Text.ElideRight
-                        }
+                    Text {
+                        visible: text !== ""
+                        Layout.fillWidth: true
+                        text: row.r.location.replace(/\s*\r?\n\s*/g, " ").trim()
+                        textFormat: Text.PlainText
+                        font.family: Theme.font.text
+                        font.pixelSize: Theme.panel.smallFontSize
+                        color: row.r.locationUrl !== "" ? Theme.panel.accent : Theme.panel.secondaryText
+                        maximumLineCount: 1
+                        elide: Text.ElideRight
 
-                        Text {
-                            Layout.fillWidth: true
-                            text: root.formatSchedule(row.r, root.clock)
-                            textFormat: Text.PlainText
-                            font.family: Theme.font.text
-                            font.pixelSize: Theme.panel.smallFontSize
-                            font.features: { "tnum": 1 }
-                            color: Theme.panel.secondaryText
-                            elide: Text.ElideRight
-                        }
-
-                        Text {
-                            visible: text !== ""
-                            Layout.fillWidth: true
-                            text: row.r.location.replace(/\s*\r?\n\s*/g, " ").trim()
-                            textFormat: Text.PlainText
-                            font.family: Theme.font.text
-                            font.pixelSize: Theme.panel.smallFontSize
-                            color: row.r.locationUrl !== "" ? Theme.panel.accent : Theme.panel.secondaryText
-                            maximumLineCount: 1
-                            elide: Text.ElideRight
-
-                            MouseArea {
-                                anchors.fill: parent
-                                enabled: row.r.locationUrl !== ""
-                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onClicked: {
-                                    const url = row.r.locationUrl;
-                                    if (url === "")
-                                        return;
-                                    root.opened();
-                                    Reminders.openUrl(url);
-                                }
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: row.r.locationUrl !== ""
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                const url = row.r.locationUrl;
+                                if (url === "")
+                                    return;
+                                root.opened();
+                                Reminders.openUrl(url);
                             }
                         }
+                    }
 
-                        Flow {
-                            Layout.fillWidth: true
-                            Layout.topMargin: Math.floor(Theme.panel.spacing / 2)
-                            spacing: Theme.panel.spacing
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.topMargin: Math.floor(Theme.panel.spacing / 2)
+                        spacing: Theme.panel.spacing
 
-                            PanelButton {
-                                text: "Snooze"
-                                enabled: row.r.canSnooze && !row.rowBusy
-                                checked: row.r.key !== "" && root.openPicker === row.r.key
-                                onClicked: {
-                                    if (row.r.key === "")
-                                        return;
-                                    const opening = root.openPicker !== row.r.key;
-                                    root.openPicker = opening ? row.r.key : "";
-                                    if (opening)
-                                        root.bulkPickerOpen = false;
-                                }
-                            }
-
-                            PanelButton {
-                                text: "Dismiss"
-                                enabled: !row.rowBusy
-                                onClicked: Reminders.dismiss(row.r.key)
-                            }
-
-                            PanelButton {
-                                text: "Details"
-                                enabled: !row.rowBusy
-                                onClicked: {
-                                    const key = row.r.key;
-                                    if (key === "")
-                                        return;
-                                    root.opened();
-                                    Reminders.open(key);
-                                }
+                        PanelButton {
+                            text: "Snooze"
+                            enabled: row.r.canSnooze && !row.rowBusy
+                            checked: row.r.key !== "" && root.openPicker === row.r.key
+                            onClicked: {
+                                if (row.r.key === "")
+                                    return;
+                                const opening = root.openPicker !== row.r.key;
+                                root.openPicker = opening ? row.r.key : "";
+                                if (opening)
+                                    root.bulkPickerOpen = false;
                             }
                         }
 
-                        Loader {
-                            id: rowPicker
-                            property bool wasEnabled: true
-                            active: row.r.key !== "" && root.openPicker === row.r.key
-                            visible: active
-                            Layout.fillWidth: true
-                            Layout.topMargin: active ? Math.floor(Theme.panel.spacing / 2) : 0
-                            Layout.preferredHeight: active ? -1 : 0
-                            source: "SnoozePicker.qml"
-                            onLoaded: {
-                                wasEnabled = item.enabled;
-                                item.reset(Reminders.defaultSnoozeMinutes);
-                                item.focusInput();
-                            }
+                        PanelButton {
+                            text: "Dismiss"
+                            enabled: !row.rowBusy
+                            onClicked: Reminders.dismiss(row.r.key)
+                        }
 
-                            Binding {
-                                when: rowPicker.item !== null
-                                target: rowPicker.item
-                                property: "enabled"
-                                value: row.r.canSnooze && !row.rowBusy
+                        PanelButton {
+                            text: "Details"
+                            enabled: !row.rowBusy
+                            onClicked: {
+                                const key = row.r.key;
+                                if (key === "")
+                                    return;
+                                root.opened();
+                                Reminders.open(key);
                             }
-                            Binding {
-                                when: rowPicker.item !== null
-                                target: rowPicker.item
-                                property: "defaultMinutes"
-                                value: Reminders.defaultSnoozeMinutes
+                        }
+                    }
+
+                    Loader {
+                        id: rowPicker
+                        property bool wasEnabled: true
+                        active: row.r.key !== "" && root.openPicker === row.r.key
+                        visible: active
+                        Layout.fillWidth: true
+                        Layout.topMargin: active ? Math.floor(Theme.panel.spacing / 2) : 0
+                        Layout.preferredHeight: active ? -1 : 0
+                        source: "SnoozePicker.qml"
+                        onLoaded: {
+                            wasEnabled = item.enabled;
+                            item.reset(Reminders.defaultSnoozeMinutes);
+                            item.focusInput();
+                        }
+
+                        Binding {
+                            when: rowPicker.item !== null
+                            target: rowPicker.item
+                            property: "enabled"
+                            value: row.r.canSnooze && !row.rowBusy
+                        }
+                        Binding {
+                            when: rowPicker.item !== null
+                            target: rowPicker.item
+                            property: "defaultMinutes"
+                            value: Reminders.defaultSnoozeMinutes
+                        }
+                        Connections {
+                            target: rowPicker.item
+                            function onEnabledChanged(): void {
+                                root.handlePickerEnabled(rowPicker);
                             }
-                            Connections {
-                                target: rowPicker.item
-                                function onEnabledChanged(): void {
-                                    root.handlePickerEnabled(rowPicker);
-                                }
-                                function onPicked(minutes: int): void {
-                                    const key = row.r.key;
-                                    if (key !== "")
-                                        Reminders.snooze(key, minutes);
-                                }
-                                function onCancelled(): void {
-                                    root.closePicker();
-                                }
+                            function onPicked(minutes: int): void {
+                                const key = row.r.key;
+                                if (key !== "")
+                                    Reminders.snooze(key, minutes);
+                            }
+                            function onCancelled(): void {
+                                root.closePicker();
                             }
                         }
                     }

@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls.Basic as Controls
 import Quickshell
 import qs.config
 import qs.services
@@ -158,58 +157,24 @@ Panel {
             }
         }
 
-        Flickable {
+        PanelScrollView {
             id: historyList
             visible: Notifs.history.length > 0
-            Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(contentHeight, Math.max(
+            maxHeight: Math.max(
                 Reminders.active.length > 0 ? Math.floor(Theme.panel.maxListHeight / 2) : 0,
-                root.availableContentHeight - controls.implicitHeight - Theme.panel.spacing))
-            contentHeight: list.implicitHeight
-            clip: true
-            interactive: contentHeight > height
-            boundsBehavior: Flickable.StopAtBounds
+                root.availableContentHeight - controls.implicitHeight - Theme.panel.spacing)
+            contentSpacing: 0
 
-            // Suppression, repli ou écran plus grand : ne pas laisser une fin de liste vide.
-            function clampPosition(): void {
-                contentY = Math.max(originY, Math.min(contentY, originY + Math.max(0, contentHeight - height)));
-            }
-            onContentHeightChanged: Qt.callLater(clampPosition)
-            onHeightChanged: Qt.callLater(clampPosition)
-
-            Controls.ScrollBar.vertical: Controls.ScrollBar {
-                id: scrollbar
-                visible: historyList.contentHeight > historyList.height && historyList.height > 0
-                policy: Controls.ScrollBar.AlwaysOn
-                implicitWidth: Theme.notificationCentre.scrollbarWidth
-                padding: Theme.notificationCentre.scrollbarInset
-                minimumSize: Math.min(1, Theme.notificationCentre.scrollbarMinLength / Math.max(1, availableHeight))
-                hoverEnabled: true
-                background: null
-                contentItem: Rectangle {
-                    radius: width / 2
-                    color: scrollbar.hovered || scrollbar.pressed
-                        ? Theme.notificationCentre.scrollbarHover : Theme.notificationCentre.scrollbar
+            Repeater {
+                model: ScriptModel {
+                    values: [...Notifs.history].reverse()
+                    objectProp: "key"
                 }
-            }
 
-            ColumnLayout {
-                id: list
-                // Gouttière constante : pas de changement de largeur lors de l'apparition du curseur.
-                width: historyList.width - Theme.notificationCentre.scrollbarWidth
-                spacing: 0
-
-                Repeater {
-                    model: ScriptModel {
-                        values: [...Notifs.history].reverse()
-                        objectProp: "key"
-                    }
-
-                    NotificationRow {
-                        required property var modelData
-                        entry: modelData
-                        now: root.now
-                    }
+                NotificationRow {
+                    required property var modelData
+                    entry: modelData
+                    now: root.now
                 }
             }
         }

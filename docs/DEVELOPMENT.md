@@ -2,6 +2,19 @@
 
 Savoir-faire pour modifier le bureau sans le casser. Version cible : **Quickshell 0.3.2**, Qt 6.
 
+## Répartition documentaire
+
+| Document | Fonction principale |
+|---|---|
+| `CLAUDE.md` | Règles permanentes de travail, contraintes et protection |
+| `PROGRESS.md` | Reprise immédiate du développement (~150–300 lignes) |
+| `BACKLOG.md` | Fonctionnalités et améliorations futures |
+| `docs/ARCHITECTURE.md` | Structure et responsabilités du code |
+| `docs/DEVELOPMENT.md` | Bureau réel, bancs d'essai, table des tests et pièges |
+| `docs/THEME.md` | Règles graphiques (`config/Theme.qml` porte les valeurs) |
+| `docs/PERFORMANCE.md` | Mesures et décisions de performance |
+| `docs/archive/` | Historique détaillé figé (à n'ouvrir qu'au besoin) |
+
 ## Le bureau réel
 
 - `~/.config/quickshell/desktop` → ce dépôt. L'instance de la session est lancée par `scripts/desktop.sh` (autostart de Sway et
@@ -59,7 +72,14 @@ l'outil de revue change : utiliser celui du harness où l'on tourne. En cas de d
 
 ## Bancs d'essai
 
-Construits dans le scratchpad de session (perdus au redémarrage). Reprendre le bloc d'environnement de `scripts/test-outputs.sh`.
+Les bancs tournent dans des répertoires temporaires isolés (perdus au redémarrage). Une petite bibliothèque interne,
+`scripts/tests/bench.py` (complétée par `scripts/tests/wayland_input.py` pour les périphériques Wayland virtuels et
+testée par `scripts/test-bench-helpers.py`), mutualise les étapes communes : copie du dépôt, environnement XDG nettoyé,
+neutralisation des commandes sensibles (`nordvpn`, `systemctl`, `brightnessctl`, `notify-send`), lancement Sway headless
+ou Hyprland imbriqué, démarrage Quickshell sur bus D-Bus privé avec PID vérifié, IPC par `--pid`, nettoyage des groupes
+de processus / montages FUSE et contrôle des journaux sans codes ANSI. `test-notifications.py` et `test-wallpapers.py`
+l'utilisent déjà ; les autres bancs y migrent progressivement. Reprendre le bloc d'environnement de `scripts/test-outputs.sh`
+pour les scripts shell.
 
 **Sway isolé (headless)** — lançable depuis n'importe quelle session :
 - `WLR_BACKENDS=headless WLR_RENDERER=pixman sway`, écrans virtuels `swaymsg create_output` puis `output HEADLESS-N pos … res …`.
@@ -112,6 +132,45 @@ verrouillage).
 | `crop.sh <image> <géométrie>` | recadrage ImageMagick |
 | `perf.sh snap\|idle\|ab` | mesures mémoire / CPU (`docs/PERFORMANCE.md`) |
 
+## Table des tests par domaine
+
+Sélectionner les tests selon la zone modifiée. **Local** : sans compositeur Wayland ; **Banc isolé** : Sway headless et/ou
+Hyprland imbriqué + bus privé ; **Matériel réel** : vérification manuelle sur la machine cible.
+
+| Domaine | Local (sans compositeur) | Banc graphique isolé | Matériel réel |
+|---|---|---|---|
+| **Média** | `test-service-mocks.py` | `test-media.py`, `test-bar.py`, `test-notifications.py`, `test-reminders.py` | Touches média, players réels |
+| **Batterie & charge** | `test-battery.py`, `test-service-mocks.py`, `test-lid-power.py` | `test-charging.py --compositor sway\|hyprland`, `test-bar.py` | Seuils 30 % / 15 %, secteur/dock laptop |
+| **Réseau & Wi-Fi** | `test-network.py --setup-only`, `test-openconnect.py --setup-only`, `test-zerotier.py`, `test-samba.py` | `test-network.py`, `test-openconnect.py` (tous deux sous compositeur isolé) | Portail captif réel, Wi-Fi/câble, VPN KAUST |
+| **Écrans & vue d'ensemble** | `test-workspace-startup.py` | `test-outputs.sh [sway\|hyprland]`, `test-overview.py [sway\|hyprland]` | Câble physique, capot fermé/ouvert, Super 300 ms |
+| **Veille & verrouillage** | `test-sleep.py`, `test-idle-inhibit.py` | `test-idle-lock.py`, `test-sleep-mode.py` | Veille réelle, hibernation, LED clavier, réveil |
+| **Luminosité** | — | `test-brightness.py` (offscreen + Sway DRM factice) | Capot laptop sur dock, rétroéclairage eDP |
+| **Multiroom & audio** | `test-multiroom-handoff.py --auth-only`, `dbus-run-session -- python3 scripts/test-audio.py` | `test-multiroom-handoff.py`, `test-snapcast.py` | AirPlay 2 iPhone, DAC USB, synchro pièces |
+| **Origine des fenêtres** | `test-open-origin.py`, `test-browser-links.py` | — | Clics de liens réels (Thunderbird/Steam/web apps) |
+| **Capture d'écran** | `test-screenshot.py --unit-only` | `test-screenshot.py --compositor sway\|hyprland\|both` | Touche Impr. multi-écran réel |
+| **Agenda, notifications & agents** | `test-agenda.py`, `test-notifs-icons.py`, `test-agent-usage.py` | `test-notifications.py --compositor sway\|hyprland`, `test-reminders.py` | Événement Thunderbird réel, centre avec trousseau |
+| **Barre & fonds d'écran** | `test-service-mocks.py`, `test-bench-helpers.py` | `test-bar.py --mode deterministic\|resilience\|all --compositor sway\|hyprland`, `test-wallpapers.py --compositor sway\|hyprland`, `test-wayland-input.py` | Rendu 1280–3440 px, échelle 1 / 1,5 |
+| **Installation & publication** | `test-install.py`, `test-uninstall.py`, `test-codex-toml.py`, `test-publication.py`, `test-sync-repo.py`, `test-bench-isolation.py`, `test-reflector.py`, `test-greeter-cleanup.py`, `check-publication.py` | — | VM Arch vierge / chiffrée / UKI, laptop |
+| **Services & matériel** | `test-gpu.py`, `test-monitor.py`, `test-desktop-env.py`, `dbus-run-session -- python3 scripts/test-bluetooth-profiles.py` | `test-service-lifecycle.py --compositor sway\|hyprland`, `test-cpu.py`, `test-gpu-qml.py` | Appairage Bluetooth, USB LUKS, VRAM en jeu |
+
+## Compte rendu de fin de phase
+
+Format concis recommandé pour les bilans d'agents (sans recopier l'intégralité des commandes dans tous les documents) :
+
+```markdown
+## Phase terminée
+
+- **Révision** : `<hash>`
+- **Objectif** : …
+- **Cause identifiée** : …
+- **Fichiers modifiés** : …
+- **Tests réussis** : …
+- **Tests en échec** : …
+- **Limites restantes** : …
+- **État du bureau réel** : …
+- **Prochaine étape** : …
+```
+
 ## Tests ciblés de robustesse
 
 - `python3 scripts/test-openconnect.py [--setup-only] [--shots <dossier>]` : outil root du tunnel (arguments refusés, cookie
@@ -158,8 +217,7 @@ verrouillage).
   avertissements d’origine en contre-épreuve. Diagnostics des services absents du bus privé conservés ; avertissement
   préexistant de `Tailscale.qml:176` au démontage signalé séparément, hors du périmètre Bluez/FileOps.
 
-- `python3 scripts/test-bar.py` : barre réelle sur Sway headless isolé, services média/audio/batterie factices ;
-  1280–3440 px, ellipse artiste/titre, mises à jour, tray, replis et restauration, curseur conservé, absence de matériel.
+- `python3 scripts/test-bar.py [--mode deterministic|resilience|all] [--compositor sway|hyprland]` : barre réelle sur Sway headless ou Hyprland imbriqué avec services entièrement simulés (`scripts/tests/bar/`), horloge et locale figées ; mode `deterministic` (seuils `compactLevel` au pixel près, écarts bornés, croissance du tray) et mode `resilience` (`1250–3440 px`, 4 régimes d'élision média, mutations matérielles et absence de services) ; 0 erreur PipeWire, 0 avertissement QML.
 - `python3 scripts/test-brightness.py` : service réel et curseur hors écran, sysfs et `brightnessctl` factices ; crans,
   arrondis matériels (10000/64/16 niveaux + repli non-DRM), minimum non nul, rafales, changements externes et échecs ; puis banc Sway
   headless avec connecteur DRM factice (démarrage dalle désactivée/capot fermé, réouverture, veille DPMS, annulation en vol). Aucune écriture réelle.
