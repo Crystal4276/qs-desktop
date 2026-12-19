@@ -276,6 +276,9 @@ Singleton {
     property string vpnTab: ""
     property bool vpnPanelOpen: false
     property bool networkPanelOpen: false
+    property bool networkPanelPinned: false
+    property bool monitorPanelOpen: false
+    property bool trafficPanelOpen: false
     property var openPanels: []
     property var signInFailure: null
     property var wifiAttempt: null
@@ -317,11 +320,27 @@ Singleton {
         upBytesPerSecond += 1024;
         history = [...history.slice(1), { down: downBytesPerSecond, up: upBytesPerSecond }];
     }
-    function setPanelOpen(kind: string, panel: var, open: bool): void {
+    function setPanelState(kind: string, panel: var, state: var): void {
+        if (!panel)
+            return;
         const others = openPanels.filter(p => p.panel !== panel);
-        openPanels = open ? [...others, { kind: kind, panel: panel }] : others;
+        const open = Boolean(state?.open);
+        openPanels = open ? [...others, {
+            kind: kind,
+            panel: panel,
+            pinned: state?.pinned !== undefined ? Boolean(state.pinned) : panel.pinned === true,
+            tab: typeof state?.tab === "string" ? state.tab : ""
+        }] : others;
         networkPanelOpen = openPanels.some(p => p.kind === "network");
+        networkPanelPinned = openPanels.some(p => p.kind === "network" && p.pinned);
         vpnPanelOpen = openPanels.some(p => p.kind === "vpn");
+        monitorPanelOpen = openPanels.some(p => p.kind === "monitor");
+        trafficPanelOpen = networkPanelOpen || monitorPanelOpen;
+        const vpn = openPanels.slice().reverse().find(p => p.kind === "vpn");
+        vpnTab = vpn ? vpn.tab : "";
+    }
+    function setPanelOpen(kind: string, panel: var, open: bool): void {
+        setPanelState(kind, panel, { open: open, pinned: panel?.pinned === true });
     }
     function wifiLevel(s: real): int { return s > 0.75 ? 4 : s > 0.5 ? 3 : s > 0.25 ? 2 : 1; }
     function format(bps: real): string { return `${Math.round(bps / 1000)}kB/s`; }

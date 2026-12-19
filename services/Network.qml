@@ -5,102 +5,32 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Networking
 
-// Réseau : débit (module `network`) et connexions NetworkManager (module natif du tray, remplace nm-applet ; ARCHITECTURE § 7.6).
-//
-// Débit (module Waybar `network`), toutes les 2,5 s (5 s dans Waybar ; ta demande du 2026-10-20).
-// Interface : celle de la route par défaut (/proc/net/route), au lieu du nom écrit en dur dans Waybar (`eno2`).
-// Octets de /proc/net/dev, différence divisée par l'intervalle nominal (network.cpp de Waybar 0.15).
+// Réseau : coordination NetworkManager, connexions, visibilité des panneaux et façade de débit (ARCHITECTURE § 7.6).
+// Lecture /proc/net, choix de la route par défaut et historique de débit : services/NetworkTraffic.qml.
 Singleton {
     id: root
 
-    readonly property int interval: 2500
+    // --- Débit, route par défaut et interfaces (/proc/net via NetworkTraffic) ---
+    NetworkTraffic {
+        id: traffic
+    }
+
+    readonly property int interval: traffic.interval
     // Détails nmcli des cartes Wi-Fi et filaire : toutes les 5 s.
     readonly property int detailsInterval: 5000
-    property string interfaceName: ""
-    property var defaultRoutes: []   // interfaces des routes par défaut, par métrique croissante (la première : interfaceName)
-    property string interfaceNames: ""   // toutes les interfaces ; celle de NordVPN fait relire son statut (Vpn.qml)
-    property real downBytesPerSecond: 0
-    property real upBytesPerSecond: 0
-    property var previous: null
-    // Graphe de trafic des cartes (TrafficGraph.qml, comme l'onglet « Speed » de KDE) : débits des 2 dernières minutes
-    // ({ down, up }, un relevé toutes les 2,5 s) sur l'interface de la route par défaut.
-    readonly property int historyLength: 48
-    property var history: []
+    property alias trafficSampling: traffic.active
+    property alias interfaceName: traffic.interfaceName
+    property alias defaultRoutes: traffic.defaultRoutes
+    property alias interfaceNames: traffic.interfaceNames
+    property alias downBytesPerSecond: traffic.downBytesPerSecond
+    property alias upBytesPerSecond: traffic.upBytesPerSecond
+    readonly property int historyLength: traffic.historyLength
+    property alias history: traffic.history
+    readonly property var widestRates: traffic.widestRates
+    readonly property var widestLabels: traffic.widestLabels
 
-    // Textes les plus larges que `format` peut produire, pour la largeur fixe du module : chaque chiffre répété (la largeur
-    // d'un chiffre ne dépend pas de sa place), chaque forme (d.dd, dd.d, ddd), chaque préfixe jusqu'à G.
-    readonly property var widestRates: [].concat(...Array.from({ length: 10 }, (_, d) => [].concat(...[`${d}.${d}${d}`, `${d}${d}.${d}`, `${d}${d}${d}`].map(n => ["", "k", "M", "G"].map(p => `${n}${p}B/s`.padStart(8))))))
-    readonly property var widestLabels: widestRates.map(r => ` ${r}`)   // avec l'espace après l'icône du module
-
-    // Préfixe k / M / G… en base 1000 comme Waybar (`{bandwidthDownBytes}`), mais 3 chiffres significatifs au lieu d'une
-    // décimale, pour une pilule plus étroite (ta demande du 2026-10-20) : « 4.32MB/s », « 14.3MB/s », « 833kB/s » ; aligné
-    // à droite sur 8 caractères.
     function format(bytesPerSecond: real): string {
-        const prefixes = ["", "k", "M", "G", "T", "P"];
-        let value = bytesPerSecond, pow = 0;
-        // 999.5 et plus s'arrondit à « 1000 » : unité suivante, pour ne jamais dépasser 3 chiffres (largeur fixe du module).
-        while (pow < prefixes.length - 1 && value >= 999.5) {
-            value /= 1000;
-            pow++;
-        }
-        // Décimales selon la valeur arrondie : 9.996 s'affiche « 10.0 », pas « 10.00 ».
-        const decimals = value >= 99.95 ? 0 : value >= 9.995 ? 1 : 2;
-        return `${value.toFixed(decimals)}${prefixes[pow]}B/s`.padStart(8);
-    }
-
-    // Appelé à la fin de chaque lecture de /proc/net/dev (reload() est asynchrone) ; la route a été relue juste avant.
-    function update(): void {
-        const names = dev.text().split("\n").slice(2).map(l => l.split(":")[0].trim()).filter(n => n).join(" ");
-        if (names !== interfaceNames)
-            interfaceNames = names;
-        // Routes par défaut : destination et masque 00000000 (pas les 0.0.0.0/1 d'un VPN) ; la plus petite métrique l'emporte.
-        const routes = route.text().split("\n").slice(1).map(line => line.trim().split(/\s+/))
-            .filter(f => f.length > 7 && f[1] === "00000000" && f[7] === "00000000")
-            .sort((a, b) => Number(a[6]) - Number(b[6])).map(f => f[0]);
-        if (routes.join(" ") !== defaultRoutes.join(" "))
-            defaultRoutes = routes;
-        const name = routes[0] ?? "";
-        if (name !== interfaceName) {
-            interfaceName = name;
-            previous = null;
-            history = [];
-        }
-        const line = dev.text().split("\n").find(l => l.trim().startsWith(name + ":"));
-        if (!name || !line) {
-            downBytesPerSecond = upBytesPerSecond = 0;
-            return;
-        }
-        const f = line.split(":")[1].trim().split(/\s+/).map(Number);
-        const counters = { down: f[0], up: f[8] };
-        if (previous) {
-            downBytesPerSecond = Math.max(0, counters.down - previous.down) / (interval / 1000);
-            upBytesPerSecond = Math.max(0, counters.up - previous.up) / (interval / 1000);
-            history = [...history.slice(1 - historyLength), { down: downBytesPerSecond, up: upBytesPerSecond }];
-        }
-        previous = counters;
-    }
-
-    FileView {
-        id: route
-        path: "/proc/net/route"
-        blockLoading: true   // lue dans update() : attend la fin de sa lecture si elle est en cours
-    }
-
-    FileView {
-        id: dev
-        path: "/proc/net/dev"
-        onLoaded: root.update()
-    }
-
-    Timer {
-        interval: root.interval
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: {
-            route.reload();
-            dev.reload();
-        }
+        return traffic.format(bytesPerSecond);
     }
 
     // --- Connexions (Quickshell.Networking, NetworkManager) ---
@@ -158,16 +88,6 @@ Singleton {
     }
 
     onConnectivityChecksEnabledChanged: Qt.callLater(checkConnectivity)
-    onNetworkPanelPinnedChanged: {
-        if (networkPanelPinned)
-            Qt.callLater(checkConnectivity);
-        else {
-            if (signInFailure && !signInFailure.notified)
-                notifySignInFailure(signInFailure);   // attendait derrière un autre formulaire, panneau refermé sans le montrer
-            if (wifiFailure && !wifiFailure.notified)
-                notifyWifiFailure(wifiFailure);
-        }
-    }
 
     // Unique pour toutes les barres ; continue pendant l'identification, panneau fermé. Au repos, NetworkManager s'en charge.
     Timer {
@@ -262,9 +182,10 @@ Singleton {
         return (wifiAttempt !== null && wifiAttempt.network === network) || isSigningIn(network);
     }
 
-    function connectWifi(network: var): void {
+    // Prépare le suivi d'une tentative Wi-Fi simple (ouverte, enregistrée ou WPA-PSK) sans jamais recevoir ni stocker de secret.
+    function _beginWifiAttempt(network: var): bool {
         if (!network)
-            return;
+            return false;
         abandonSignIn();
         abandonWifiAttempt();
         wifiFailure = null;
@@ -277,26 +198,18 @@ Singleton {
             secured: isPskPromptable(network),
             started: network.state === ConnectionState.Connecting
         };
-        network.connect();
+        return true;
+    }
+
+    function connectWifi(network: var): void {
+        if (_beginWifiAttempt(network))
+            network.connect();
     }
 
     // Clé transmise directement à NetworkManager sans être enregistrée dans l'état du service.
     function connectWifiWithPsk(network: var, psk: string): void {
-        if (!network)
-            return;
-        abandonSignIn();
-        abandonWifiAttempt();
-        wifiFailure = null;
-        if (signInFailure?.network === network)
-            signInFailure = null;
-        wifiAttempt = {
-            id: ++wifiAttemptId,
-            network: network,
-            name: network.name,
-            secured: isPskPromptable(network),
-            started: network.state === ConnectionState.Connecting
-        };
-        network.connectWithPsk(psk);
+        if (_beginWifiAttempt(network))
+            network.connectWithPsk(psk);
     }
 
     function abandonWifiAttempt(): void {
@@ -773,25 +686,66 @@ Singleton {
         }
     }
 
-    // Panneaux ouverts : le panneau réseau recherche les réseaux Wi-Fi et relit les détails filaires et Wi-Fi ; le
-    // panneau VPN fait relire Tailscale / ZeroTier toutes les 5 s (Poller.qml : ces services lisent celui-ci, pas l'inverse —
-    // pas de dépendance circulaire entre singletons, qui donnait des liaisons `undefined` au démarrage). Liste des panneaux
-    // ouverts plutôt qu'un booléen : deux barres avec un tray, ou une barre recréée, ne s'écrasent pas.
+    // --- Visibilité des panneaux ---
+    // Les vues (`NetworkPanel`, `VpnPanel`, `MonitorPanel`) déclarent uniquement leur état via `setPanelState` sans piloter
+    // directement les minuteries ni les sondes (`Network`, `Poller`, `Vpn`, `OpenConnect`). Liste par instance : plusieurs
+    // barres ou une vue recréée ne s'écrasent pas, et aucune dépendance circulaire entre singletons.
     property var openPanels: []
     readonly property bool networkPanelOpen: openPanels.some(p => p.kind === "network")
+    // Panneau réseau épinglé, pas un simple aperçu (Panel.qml, `pinned`) : vérification de connectivité et échecs montrés
+    // sans notification. (Ouvert, aperçu au survol compris : recherche des réseaux Wi-Fi et détails nmcli.)
+    readonly property bool networkPanelPinned: openPanels.some(p => p.kind === "network" && p.pinned)
     readonly property bool vpnPanelOpen: openPanels.some(p => p.kind === "vpn")
-    // Onglet affiché du panneau VPN (VpnPanel) : Tailscale et ZeroTier ne sont relus toutes les 5 s que sur le leur.
-    property string vpnTab: ""
+    readonly property bool monitorPanelOpen: openPanels.some(p => p.kind === "monitor")
+    readonly property bool trafficPanelOpen: networkPanelOpen || monitorPanelOpen
+    readonly property bool wifiDetailsPolling: networkPanelOpen && wifi !== null && wifiUsable
+    readonly property bool wiredDetailsPolling: networkPanelOpen && wiredDevices.length > 0
+    // Onglet affiché du panneau VPN ouvert (Poller, Vpn, OpenConnect) ; vide quand aucun panneau VPN n'est ouvert.
+    readonly property string vpnTab: {
+        for (let i = openPanels.length - 1; i >= 0; i--) {
+            if (openPanels[i].kind === "vpn")
+                return openPanels[i].tab;
+        }
+        return "";
+    }
     property string vpnPicked: ""   // onglet choisi à la main, gardé d'une ouverture à l'autre, sur toutes les barres
-    // Panneau réseau épinglé, pas un simple aperçu (Panel.qml, `pinned`) : vérification de connectivité ; échec entreprise montré
-    // sans notification. (Ouvert, aperçu au survol compris : recherche des réseaux Wi-Fi ; sans elle, Quickshell ne liste que
-    // les réseaux enregistrés à portée : aperçu vide, « searching… » ; liste remplie aussitôt depuis celle que NetworkManager
-    // garde.)
-    readonly property bool networkPanelPinned: openPanels.some(p => p.kind === "network" && p.panel.pinned === true)
 
-    function setPanelOpen(kind: string, panel: QtObject, open: bool): void {
+    function setPanelState(kind: string, panel: QtObject, state: var): void {
+        if (!panel)
+            return;
         const others = openPanels.filter(p => p.panel !== panel);
-        openPanels = open ? [...others, { kind: kind, panel: panel }] : others;
+        const open = Boolean(state?.open);
+        if (!open) {
+            if (others.length !== openPanels.length)
+                openPanels = others;
+            return;
+        }
+        const entry = {
+            kind: kind,
+            panel: panel,
+            pinned: state?.pinned !== undefined ? Boolean(state.pinned) : panel.pinned === true,
+            tab: typeof state?.tab === "string" ? state.tab : ""
+        };
+        const prev = openPanels.find(p => p.panel === panel);
+        if (prev && prev.kind === entry.kind && prev.pinned === entry.pinned && prev.tab === entry.tab)
+            return;
+        openPanels = [...others, entry];
+    }
+
+    // Compatibilité avec l'ancien appel à 3 arguments.
+    function setPanelOpen(kind: string, panel: QtObject, open: bool): void {
+        setPanelState(kind, panel, { open: open, pinned: panel?.pinned === true });
+    }
+
+    onNetworkPanelPinnedChanged: {
+        if (networkPanelPinned)
+            Qt.callLater(checkConnectivity);
+        else {
+            if (signInFailure && !signInFailure.notified)
+                notifySignInFailure(signInFailure);   // attendait derrière un autre formulaire, panneau refermé sans le montrer
+            if (wifiFailure && !wifiFailure.notified)
+                notifyWifiFailure(wifiFailure);
+        }
     }
 
     Binding {
@@ -843,7 +797,8 @@ Singleton {
     }
 
     Timer {
-        running: root.networkPanelOpen && root.wifi !== null && root.wifiUsable
+        id: wifiDetailsTimer
+        running: root.wifiDetailsPolling
         triggeredOnStart: true
         interval: root.detailsInterval
         repeat: true
@@ -925,7 +880,8 @@ Singleton {
     property var wiredDetails: ({})
 
     Timer {
-        running: root.networkPanelOpen && root.wiredDevices.length > 0
+        id: wiredDetailsTimer
+        running: root.wiredDetailsPolling
         triggeredOnStart: true
         interval: root.detailsInterval
         repeat: true

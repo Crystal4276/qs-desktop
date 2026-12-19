@@ -1,3 +1,5 @@
+//@ pragma IconTheme Papirus-Dark
+
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
@@ -5,6 +7,7 @@ import Quickshell.Io
 import Quickshell.Networking as NM
 import qs.services
 import qs.modules.bar
+import qs.modules.monitor
 import qs.config
 ShellRoot {
     id: root
@@ -12,7 +15,11 @@ ShellRoot {
     property QtObject firstPanel: QtObject { property bool pinned: false }
     property QtObject secondPanel: QtObject { property bool pinned: false }
     property NetworkPanel panel: null
+    property MonitorPanel monitorPanel: null
+    property VpnPanel vpnPanel: null
     Component { id: panelComponent; NetworkPanel {} }
+    Component { id: monitorComponent; MonitorPanel {} }
+    Component { id: vpnComponent; VpnPanel {} }
     Connections {
         target: Launch
         function onCommandsChanged() { root.closedBeforeLaunch = root.panel !== null && !root.panel.visible; }
@@ -82,6 +89,44 @@ ShellRoot {
             Network.setPanelOpen("network", root.firstPanel, count > 0);
             Network.setPanelOpen("network", root.secondPanel, count > 1);
         }
+        function setMonitorOpen(open: bool): void {
+            if (open) {
+                if (!root.monitorPanel)
+                    root.monitorPanel = monitorComponent.createObject(root);
+                if (!root.monitorPanel.visible)
+                    root.monitorPanel.toggle(anchor);
+            } else if (root.monitorPanel) {
+                root.monitorPanel.close();
+            }
+        }
+        function destroyMonitor(): void {
+            if (root.monitorPanel) {
+                root.monitorPanel.destroy();
+                root.monitorPanel = null;
+            }
+        }
+        function openVpnPanel(tab: string): void {
+            if (!root.vpnPanel)
+                root.vpnPanel = vpnComponent.createObject(root);
+            if (!root.vpnPanel.visible)
+                root.vpnPanel.toggle(anchor, Qt.LeftButton);
+            if (tab !== "")
+                root.vpnPanel.tab = tab;
+        }
+        function setVpnTab(tab: string): void {
+            if (root.vpnPanel)
+                root.vpnPanel.tab = tab;
+        }
+        function closeVpnPanel(): void {
+            if (root.vpnPanel && root.vpnPanel.visible)
+                root.vpnPanel.close();
+        }
+        function destroyVpnPanel(): void {
+            if (root.vpnPanel) {
+                root.vpnPanel.destroy();
+                root.vpnPanel = null;
+            }
+        }
         function snapshot(): string {
             const button = root.findPortal(card);
             return JSON.stringify({portal: Network.wifiCaptivePortal, limited: Network.wifiLimited,
@@ -89,7 +134,12 @@ ShellRoot {
                 buttonVisible: button !== null && button.visible, closedBeforeLaunch: root.closedBeforeLaunch,
                 scanner: Backend.wifi.scannerEnabled, primary: Network.primary, primaryWired: Network.primaryWired,
                 wiredLimited: Network.wiredLimited, details: Object.keys(Network.wiredDetails),
-                ipIface: Network.wiredDetails["test-ethernet"]?.ipIface ?? ""});
+                ipIface: Network.wiredDetails["test-ethernet"]?.ipIface ?? "",
+                networkPanelOpen: Network.networkPanelOpen, networkPanelPinned: Network.networkPanelPinned,
+                vpnPanelOpen: Network.vpnPanelOpen, vpnTab: Network.vpnTab,
+                monitorPanelOpen: Network.monitorPanelOpen, trafficPanelOpen: Network.trafficPanelOpen,
+                wifiDetailsPolling: Network.wifiDetailsPolling, wiredDetailsPolling: Network.wiredDetailsPolling,
+                openPanelsCount: Network.openPanels.length});
         }
         function openPanel(): void {
             root.panel = panelComponent.createObject(root);

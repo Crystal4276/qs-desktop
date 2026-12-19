@@ -44,10 +44,14 @@ Panel {
 
     readonly property var others: visible ? Network.wifiNetworks.filter(n => n !== Network.currentWifi) : []
 
+    function syncPanelState(): void {
+        Network.setPanelState("network", root, { open: visible, pinned: pinned });
+    }
+
     // Fermé : le formulaire et le mot de passe en cours de saisie sont vidés ; les tentatives et échecs restent suivis
     // par le service et sont retrouvés à la réouverture (épinglée) du panneau.
     onVisibleChanged: {
-        Network.setPanelOpen("network", root, visible);
+        syncPanelState();
         if (!visible) {
             passwordFor = null;
             passwordRefused = false;
@@ -55,14 +59,18 @@ Panel {
             failText = "";
         }
     }
-    onPinnedChanged: showPendingFailure()
+    onPinnedChanged: {
+        syncPanelState();
+        showPendingFailure();
+    }
     Component.onCompleted: {
+        syncPanelState();
         if (pinned)
             showPendingFailure();
     }
     Component.onDestruction: {
         password.text = "";
-        Network.setPanelOpen("network", root, false);
+        Network.setPanelState("network", root, { open: false, pinned: false });
     }
 
     function stateText(network): string {

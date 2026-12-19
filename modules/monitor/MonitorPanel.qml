@@ -183,6 +183,7 @@ FloatingWindow {
             return;
         samplingActive = visible;
         Monitor.users += samplingActive ? 1 : -1;
+        Network.setPanelState("monitor", root, { open: samplingActive });
         if (!samplingActive) Compositor.forgetMonitorWindow();
     }
     onVisibleChanged: syncSampling()
@@ -190,6 +191,7 @@ FloatingWindow {
     Component.onDestruction: {
         if (samplingActive)
             Monitor.users--;
+        Network.setPanelState("monitor", root, { open: false });
     }
 
     // Jauge : piste `surface0`, remplissage de la couleur du module, texte à droite.

@@ -31,6 +31,14 @@ QtObject {
     property string vpnPicked: ""
     property string vpnTab: ""
     property bool vpnPanelOpen: false
+    property bool networkPanelOpen: false
+    property bool networkPanelPinned: false
+    property bool monitorPanelOpen: false
+    property bool trafficPanelOpen: false
+    property bool trafficSampling: false
+    property bool wifiDetailsPolling: false
+    property bool wiredDetailsPolling: false
+    property var openPanels: []
     property var signInFailure: null
     property var wifiAttempt: null
     property var wifiFailure: null
@@ -43,9 +51,27 @@ QtObject {
     readonly property int historyLength: 48
     property string limitedText: "Limited connectivity"
 
+    function setPanelState(kind: string, panel: var, state: var): void {
+        if (!panel)
+            return;
+        const others = openPanels.filter(p => p.panel !== panel);
+        const open = Boolean(state?.open);
+        openPanels = open ? [...others, {
+            kind: kind,
+            panel: panel,
+            pinned: state?.pinned !== undefined ? Boolean(state.pinned) : panel.pinned === true,
+            tab: typeof state?.tab === "string" ? state.tab : ""
+        }] : others;
+        networkPanelOpen = openPanels.some(p => p.kind === "network");
+        networkPanelPinned = openPanels.some(p => p.kind === "network" && p.pinned);
+        vpnPanelOpen = openPanels.some(p => p.kind === "vpn");
+        monitorPanelOpen = openPanels.some(p => p.kind === "monitor");
+        trafficPanelOpen = networkPanelOpen || monitorPanelOpen;
+        const vpn = openPanels.slice().reverse().find(p => p.kind === "vpn");
+        vpnTab = vpn ? vpn.tab : "";
+    }
     function setPanelOpen(kind: string, panel: var, open: bool): void {
-        if (kind === "vpn")
-            vpnPanelOpen = open;
+        setPanelState(kind, panel, { open: open, pinned: panel?.pinned === true });
     }
     function wifiLevel(strength: real): int { return 0; }
     function format(bps: real): string { return "0 B/s"; }

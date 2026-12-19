@@ -10,9 +10,15 @@ Singleton {
     property string vpnTab: ""
     property string vpnPicked: ""
 
+    function setPanelState(kind: string, panel: var, state: var): void {
+        if (kind === "vpn") {
+            vpnPanelOpen = Boolean(state?.open);
+            vpnTab = vpnPanelOpen && typeof state?.tab === "string" ? state.tab : "";
+        }
+    }
+
     function setPanelOpen(kind: string, panel: var, open: bool): void {
-        if (kind === "vpn")
-            vpnPanelOpen = open;
+        setPanelState(kind, panel, { open: open, tab: vpnTab });
     }
 
     function splitTerse(line: string): var {

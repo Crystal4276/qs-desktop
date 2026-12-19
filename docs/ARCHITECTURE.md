@@ -269,7 +269,7 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `SystemStats` | CPU, mémoire (5 s) | `/proc` (`FileView`) |
 | `Gpu` | utilisation et température (5 s) | `nvidia-smi` ou sysfs (§ 7.16) |
 | `Monitor` | statistiques détaillées, panneau ouvert seulement | `/proc`, `/sys`, `nvidia-smi`, `df` |
-| `Network` | débit, connexions NetworkManager | `/proc/net`, `Quickshell.Networking`, `nmcli` (détails, création des profils Wi-Fi entreprise) |
+| `Network` | coordination NetworkManager, visibilité des panneaux, façade de débit | `NetworkTraffic` (`/proc/net`, débit sur temps écoulé, re-base propre), `Quickshell.Networking`, `nmcli` (détails, création des profils Wi-Fi entreprise) |
 | `Tailscale`, `ZeroTier` | onglets du panneau VPN | `tailscale`, `zerotier-cli` ; `Poller`, `CliRunner` |
 | `Vpn` | NordVPN | `nordvpn` (une seule file de commandes) |
 | `OpenConnect` | profils OpenConnect (onglet VPN du panneau VPN) | `openconnect --authenticate` sans droits, `pkexec` + outil root `openconnect-tunnel`, interface du tunnel (`Network`), `ip` |
@@ -475,11 +475,20 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
   Wi-Fi ou un câble connectés ; sous un VPN, la connexion qui le porte) : câble, ou glyphe Wi-Fi ; sans connexion, l'état du
   câble s'il est branché, sinon celui du Wi-Fi. L'accès limité est attribué à cette même connexion. Connexion limitée
   signalée (`Networking.connectivity`).
+- **Trafic et routes (`services/NetworkTraffic.qml`)** : composant non-singleton instancié par `Network` (un `FileView` par
+  fichier pour `/proc/net/route` et `/proc/net/dev`, aucun processus supplémentaire). Le débit est calculé sur le temps
+  réellement écoulé entre deux relevés et repart d'un premier échantillon sans pic après une interruption (veille, pause/reprise,
+  saut d'horloge, erreur de lecture), un changement d'interface active ou un rebouclage de compteurs.
+- **Visibilité centralisée des panneaux** : `NetworkPanel`, `VpnPanel` et `MonitorPanel` signalent uniquement leur état via
+  `Network.setPanelState(kind, panel, state)` (ouvert, épinglé, onglet VPN) et nettoient à la destruction ; `Network`, `Poller`,
+  `Vpn` et `OpenConnect` en dérivent leurs minuteries et sondes sans pilotage direct par les vues.
 - Panneau réseau (`NetworkPanel.qml`) : Ethernet (une carte par câble dès qu'un port existe, détails `nmcli`), puis Wi-Fi ; graphe
   du trafic sur la carte de la connexion principale seulement. Tailscale et ZeroTier : panneau VPN (§ 7.9).
 - Wi-Fi : `Quickshell.Networking` (interrupteur, réseaux, mot de passe, oubli ; recherche des réseaux dès
   l'aperçu au survol : sans elle, seuls les réseaux enregistrés à portée sont listés), réseau courant déplié, niveaux de
-  signal GNOME (20 / 40 / 50 / 80 %), glyphe animé dessiné en QML (`WifiIcon.qml`). Détails absents de l'API (bande, canal, débit,
+  signal GNOME (20 / 40 / 50 / 80 %), glyphe animé dessiné en QML (`WifiIcon.qml`). Les tentatives simples (`connectWifi` et
+  `connectWifiWithPsk`) partagent la même préparation interne (`_beginWifiAttempt`) sans jamais recevoir ni stocker de mot de
+  passe. Détails absents de l'API (bande, canal, débit,
   IPv4) : `nmcli`, toutes les 5 s panneau ouvert. Portail captif : bouton vers le navigateur par défaut ; sonde native relancée
   toutes les 10 s pendant un accès limité, même panneau fermé. Sonde et navigateur partagent une adresse HTTP ; configuration
   système reproductible et retour arrière : `docs/NETWORK.md`. Sondes désactivées : résultats périmés ignorés.

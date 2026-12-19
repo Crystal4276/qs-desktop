@@ -12,10 +12,14 @@ import shutil
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO / 'scripts') not in sys.path:
+    sys.path.insert(0, str(REPO / 'scripts'))
+from tests.bench import assert_clean_log, install_stubs, isolated_env, start_quickshell, stop_proc_group, unmount_portal_doc
 SETUP = REPO / 'scripts/network-setup.sh'
 CONF = Path('etc/NetworkManager/conf.d/90-qs-desktop-connectivity.conf')
 
@@ -660,6 +664,448 @@ def form_pending(ipc):
 PLACEHOLDERS = {'username': 'Username', 'password': 'Password', 'domain': 'Server domain'}
 
 
+def traffic_unit_test(work):
+    """Tests unitaires offscreen (sans compositeur) : NetworkTraffic.qml (temps réel écoulé, reprise propre après
+    interruption/changement d'interface/rebouclage/erreur FileView, routes par métrique, formatage) et façade Network.qml
+    (alias/signaux, préparation Wi-Fi mutualisée sans rétention de secret, agrégation de visibilité + Poller)."""
+    uwork = work / 'unit'
+    uwork.mkdir()
+    stage = uwork / 'shell'
+    for name in ('services', 'config'):
+        shutil.copytree(REPO / name, stage / name)
+    network = (stage / 'services/Network.qml').read_text().replace('Networking.', 'Backend.')
+    (stage / 'services/Network.qml').write_text(network)
+    traffic_src = (stage / 'services/NetworkTraffic.qml').read_text()
+    assert 'property bool active: true' in traffic_src
+    (stage / 'services/NetworkTraffic.qml').write_text(
+        traffic_src.replace('property bool active: true', 'property bool active: false', 1)
+    )
+    for name in ('Backend', 'FakeWifi', 'FakeProfile'):
+        shutil.copy2(REPO / f'scripts/tests/network/{name}.qml', stage / f'services/{name}.qml')
+    (stage / 'services/Launch.qml').write_text(
+        'pragma Singleton\nimport QtQuick\nQtObject { property var commands: []; function exec(args) { commands = commands.concat([args]); } }\n'
+    )
+
+    procdir = uwork / 'proc'
+    procdir.mkdir()
+    route_file = procdir / 'route'
+    dev_file = procdir / 'dev'
+
+    def write_proc(route_text, dev_text):
+        route_file.write_text(route_text)
+        dev_file.write_text(dev_text)
+
+    route_eth = (
+        'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n'
+        'wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n'
+        'tun0\t00000000\t00000000\t0001\t0\t0\t10\t00000080\t0\t0\t0\n'
+        'eth0\t00000000\t0100A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n'
+    )
+    def dev_text(eth_rx, eth_tx, wlan_rx=1000, wlan_tx=500):
+        return (
+            'Inter-|   Receive                                                |  Transmit\n'
+            ' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n'
+            '    lo: 100 1 0 0 0 0 0 0 100 1 0 0 0 0 0 0\n'
+            f'  eth0:{eth_rx} 10 0 0 0 0 0 0 {eth_tx} 10 0 0 0 0 0 0\n'
+            f' wlan0: {wlan_rx} 5 0 0 0 0 0 0 {wlan_tx} 5 0 0 0 0 0 0\n'
+        )
+    write_proc(route_eth, dev_text(100000000000, 200000000000))
+
+    (stage / 'shell.qml').write_text(f'''import QtQuick
+import Quickshell
+import Quickshell.Io
+import Quickshell.Networking as NM
+import qs.services
+
+ShellRoot {{
+    id: root
+
+    property int ifaceNamesChanges: 0
+    property int pollerOpened: 0
+    property int pollerClosed: 0
+
+    Connections {{
+        target: Network
+        function onInterfaceNamesChanged() {{ root.ifaceNamesChanges++; }}
+    }}
+
+    Poller {{
+        id: tsPoller
+        tab: "tailscale"
+        active: false
+        onPanelOpened: root.pollerOpened++
+        onPanelClosed: root.pollerClosed++
+    }}
+
+    NetworkTraffic {{
+        id: unitTraffic
+        active: false
+    }}
+
+    NetworkTraffic {{
+        id: fileTraffic
+        routePath: {json.dumps(str(route_file))}
+        devPath: {json.dumps(str(dev_file))}
+        interval: 60000
+        active: true
+    }}
+
+    QtObject {{ id: netA; property bool pinned: false }}
+    QtObject {{ id: netB; property bool pinned: true }}
+    QtObject {{ id: monA }}
+    QtObject {{ id: vpnA }}
+
+    function assertEq(actual, expected, label): void {{
+        const a = JSON.stringify(actual), e = JSON.stringify(expected);
+        if (a !== e)
+            throw new Error(label + ": expected " + e + ", got " + a);
+    }}
+
+    function assertNear(actual, expected, eps, label): void {{
+        if (!Number.isFinite(actual) || Math.abs(actual - expected) > eps)
+            throw new Error(label + ": expected " + expected + " +/- " + eps + ", got " + actual);
+    }}
+
+    IpcHandler {{
+        target: "unit"
+
+        function runPure(): string {{
+            const routeEth = {json.dumps(route_eth)};
+            const routeWifi = "Iface\\tDestination\\tGateway\\tFlags\\tRefCnt\\tUse\\tMetric\\tMask\\n"
+                + "wlan0\\t00000000\\t0101A8C0\\t0003\\t0\\t0\\t200\\t00000000\\n";
+            const routeNone = "Iface\\tDestination\\tGateway\\tFlags\\tRefCnt\\tUse\\tMetric\\tMask\\n";
+            const mkDev = (erx, etx, wrx, wtx) =>
+                "Inter-| Receive | Transmit\\n"
+                + " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\\n"
+                + "    lo: 10 1 0 0 0 0 0 0 10 1 0 0 0 0 0 0\\n"
+                + "  eth0:" + erx + " 1 0 0 0 0 0 0 " + etx + " 1 0 0 0 0 0 0\\n"
+                + " wlan0: " + wrx + " 1 0 0 0 0 0 0 " + wtx + " 1 0 0 0 0 0 0\\n";
+
+            // 1. Premier échantillon : base propre, débit 0, historique vide, route triée par métrique (/1 ignorée).
+            unitTraffic.applySample(routeEth, mkDev(100000000000, 50000000000, 1000, 500), 10000);
+            root.assertEq(unitTraffic.interfaceName, "eth0", "lowest metric default route");
+            root.assertEq(unitTraffic.defaultRoutes, ["eth0", "wlan0"], "metric sorted routes without /1");
+            root.assertEq(unitTraffic.interfaceNames, "lo eth0 wlan0", "interface names");
+            root.assertEq(unitTraffic.downBytesPerSecond, 0, "first sample down");
+            root.assertEq(unitTraffic.upBytesPerSecond, 0, "first sample up");
+            root.assertEq(unitTraffic.history.length, 0, "first sample empty history");
+
+            // 2. Débit constant (10 000 B/s down, 2 500 B/s up) sur intervalles 1 s, 2 s, 0.5 s, 2.5 s -> même taux !
+            let rx = 100000000000, tx = 50000000000, t = 10000;
+            for (const dt of [1000, 2000, 500, 2500]) {{
+                t += dt;
+                rx += 10000 * (dt / 1000);
+                tx += 2500 * (dt / 1000);
+                unitTraffic.applySample(routeEth, mkDev(rx, tx, 1000, 500), t);
+                root.assertNear(unitTraffic.downBytesPerSecond, 10000, 1e-6, "down rate dt=" + dt);
+                root.assertNear(unitTraffic.upBytesPerSecond, 2500, 1e-6, "up rate dt=" + dt);
+            }}
+            root.assertEq(unitTraffic.history.length, 4, "4 valid samples in history");
+
+            // 3. Interruption longue (> maxElapsed = 10 000 ms) : re-base sans pic (débit 0, historique non pollué).
+            t += 15000;
+            rx += 9000000;
+            tx += 4000000;
+            unitTraffic.applySample(routeEth, mkDev(rx, tx, 1000, 500), t);
+            root.assertEq(unitTraffic.downBytesPerSecond, 0, "re-base after long gap down");
+            root.assertEq(unitTraffic.upBytesPerSecond, 0, "re-base after long gap up");
+            root.assertEq(unitTraffic.history.length, 4, "no spike pushed on long gap");
+            // Relevé suivant : calcul exact sur la nouvelle base.
+            t += 2000;
+            rx += 8000;
+            tx += 4000;
+            unitTraffic.applySample(routeEth, mkDev(rx, tx, 1000, 500), t);
+            root.assertNear(unitTraffic.downBytesPerSecond, 4000, 1e-6, "post-gap down");
+            root.assertNear(unitTraffic.upBytesPerSecond, 2000, 1e-6, "post-gap up");
+            root.assertEq(unitTraffic.history.length, 5, "history resumes after re-base");
+
+            // 4. Horloge qui recule (dt < 0) ou stagne (dt == 0) : re-base sans pic.
+            rx += 50000;
+            unitTraffic.applySample(routeEth, mkDev(rx, tx, 1000, 500), t - 500);
+            root.assertEq(unitTraffic.downBytesPerSecond, 0, "backward clock down");
+            root.assertEq(unitTraffic.history.length, 5, "no spike on backward clock");
+            rx += 50000;
+            unitTraffic.applySample(routeEth, mkDev(rx, tx, 1000, 500), t - 500);
+            root.assertEq(unitTraffic.downBytesPerSecond, 0, "zero dt down");
+            root.assertEq(unitTraffic.history.length, 5, "no spike on zero dt");
+            t = t + 500;
+            rx += 6000;
+            tx += 1000;
+            unitTraffic.applySample(routeEth, mkDev(rx, tx, 1000, 500), t);
+            root.assertNear(unitTraffic.downBytesPerSecond, 6000, 1e-6, "post-clock-jump down");
+
+            // 5. Rebouclage / réinitialisation de compteurs (rx < prevRx puis tx < prevTx) : re-base sans pic.
+            const histBeforeReset = unitTraffic.history.length;
+            t += 1000;
+            rx = 100;
+            unitTraffic.applySample(routeEth, mkDev(rx, tx, 1000, 500), t);
+            root.assertEq(unitTraffic.downBytesPerSecond, 0, "rx counter reset down");
+            root.assertEq(unitTraffic.upBytesPerSecond, 0, "rx counter reset up");
+            root.assertEq(unitTraffic.history.length, histBeforeReset, "no spike on rx reset");
+            t += 1000;
+            rx += 3000;
+            tx = 50;
+            unitTraffic.applySample(routeEth, mkDev(rx, tx, 1000, 500), t);
+            root.assertEq(unitTraffic.downBytesPerSecond, 0, "tx counter reset down");
+            root.assertEq(unitTraffic.upBytesPerSecond, 0, "tx counter reset up");
+            root.assertEq(unitTraffic.history.length, histBeforeReset, "no spike on tx reset");
+            t += 1000;
+            rx += 5000;
+            tx += 2000;
+            unitTraffic.applySample(routeEth, mkDev(rx, tx, 1000, 500), t);
+            root.assertNear(unitTraffic.downBytesPerSecond, 5000, 1e-6, "post-reset down");
+            root.assertNear(unitTraffic.upBytesPerSecond, 2000, 1e-6, "post-reset up");
+
+            // 6. Interruption supérieure à la fenêtre de 2 min : historique périmé vidé et re-base propre.
+            t += unitTraffic.historyLength * unitTraffic.interval + 5000;
+            rx += 999999;
+            unitTraffic.applySample(routeEth, mkDev(rx, tx, 1000, 500), t);
+            root.assertEq(unitTraffic.downBytesPerSecond, 0, "post-suspend down");
+            root.assertEq(unitTraffic.history.length, 0, "stale history cleared after >2 min gap");
+
+            // 7. Changement d'interface active (eth0 -> wlan0 -> aucune -> wlan0) : historique remis à zéro, premier échantillon = base.
+            t += 1000;
+            rx += 12000;
+            unitTraffic.applySample(routeEth, mkDev(rx, tx, 20000, 4000), t);
+            root.assertEq(unitTraffic.history.length, 1, "1 sample on eth0");
+            t += 1000;
+            unitTraffic.applySample(routeWifi, mkDev(rx, tx, 900000, 300000), t);
+            root.assertEq(unitTraffic.interfaceName, "wlan0", "switched to wlan0");
+            root.assertEq(unitTraffic.downBytesPerSecond, 0, "interface switch down = 0");
+            root.assertEq(unitTraffic.upBytesPerSecond, 0, "interface switch up = 0");
+            root.assertEq(unitTraffic.history.length, 0, "interface switch clears history");
+            t += 2000;
+            unitTraffic.applySample(routeWifi, mkDev(rx, tx, 920000, 306000), t);
+            root.assertNear(unitTraffic.downBytesPerSecond, 10000, 1e-6, "wlan0 down");
+            root.assertNear(unitTraffic.upBytesPerSecond, 3000, 1e-6, "wlan0 up");
+            root.assertEq(unitTraffic.history.length, 1, "wlan0 history started");
+            t += 1000;
+            unitTraffic.applySample(routeNone, mkDev(rx, tx, 930000, 307000), t);
+            root.assertEq(unitTraffic.interfaceName, "", "no route clears interfaceName");
+            root.assertEq(unitTraffic.downBytesPerSecond, 0, "no route down = 0");
+            root.assertEq(unitTraffic.history.length, 0, "no route clears history");
+
+            // 8. Plafond d'historique à 48 échantillons.
+            let wrx = 1000, wtx = 500;
+            for (let i = 0; i < 60; i++) {{
+                t += 1000;
+                wrx += 1000;
+                wtx += 500;
+                unitTraffic.applySample(routeWifi, mkDev(rx, tx, wrx, wtx), t);
+            }}
+            root.assertEq(unitTraffic.history.length, 48, "history capped at 48");
+
+            // 9. Formatage des débits (bornes 3 chiffres significatifs et valeurs invalides).
+            root.assertEq(Network.format(0), " 0.00B/s", "format 0");
+            root.assertEq(Network.format(9.994), " 9.99B/s", "format 9.994");
+            root.assertEq(Network.format(9.996), " 10.0B/s", "format 9.996");
+            root.assertEq(Network.format(99.94), " 99.9B/s", "format 99.94");
+            root.assertEq(Network.format(99.96), "  100B/s", "format 99.96");
+            root.assertEq(Network.format(999.4), "  999B/s", "format 999.4");
+            root.assertEq(Network.format(999.5), "1.00kB/s", "format 999.5");
+            root.assertEq(Network.format(4320000), "4.32MB/s", "format 4.32MB/s");
+            root.assertEq(Network.format(-50), " 0.00B/s", "format negative");
+            root.assertEq(Network.format(NaN), " 0.00B/s", "format NaN");
+
+            // 10. Signal interfaceNamesChanged relayé par l'alias Network.interfaceNames.
+            const beforeSig = root.ifaceNamesChanges;
+            Network.interfaceNames = "lo eth0 openconnect0";
+            root.assertEq(root.ifaceNamesChanges, beforeSig + 1, "interfaceNamesChanged forwarded");
+
+            // 11. Mutualisation des tentatives Wi-Fi simples sans aucune rétention de mot de passe.
+            Backend.calls = [];
+            Network.connectWifiWithPsk(Backend.personal, "ultra-secret-psk-999");
+            const attemptPsk = Network.wifiAttempt;
+            root.assertEq(attemptPsk.name, "Home", "psk attempt tracked");
+            root.assertEq(Object.keys(attemptPsk).sort(), ["id", "name", "network", "secured", "started"], "no secret key in psk attempt");
+            if (JSON.stringify({{ id: attemptPsk.id, name: attemptPsk.name, secured: attemptPsk.secured, started: attemptPsk.started }}).includes("ultra-secret"))
+                throw new Error("secret leaked in attempt");
+            root.assertEq(Backend.calls[Backend.calls.length - 1], ["psk", "ultra-secret-psk-999"], "psk forwarded directly");
+            // Deuxième tentative simple (réseau ouvert) : abandonne la précédente, même structure propre.
+            Network.connectWifi(Backend.openNet);
+            const attemptOpen = Network.wifiAttempt;
+            root.assertEq(attemptOpen.name, "Cafe", "open attempt replaced psk attempt");
+            root.assertEq(Object.keys(attemptOpen).sort(), ["id", "name", "network", "secured", "started"], "shared attempt shape");
+            root.assertEq(attemptOpen.secured, false, "open network not secured");
+            root.assertEq(Backend.calls[Backend.calls.length - 1], ["connect", ""], "connect forwarded directly");
+            Network.abandonWifiAttempt();
+            root.assertEq(Network.wifiAttempt, null, "attempt cleared");
+
+            // 12. Visibilité centralisée des panneaux + Poller (aucune vue ne pilote directement une minuterie).
+            Backend.wired = true;
+            root.assertEq(Network.openPanels.length, 0, "no panels open initially");
+            root.assertEq(Network.networkPanelOpen, false, "network closed");
+            root.assertEq(Network.monitorPanelOpen, false, "monitor closed");
+            root.assertEq(Network.trafficPanelOpen, false, "traffic panel closed");
+            root.assertEq(Network.wifiDetailsPolling, false, "wifi details timer stopped");
+            root.assertEq(Network.wiredDetailsPolling, false, "wired details timer stopped");
+            root.assertEq(Backend.wifi.scannerEnabled, false, "scanner off");
+            root.assertEq(tsPoller.fast, false, "poller slow initially");
+            root.assertEq(tsPoller.interval, 60000, "poller interval 60s");
+
+            // Ouverture croisée NetworkPanel (aperçu) + MonitorPanel.
+            Network.setPanelState("network", netA, {{ open: true, pinned: false }});
+            Network.setPanelState("monitor", monA, {{ open: true }});
+            root.assertEq(Network.networkPanelOpen, true, "network open");
+            root.assertEq(Network.networkPanelPinned, false, "preview not pinned");
+            root.assertEq(Network.monitorPanelOpen, true, "monitor open");
+            root.assertEq(Network.trafficPanelOpen, true, "trafficPanelOpen with both");
+            root.assertEq(Backend.wifi.scannerEnabled, true, "scanner on while network panel open");
+            root.assertEq(Network.wifiDetailsPolling, true, "wifi details timer active");
+            root.assertEq(Network.wiredDetailsPolling, true, "wired details timer active");
+
+            // Épinglage direct de netA + deuxième panneau netB.
+            Network.setPanelState("network", netA, {{ open: true, pinned: true }});
+            root.assertEq(Network.networkPanelPinned, true, "pinned updated via setPanelState");
+            Network.setPanelOpen("network", netB, true);
+            root.assertEq(Network.openPanels.length, 3, "3 open panels tracked");
+
+            // Fermeture de netA seul : netB maintient scanner/timers actifs.
+            Network.setPanelState("network", netA, {{ open: false, pinned: false }});
+            root.assertEq(Network.networkPanelOpen, true, "second network panel keeps timers on");
+            root.assertEq(Network.networkPanelPinned, true, "netB still pinned");
+
+            // Fermeture de netB : scanner/timers réseau s'arrêtent, monitorPanelOpen et trafficPanelOpen restent actifs.
+            Network.setPanelOpen("network", netB, false);
+            root.assertEq(Network.networkPanelOpen, false, "all network panels closed");
+            root.assertEq(Network.networkPanelPinned, false, "unpinned");
+            root.assertEq(Backend.wifi.scannerEnabled, false, "scanner off");
+            root.assertEq(Network.wifiDetailsPolling, false, "wifi details timer stopped");
+            root.assertEq(Network.wiredDetailsPolling, false, "wired details timer stopped");
+            root.assertEq(Network.monitorPanelOpen, true, "monitor still open");
+            root.assertEq(Network.trafficPanelOpen, true, "trafficPanelOpen still true via monitor");
+
+            // Panneau VPN : onglet atomique + bascule Poller 5 s / 60 s.
+            Network.setPanelState("vpn", vpnA, {{ open: true, tab: "tailscale" }});
+            root.assertEq(Network.vpnPanelOpen, true, "vpn open");
+            root.assertEq(Network.vpnTab, "tailscale", "vpn tab atomic");
+            root.assertEq(tsPoller.fast, true, "poller fast on tailscale tab");
+            root.assertEq(tsPoller.interval, 5000, "poller interval 5s");
+            root.assertEq(root.pollerOpened, 1, "pollerOpened once");
+
+            Network.setPanelState("vpn", vpnA, {{ open: true, tab: "vpn" }});
+            root.assertEq(Network.vpnPanelOpen, true, "vpn stays open on tab switch");
+            root.assertEq(Network.vpnTab, "vpn", "vpn tab switched");
+            root.assertEq(tsPoller.fast, false, "tailscale poller back to slow");
+            root.assertEq(root.pollerOpened, 1, "no duplicate panelOpened on tab switch");
+
+            Network.setPanelState("vpn", vpnA, {{ open: false, tab: "" }});
+            Network.setPanelState("monitor", monA, {{ open: false }});
+            root.assertEq(Network.vpnPanelOpen, false, "vpn closed");
+            root.assertEq(Network.vpnTab, "", "vpnTab cleared on close");
+            root.assertEq(root.pollerClosed, 1, "pollerClosed once");
+            root.assertEq(Network.monitorPanelOpen, false, "monitor closed");
+            root.assertEq(Network.trafficPanelOpen, false, "all traffic panels closed");
+            root.assertEq(Network.openPanels.length, 0, "openPanels empty");
+
+            return "OK";
+        }}
+
+        function fileState(): string {{
+            return JSON.stringify({{
+                active: fileTraffic.active,
+                iface: fileTraffic.interfaceName,
+                routes: fileTraffic.defaultRoutes,
+                ifaces: fileTraffic.interfaceNames,
+                down: fileTraffic.downBytesPerSecond,
+                up: fileTraffic.upBytesPerSecond,
+                historyLen: fileTraffic.history.length
+            }});
+        }}
+        function filePoll(): void {{ fileTraffic.poll(); }}
+        function fileSetActive(on: bool): void {{ fileTraffic.active = on; }}
+    }}
+}}
+''')
+
+    bindir = install_stubs(uwork / 'bin', names=('nordvpn', 'systemctl', 'brightnessctl', 'notify-send', 'nmcli'))
+    env, runtime = isolated_env(uwork, bindir=bindir, extra={'QT_QPA_PLATFORM': 'offscreen'})
+    log = uwork / 'unit.log'
+    proc = None
+    try:
+        proc, pid = start_quickshell(stage, env, log, ipc_target='unit', bus_file=uwork / 'bus-addr')
+
+        def ipc(method, *args):
+            return run('qs', 'ipc', '--pid', str(pid), 'call', 'unit', method, *args, env=env)
+
+        assert ipc('runPure') == 'OK'
+
+        # Vérification réelle via FileView : premier échantillon -> mesure réelle -> pause/reprise (re-base 0 sans pic) -> erreur FileView.
+        def fstate():
+            return json.loads(ipc('fileState'))
+
+        for _ in range(40):
+            if fstate()['iface'] == 'eth0':
+                break
+            time.sleep(0.05)
+        s0 = fstate()
+        assert s0['iface'] == 'eth0' and s0['down'] == 0 and s0['up'] == 0 and s0['historyLen'] == 0, s0
+
+        time.sleep(0.25)
+        write_proc(route_eth, dev_text(100000050000, 200000010000))
+        ipc('filePoll')
+        for _ in range(40):
+            if fstate()['historyLen'] == 1:
+                break
+            time.sleep(0.02)
+        s1 = fstate()
+        assert s1['historyLen'] == 1 and s1['down'] > 0 and s1['up'] > 0, s1
+
+        # Pause (active=false) pendant que les compteurs bondissent massivement, puis reprise (active=true) -> re-base 0 sans pic.
+        ipc('fileSetActive', 'false')
+        s_paused = fstate()
+        assert not s_paused['active'] and s_paused['down'] == 0 and s_paused['up'] == 0, s_paused
+        time.sleep(0.15)
+        write_proc(route_eth, dev_text(100999999999, 200999999999))
+        ipc('fileSetActive', 'true')
+        time.sleep(0.15)
+        s_resumed = fstate()
+        assert s_resumed['active'] and s_resumed['down'] == 0 and s_resumed['up'] == 0 and s_resumed['historyLen'] == 1, s_resumed
+
+        # Relevé suivant après reprise : débit propre depuis la nouvelle base.
+        time.sleep(0.2)
+        write_proc(route_eth, dev_text(101000019999, 201000004999))
+        ipc('filePoll')
+        for _ in range(40):
+            if fstate()['historyLen'] == 2:
+                break
+            time.sleep(0.02)
+        s2 = fstate()
+        assert s2['historyLen'] == 2 and 1000 <= s2['down'] <= 500000 and s2['up'] > 0, s2
+
+        # Erreur de lecture FileView (dev absent puis recréé avec saut massif) -> re-base propre sans avertissement ni pic.
+        dev_file.unlink()
+        ipc('filePoll')
+        time.sleep(0.1)
+        s_err = fstate()
+        assert s_err['down'] == 0 and s_err['up'] == 0 and s_err['historyLen'] == 2, s_err
+        write_proc(route_eth, dev_text(102000000000, 202000000000))
+        ipc('filePoll')
+        time.sleep(0.15)
+        s_rec = fstate()
+        assert s_rec['down'] == 0 and s_rec['up'] == 0 and s_rec['historyLen'] == 2, s_rec
+
+        # Erreur de lecture sur /proc/net/route seul -> re-base sans effacer interfaceName, puis reprise propre.
+        route_file.unlink()
+        ipc('filePoll')
+        time.sleep(0.1)
+        s_rerr = fstate()
+        assert s_rerr['iface'] == 'eth0' and s_rerr['down'] == 0 and s_rerr['up'] == 0 and s_rerr['historyLen'] == 2, s_rerr
+        write_proc(route_eth, dev_text(103000000000, 203000000000))
+        ipc('filePoll')
+        time.sleep(0.15)
+        s_rrec = fstate()
+        assert s_rrec['iface'] == 'eth0' and s_rrec['down'] == 0 and s_rrec['up'] == 0 and s_rrec['historyLen'] == 2, s_rrec
+
+        assert_clean_log(log)
+        print('PASS unit (offscreen): NetworkTraffic elapsed-time rates, pause/resume/gap/clock/iface/reset/FileView re-base, '
+              'format/cap, shared simple Wi-Fi setup without secret retention, centralized panel visibility & Poller')
+    finally:
+        if proc is not None:
+            stop_proc_group(proc)
+        unmount_portal_doc(runtime)
+
+
 def qml_test(work):
     stage = work / 'shell'
     # Actual code, with only the native backend and external effects substituted.
@@ -673,15 +1119,100 @@ def qml_test(work):
     network = network.replace('signInRequest.connecting ? 90000 : 60000', 'signInRequest.connecting ? 6000 : 2500')
     assert 'signInRequest.connecting ? 6000 : 2500' in network, 'sign-in watchdog not shortened'
     assert 'interval: 100\n' in network, 'portal timer not shortened'
-    network = network.replace('running: true\n        repeat: true\n        triggeredOnStart: true',
-                              'running: false\n        repeat: true\n        triggeredOnStart: false', 1)
     (stage / 'services/Network.qml').write_text(network)
+    traffic = (stage / 'services/NetworkTraffic.qml').read_text()
+    assert 'property bool active: true' in traffic, 'NetworkTraffic.active not found'
+    (stage / 'services/NetworkTraffic.qml').write_text(
+        traffic.replace('property bool active: true', 'property bool active: false', 1)
+    )
     for name in ('Backend', 'FakeWifi', 'FakeProfile'):
         shutil.copy2(REPO / f'scripts/tests/network/{name}.qml', stage / f'services/{name}.qml')
+    # Mocks inertes pour MonitorPanel et VpnPanel dans ce banc (aucune action NordVPN / processus externe).
+    for name in ('Vpn.qml', 'OpenConnect.qml', 'NmVpn.qml'):
+        shutil.copy2(REPO / f'scripts/tests/bar/{name}', stage / f'services/{name}')
+    (stage / 'services/Monitor.qml').write_text('''pragma Singleton
+import QtQuick
+QtObject {
+    property int users: 0
+    readonly property bool active: users > 0
+    property int cpuTotal: 0
+    property var cores: []
+    property int cpuTemperature: -1
+    property real memTotal: 1
+    property real memUsed: 0
+    property real swapTotal: 0
+    property real swapUsed: 0
+    property var gpu: null
+    property var disks: []
+    property var processes: []
+    property var applications: []
+    property string stopError: ""
+    property string me: "test"
+    function stopProcess(k: string, f: bool): void {}
+    function stopApplication(id: string, f: bool, c: var): void {}
+}
+''')
+    (stage / 'services/Tailscale.qml').write_text('''pragma Singleton
+import QtQuick
+QtObject {
+    property bool installed: true
+    property bool running: true
+    property bool busy: false
+    property bool canAct: true
+    property bool loggingIn: false
+    property string authUrl: ""
+    property string state: "Running"
+    property var health: []
+    property var self: ({ name: "host", ip: "100.64.0.1", dns: "host.ts.net" })
+    property string tailnet: "example.ts.net"
+    property var exitNode: null
+    property string error: ""
+    property int onlineCount: 0
+    property bool acceptDns: true
+    property bool acceptRoutes: false
+    property bool shieldsUp: false
+    property bool allowLanAccess: false
+    property var exitNodes: []
+    property var devices: []
+    function osIcon(os: string): string { return "computer"; }
+    function osName(os: string): string { return "Linux"; }
+    function setRunning(v: bool): void {}
+    function setExitNode(id: string): void {}
+    function setOption(flag: string, on: bool): void {}
+    function login(): void {}
+    function refresh(): void {}
+}
+''')
+    (stage / 'services/ZeroTier.qml').write_text('''pragma Singleton
+import QtQuick
+QtObject {
+    property bool available: true
+    property bool authorized: true
+    property bool present: true
+    property int connectedCount: 0
+    property bool busy: false
+    property string error: ""
+    property var info: ({ address: "deadbeef01", online: true })
+    property var networks: []
+    property var interfaces: []
+    property bool tokenMissing: false
+    property bool readOnce: true
+    property bool serviceReady: true
+    function statusText(s: string): string { return s; }
+    function join(id: string): bool { return false; }
+    function leave(id: string): void {}
+    function setOption(id: string, k: string, on: bool): void {}
+    function clearErrors(): void {}
+}
+''')
     shutil.copy2(REPO / 'scripts/tests/network/shell.qml', stage / 'shell.qml')
     (stage / 'services/Launch.qml').write_text('pragma Singleton\nimport QtQuick\nQtObject { property var commands: []; function exec(args) { commands = commands.concat([args]); } }\n')
     bindir = work / 'bin'
     bindir.mkdir()
+    for tool in ('nordvpn', 'tailscale', 'zerotier-cli', 'openconnect', 'systemctl'):
+        stub = bindir / tool
+        stub.write_text('#!/bin/sh\nexit 1\n')
+        stub.chmod(0o755)
     # `nmcli connection …` : arguments enregistrés (séparés par \x1f) ; `add` lent (0,3 s), sortie traduite, échec si
     # l'identifiant est « bogus ».
     nmcli_log = work / 'nmcli.log'
@@ -802,6 +1333,55 @@ echo "Connexion « Campus » ajoutée avec succès."
             before = snap()['checks']; time.sleep(0.32)
             assert 2 <= snap()['checks'] - before <= 4, 'one timer across multiple panels'
             form_test(ipc, nmcli_log, notify_log, work)
+            # Visibilité croisée réelle : NetworkPanel (aperçu -> épinglage direct) + MonitorPanel + VpnPanel + destruction propre.
+            ipc('closePanel'); ipc('destroyPanel'); time.sleep(0.05)
+            config(connectivity=4, wifiEnabled=True, wired=True)
+            s = snap()
+            assert not s['networkPanelOpen'] and not s['monitorPanelOpen'] and not s['vpnPanelOpen'] and s['openPanelsCount'] == 0, s
+            assert not s['scanner'] and not s['wifiDetailsPolling'] and not s['wiredDetailsPolling'], s
+            ipc('setMonitorOpen', 'true'); time.sleep(0.08)
+            s = snap()
+            assert s['monitorPanelOpen'] and s['trafficPanelOpen'] and not s['networkPanelOpen'], s
+            assert not s['scanner'] and not s['wifiDetailsPolling'] and not s['wiredDetailsPolling'], s
+            # NetworkPanel en aperçu puis épinglage direct (sans fermer) pendant que MonitorPanel est ouvert.
+            ipc('openPanel'); ipc('closePanel'); time.sleep(0.05)
+            before = snap()['checks']
+            ipc('previewPanel'); time.sleep(0.08)
+            s = snap()
+            assert s['networkPanelOpen'] and not s['networkPanelPinned'] and s['monitorPanelOpen'] and s['trafficPanelOpen'], s
+            assert s['scanner'] and s['wifiDetailsPolling'] and s['wiredDetailsPolling'], s
+            assert s['checks'] == before, s
+            ipc('reopenPanel'); time.sleep(0.08)   # transition directe aperçu -> épinglage
+            s = snap()
+            assert s['networkPanelOpen'] and s['networkPanelPinned'] and s['checks'] > before, s
+            # Fermer NetworkPanel pendant que MonitorPanel reste ouvert : minuteries réseau arrêtées, monitorPanelOpen conservé.
+            ipc('closePanel'); ipc('destroyPanel'); time.sleep(0.05)
+            s = snap()
+            assert not s['networkPanelOpen'] and not s['networkPanelPinned'] and not s['scanner'], s
+            assert not s['wifiDetailsPolling'] and not s['wiredDetailsPolling'], s
+            assert s['monitorPanelOpen'] and s['trafficPanelOpen'], s
+            # Fermer MonitorPanel puis ouvrir/détruire sans fuite.
+            ipc('setMonitorOpen', 'false'); time.sleep(0.05)
+            s = snap()
+            assert not s['monitorPanelOpen'] and not s['trafficPanelOpen'] and s['openPanelsCount'] == 0, s
+            ipc('setMonitorOpen', 'true'); time.sleep(0.05)
+            ipc('destroyMonitor'); time.sleep(0.05)
+            s = snap()
+            assert not s['monitorPanelOpen'] and s['openPanelsCount'] == 0, s
+            # VpnPanel réel : ouverture, changement d'onglet, fermeture et destruction sans fuite.
+            ipc('openVpnPanel', 'tailscale'); time.sleep(0.08)
+            s = snap()
+            assert s['vpnPanelOpen'] and s['vpnTab'] == 'tailscale', s
+            ipc('setVpnTab', 'zerotier'); time.sleep(0.05)
+            s = snap()
+            assert s['vpnPanelOpen'] and s['vpnTab'] == 'zerotier', s
+            ipc('closeVpnPanel'); time.sleep(0.05)
+            s = snap()
+            assert not s['vpnPanelOpen'] and s['vpnTab'] == '' and s['openPanelsCount'] == 0, s
+            ipc('openVpnPanel', 'tailscale'); time.sleep(0.08)
+            ipc('destroyVpnPanel'); time.sleep(0.05)
+            s = snap()
+            assert not s['vpnPanelOpen'] and s['vpnTab'] == '' and s['openPanelsCount'] == 0, s
             config(wifiEnabled=False)
             assert not snap()['portal']
             before = snap()['checks']; time.sleep(0.25)
@@ -826,6 +1406,7 @@ if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--setup-only', action='store_true')
+    parser.add_argument('--unit-only', action='store_true')
     parser.add_argument('--keep', type=Path, help='Keep logs and capture in this new directory')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qs-network-test-') as tmp:
@@ -833,6 +1414,9 @@ if __name__ == '__main__':
         installation_test(work)
         concurrent_installation_test(work)
         try:
-            if not args.setup_only: qml_test(work)
+            if not args.setup_only:
+                traffic_unit_test(work)
+                if not args.unit_only:
+                    qml_test(work)
         finally:
             if args.keep: shutil.copytree(work, args.keep, symlinks=True)

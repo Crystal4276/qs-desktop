@@ -27,6 +27,10 @@ Panel {
     // Recherche des pays NordVPN : focus à l'ouverture sur son onglet, et en y passant.
     initialFocus: vpn.item?.searchInput ?? frameItem
 
+    function syncPanelState(): void {
+        Network.setPanelState("vpn", root, { open: visible, tab: visible ? current : "" });
+    }
+
     onVisibleChanged: {
         // Onglet choisi à la main (Network.vpnPicked : le même pour toutes les barres), sinon le premier VPN actif.
         if (visible) {
@@ -35,18 +39,16 @@ Panel {
             tab = (tabs.find(t => t.key === Network.vpnPicked) ?? tabs.find(t => active[t.key]) ?? tabs[0])?.key ?? "";
         }
         ready = visible;
-        if (visible)
-            Network.vpnTab = current;
-        Network.setPanelOpen("vpn", root, visible);
+        syncPanelState();
     }
     onCurrentChanged: {
-        if (!visible)
+        if (!visible || !ready)
             return;
-        Network.vpnTab = current;
+        syncPanelState();
         // La vue quittée emporte le focus : recherche NordVPN, sinon le cadre (Échap, flèches).
         Qt.callLater(() => root.visible && (vpn.item?.searchInput ?? frameItem)?.forceActiveFocus());
     }
-    Component.onDestruction: Network.setPanelOpen("vpn", root, false)
+    Component.onDestruction: Network.setPanelState("vpn", root, { open: false, tab: "" })
 
     // Plus aucun service (NordVPN figé, ZeroTier arrêté…) panneau ouvert : fermé, son icône n'est plus là.
     onTabsChanged: if (visible && tabs.length === 0) close()
