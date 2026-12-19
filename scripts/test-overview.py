@@ -5,7 +5,7 @@ Fenêtres GTK factices, clavier et pointeur virtuels : Super seul / Super+W, rec
 centre), clic sur une fenêtre, clic sur le vide d'un espace, Tab, Échap ; captures dans le dossier donné.
 Usage : scripts/test-overview.py [sway|hyprland] [dossier des captures]
 Dépendances : sway ou hyprland, quickshell, dbus, grim, python-pywayland, python-gobject + gtk3, xkbcommon (`xkbcli`)."""
-import importlib, json, os, shutil, subprocess, sys, tempfile, time
+import importlib, json, os, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -57,7 +57,7 @@ try:
         until(sock.exists)
         env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))   # les deux : Quickshell.I3 lit I3SOCK d'abord
         c = lambda *a: run("swaymsg", *a, env=env)
-        c("exec", f"echo $WAYLAND_DISPLAY > {work}/wayland")
+        c("exec", f"echo $WAYLAND_DISPLAY > {shlex.quote(str(work / 'wayland'))}")
         env["WAYLAND_DISPLAY"] = until(lambda: (work / "wayland").read_text().strip())
         outs = sorted(o["name"] for o in json.loads(c("-r", "-t", "get_outputs")))
         for name, mode, scale, pos in zip(outs, ["3840x2160", "3440x1440", "3840x2160"], [1.5, 1, 1.5], ["500 0", "3060 0", "6500 0"]):
@@ -115,7 +115,7 @@ try:
         f.write(keymap); f.flush()
         keyboard.keymap(1, f.fileno(), len(keymap))
         display.roundtrip()
-    codes = {"esc": 1, "tab": 15, "enter": 28, " ": 57, "super": 125}
+    codes = {"esc": 1, "tab": 15, "enter": 28, "shift": 42, " ": 57, "super": 125}
     for i, ch in enumerate("1234567890"):
         codes[ch] = 2 + i
     for row, start in (("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)):
@@ -135,7 +135,13 @@ try:
             time.sleep(hold)
         for n in names:
             key(n)
-        press("super", False); keyboard.modifiers(0, 0, 0, 0); display.roundtrip(); time.sleep(.6)
+        press("super", False); keyboard.modifiers(0, 0, 0, 0); display.roundtrip(); time.sleep(.8)
+    def fast_super_tap(hold=0.01, wait=0.6):
+        keyboard.key(ms(), codes["super"], 1); keyboard.modifiers(MOD4, 0, 0, 0); display.roundtrip()
+        time.sleep(hold)
+        keyboard.key(ms(), codes["super"], 0); keyboard.modifiers(0, 0, 0, 0); display.roundtrip()
+        if wait:
+            time.sleep(wait)
     def move(dx):
         pointer.motion(ms(), dx, 0); pointer.frame(); display.roundtrip(); time.sleep(.3)
 
@@ -145,22 +151,24 @@ try:
     ipc = lambda *a: run("qs", "ipc", "--pid", pid, "call", *a, env=env)
     until(lambda: set(json.loads(ipc("outputs", "blocks"))) == set(outs), 20)   # garde-fou : l'instance voit le banc
     time.sleep(1.5)
-    # Liaisons réelles des dotfiles, visant l'instance du banc ; Super+W lié comme le lanceur.
-    toggle = f"qs ipc --pid {pid} call overview toggle"
+    # Liaisons réelles chargées directement depuis les dotfiles du dépôt, visant l'instance du banc.
+    assert pid.isdigit(), f"pid inattendu: {pid!r}"
     if kind == "sway":
-        tap = str(copy / "scripts/super-tap.sh")
-        c(f"bindsym --no-repeat Super_L exec {tap} down")
-        c(f"bindsym --release Super_L exec {tap} up 300 {toggle}")
+        super_lines = [line.strip() for line in (copy / "dotfiles/sway/config").read_text().splitlines()
+                       if line.strip().startswith("bindsym ") and "Super_L" in line]
+        assert len(super_lines) == 2, f"liaisons Super_L inattendues dans dotfiles/sway/config : {super_lines}"
+        for line in super_lines:
+            c(line)
         c("bindsym Mod4+w exec true")
         layout = {o["name"]: o["rect"] for o in json.loads(c("-r", "-t", "get_outputs"))}
     else:
+        bench_ipc = work / "bench-ipc.sh"
+        bench_ipc.write_text(f'#!/bin/sh\n[ "${{1:-}}" = "overview" ] || exit 0\nexec qs ipc --pid {pid} call "$@"\n')
+        bench_ipc.chmod(0o755)
         c("eval", (
-            'local armed, timer = false, nil; '
-            'hl.bind("SUPER_L", function() armed = true; if timer then timer:set_enabled(false) end; '
-            'timer = hl.timer(function() armed = false; timer = nil end, { timeout = 300, type = "oneshot" }) end, { non_consuming = true }); '
-            f'hl.bind("SUPER + SUPER_L", function() if timer then timer:set_enabled(false); timer = nil end; '
-            f'if armed then armed = false; hl.dispatch(hl.dsp.exec_cmd("{toggle}")) end end, {{ release = true }}); '
-            'hl.bind("SUPER + W", hl.dsp.exec_cmd("true"))'
+            f'package.loaded["lua/programs"] = {{ ipc = {json.dumps(shlex.quote(str(bench_ipc)))}, '
+            'desktop = "true", chromium = "true", terminal = "true", fileManager = "true" }; '
+            f'dofile({json.dumps(str(copy / "dotfiles/hypr/lua/binds.lua"))})'
         ))
         layout = {m["name"]: {"x": m["x"], "y": m["y"], "width": round(m["width"] / m["scale"]), "height": round(m["height"] / m["scale"])}
                   for m in json.loads(c("monitors", "-j"))}
@@ -311,8 +319,29 @@ try:
     check("Super maintenu vue ouverte : reste ouverte", is_open())
     super_combo()
     check("Super court à nouveau : vue fermée", not is_open())
+    fast_super_tap(hold=0.01, wait=0.6)
+    check("Super appui très court (10 ms) : vue ouverte", is_open())
+    fast_super_tap(hold=0.01, wait=0.6)
+    check("Super appui très court (10 ms) : vue fermée", not is_open())
+    fast_super_tap(hold=0.01, wait=0.04)
+    fast_super_tap(hold=0.01, wait=0.6)
+    check("double appui rapide Super (10 ms + 40 ms + 10 ms) : ouverte puis refermée sans perte", not is_open())
     super_combo("w")
     check("Super+W : vue pas ouverte", not is_open())
+    super_combo("z")
+    check("Super+Z (touche non liée) : vue pas ouverte", not is_open())
+    # Super+W puis aussitôt Shift+Super_L (Shift relâché avant Super_L) : ne doit pas ouvrir.
+    keyboard.key(ms(), codes["super"], 1); keyboard.modifiers(MOD4, 0, 0, 0); display.roundtrip()
+    time.sleep(0.01); keyboard.key(ms(), codes["w"], 1); display.roundtrip()
+    time.sleep(0.01); keyboard.key(ms(), codes["w"], 0); display.roundtrip()
+    time.sleep(0.01); keyboard.key(ms(), codes["super"], 0); keyboard.modifiers(0, 0, 0, 0); display.roundtrip()
+    time.sleep(0.03)
+    keyboard.key(ms(), codes["shift"], 1); keyboard.modifiers(1, 0, 0, 0); display.roundtrip()
+    time.sleep(0.01); keyboard.key(ms(), codes["super"], 1); keyboard.modifiers(MOD4 | 1, 0, 0, 0); display.roundtrip()
+    time.sleep(0.02); keyboard.key(ms(), codes["shift"], 0); keyboard.modifiers(MOD4, 0, 0, 0); display.roundtrip()
+    time.sleep(0.02); keyboard.key(ms(), codes["super"], 0); keyboard.modifiers(0, 0, 0, 0); display.roundtrip()
+    time.sleep(0.6)
+    check("Super+W puis Shift+Super_L (Shift relâché avant Super) : vue pas ouverte", not is_open())
 
     # Recherche, survol d'un espace vide (ne doit pas effacer le résultat), puis Entrée : focus, espace affiché, pointeur au centre.
     ipc("overview", "open"); time.sleep(.8)

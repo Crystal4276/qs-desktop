@@ -13,15 +13,18 @@ et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de 
 ## Vue d'ensemble : appui court uniquement sur Super (≤ 300 ms) (2026-12-19)
 
 - Ta demande : ne déclencher la vue d'ensemble (`overview toggle`) que sur un appui court intentionnel de `Super`, pour qu'un appui prolongé suivi d'un relâchement sans raccourci (hésitation) n'ouvre pas la vue.
-- Implémentation (zéro démon, zéro paquet supplémentaire, parité Hyprland + Sway) :
-  - `dotfiles/hypr/lua/binds.lua` : `hl.bind("SUPER_L", …, { non_consuming = true })` arme un `hl.timer` ponctuel natif de `300 ms` (`superTapMs`) ; `SUPER + SUPER_L` (`release = true`) n'appelle `overview toggle` que si le relâchement intervient avant expiration.
-  - `scripts/super-tap.sh` + `dotfiles/sway/config` : `bindsym --no-repeat Super_L` horodate l'appui via `/proc/uptime` (POSIX `sh` pur, zéro sous-processus externe) dans `$XDG_RUNTIME_DIR/qs-desktop.<session>.super`, et `bindsym --release Super_L` ne lance `$ipc overview toggle` que si l'écart est `≤ 300 ms`.
-  - `docs/ARCHITECTURE.md` (§ 7.3b) et `deps/README.md` mis à jour ; `scripts/test-overview.py` étendu (appui long > 300 ms fermé et ouvert, appui court après appui long, `Super+W`).
+- Revue de code indépendante en boucle (`code-reviewer` + `security-auditor`, contexte frais) :
+  - **Passe 1** : 1 bloquant (course asynchrone `down`/`up` et double-appui sur le fichier d'état de `scripts/super-tap.sh`), 5 importants (3 durcissements `super-tap.sh` reproduits : octal `08`, injection `-c` sur `exec`, suivi de symlink ; allocation `hl.timer` à chaque appui `SUPER_L` + réveil inutile sous Hyprland ; liaisons dupliquées dans `test-overview.py` au lieu de charger les vrais dotfiles), 3 mineurs → résolus à la racine par simplification native (règle 6) :
+    - **Sway** : suppression complète de `scripts/super-tap.sh` et de tout fichier d'état ; `dotfiles/sway/config` passe à `bindsym --no-repeat Super_L nop overview-super-down` / `--release Super_L nop overview-super-up`, reçus en FIFO sur l'`I3IpcListener` déjà connecté de `services/Compositor.qml` (`"binding"` → signal `swayBinding`), filtrés par un unique `Timer` statique `300 ms` dans `modules/overview/Overview.qml` (zéro fork, zéro fichier d'état, zéro course, annulation immédiate sur tout autre raccourci).
+    - **Hyprland** (`dotfiles/hypr/lua/binds.lua`) : horloge monotone `/proc/uptime` parsée en entiers (`(%d+)%.(%d%d)`, indépendante de `LC_NUMERIC`), zéro `hl.timer` créé par appui, zéro réveil inutile après `Super+<touche>`.
+    - **Tests** (`scripts/test-overview.py`) : chargement direct des vraies lignes `Super_L` de `dotfiles/sway/config` et du vrai `dotfiles/hypr/lua/binds.lua` (`dofile` + wrapper IPC validé `pid.isdigit()`/`shlex.quote`), ajout des cas appui très court (10 ms), double appui rapide (10 ms + 40 ms + 10 ms), `Super+Z` non lié, `Super+W` suivi aussitôt de `Shift+Super_L`.
+    - `docs/ARCHITECTURE.md` (§ 7.3b) et `deps/README.md` mis à jour.
 - Vérifié :
-  - `luac -p dotfiles/hypr/lua/binds.lua`, `sh -n scripts/super-tap.sh`, `hyprctl configerrors` vide, liaisons `SUPER_L` actives dans la session Hyprland réelle ;
-  - `python3 scripts/test-overview.py sway` (**82/82 PASS**) et `python3 scripts/test-overview.py hyprland` (**89/89 PASS**) ;
-  - bureau réel vivant (`scripts/desktop.sh pid`, zéro écran virtuel ni banc résiduel).
-- À tester à la main : ressenti du seuil `300 ms` au quotidien (ajustable via `superTapMs` dans `binds.lua` et le paramètre de `super-tap.sh` dans `dotfiles/sway/config`).
+  - `luac -p dotfiles/hypr/lua/binds.lua`, `hyprctl configerrors` vide, liaisons `SUPER_L` actives dans la session Hyprland réelle ;
+  - `python3 scripts/test-overview.py sway` (**87/87 PASS**, 0 nouvel avertissement QML) ;
+  - vrai `dotfiles/hypr/lua/binds.lua` sous `LC_NUMERIC=fr_FR.UTF-8` sur Hyprland imbriqué (**9/9 PASS** : 100 ms, 10 ms, double appui rapide, 450 ms, 750 ms, court après long, `Super+W`, `Super+Z`, `Super+W` + `Shift+Super_L`) ;
+  - bureau réel rechargé à chaud au même PID (`2107072`), 0 avertissement QML, 3 écrans intacts.
+- À tester à la main : ressenti du seuil `300 ms` au quotidien (ajustable via `superTapMs` dans `binds.lua` et `swaySuperTap.interval` dans `Overview.qml`).
 
 ## Multiroom : bascule automatique AirPlay ↔ Multiroom ↔ local (Spotify Connect) (2026-12-18)
 

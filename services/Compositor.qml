@@ -193,6 +193,9 @@ Singleton {
     // Sway : fenêtre ouverte, fermée, déplacée, plein écran, ou espace changé d'écran (Windows relit l'arbre, vue ouverte).
     signal windowEvent
 
+    // Sway : commande d'un raccourci déclenché (événement IPC « binding », FIFO ; utilisé par Overview pour l'appui court Super).
+    signal swayBinding(string command)
+
     // Placement des espaces (docs/ARCHITECTURE.md § 3.2), en une seule commande :
     //   moves : [{ number, output }]  espaces existants à déplacer ;
     //   show  : [{ number, output }]  espace à afficher sur chaque sortie (créé s'il n'existe pas) ;
@@ -666,10 +669,16 @@ Singleton {
         // Abonnements posés après le chargement : I3IpcListener se connecte dès qu'ils sont posés, puis recrée sa connexion après le
         // chargement (« I3 event socket disconnected »). Vide à ce moment-là, il ne se connecte qu'une fois (Quickshell 0.3.2).
         property bool loaded: false
-        subscriptions: root.isSway && loaded ? ["window", "workspace"] : []
+        subscriptions: root.isSway && loaded ? ["window", "workspace", "binding"] : []
         Component.onCompleted: Qt.callLater(() => i3Listener.loaded = true)
 
         onIpcEvent: event => {
+            if (event.type === "binding") {
+                const data = JSON.parse(event.data);
+                if (data.change === "run")
+                    root.swayBinding(data.binding?.command ?? "");
+                return;
+            }
             // Changement de titre (fréquent : navigateur) : utile seulement si une activation est attendue, pas analysé sinon ; de focus
             // (à chaque fenêtre survolée) : aucun usage.
             if (event.type === "window" && !root.watchTitles && Date.now() > root.monitorPlacementDeadline && Date.now() > root.activationDeadline && /^\s*\{\s*"change"\s*:\s*"(title|focus)"/.test(event.data))

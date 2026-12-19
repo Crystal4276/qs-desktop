@@ -33,23 +33,26 @@ hl.bind(mod .. " + E", hl.dsp.exec_cmd(prog.fileManager))
 hl.bind(mod .. " + RETURN", hl.dsp.exec_cmd(prog.terminal))
 hl.bind(mod .. " + W", ipc("launcher toggle"))
 -- Vue d'ensemble des fenêtres : appui court sur Super relâché seul (≤ 300 ms ; Super+touche ne l'ouvre pas).
+-- Horloge monotone /proc/uptime : aucun hl.timer créé par appui, aucun réveil inutile après Super+touche.
 local superTapMs = 300
-local superTapArmed, superTapTimer = false, nil
+local superTapDown = nil
+local function uptimeMs()
+   local f = io.open("/proc/uptime", "r")
+   if not f then return nil end
+   local line = f:read("*l")
+   f:close()
+   if not line then return nil end
+   local sec, cs = line:match("^(%d+)%.(%d%d)")
+   return sec and (tonumber(sec) * 1000 + tonumber(cs) * 10) or nil
+end
 hl.bind("SUPER_L", function()
-   superTapArmed = true
-   if superTapTimer then superTapTimer:set_enabled(false) end
-   superTapTimer = hl.timer(function()
-      superTapArmed = false
-      superTapTimer = nil
-   end, { timeout = superTapMs, type = "oneshot" })
+   superTapDown = uptimeMs()
 end, { non_consuming = true })
 hl.bind(mod .. " + SUPER_L", function()
-   if superTapTimer then
-      superTapTimer:set_enabled(false)
-      superTapTimer = nil
-   end
-   if superTapArmed then
-      superTapArmed = false
+   local down = superTapDown
+   superTapDown = nil
+   local now = down and uptimeMs()
+   if now and now >= down and (now - down) <= superTapMs then
       hl.dispatch(ipc("overview toggle"))
    end
 end, { release = true })
