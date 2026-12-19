@@ -129,8 +129,10 @@ try:
         display.roundtrip(); time.sleep(.05)
     def key(name):
         press(name, True); press(name, False)
-    def super_combo(*names):
+    def super_combo(*names, hold=0):
         press("super", True); keyboard.modifiers(MOD4, 0, 0, 0); display.roundtrip()
+        if hold:
+            time.sleep(hold)
         for n in names:
             key(n)
         press("super", False); keyboard.modifiers(0, 0, 0, 0); display.roundtrip(); time.sleep(.6)
@@ -146,10 +148,20 @@ try:
     # Liaisons réelles des dotfiles, visant l'instance du banc ; Super+W lié comme le lanceur.
     toggle = f"qs ipc --pid {pid} call overview toggle"
     if kind == "sway":
-        c(f"bindsym --release Super_L exec {toggle}"); c("bindsym Mod4+w exec true")
+        tap = str(copy / "scripts/super-tap.sh")
+        c(f"bindsym --no-repeat Super_L exec {tap} down")
+        c(f"bindsym --release Super_L exec {tap} up 300 {toggle}")
+        c("bindsym Mod4+w exec true")
         layout = {o["name"]: o["rect"] for o in json.loads(c("-r", "-t", "get_outputs"))}
     else:
-        c("eval", f'hl.bind("SUPER + SUPER_L", hl.dsp.exec_cmd("{toggle}"), {{ release = true }}); hl.bind("SUPER + W", hl.dsp.exec_cmd("true"))')
+        c("eval", (
+            'local armed, timer = false, nil; '
+            'hl.bind("SUPER_L", function() armed = true; if timer then timer:set_enabled(false) end; '
+            'timer = hl.timer(function() armed = false; timer = nil end, { timeout = 300, type = "oneshot" }) end, { non_consuming = true }); '
+            f'hl.bind("SUPER + SUPER_L", function() if timer then timer:set_enabled(false); timer = nil end; '
+            f'if armed then armed = false; hl.dispatch(hl.dsp.exec_cmd("{toggle}")) end end, {{ release = true }}); '
+            'hl.bind("SUPER + W", hl.dsp.exec_cmd("true"))'
+        ))
         layout = {m["name"]: {"x": m["x"], "y": m["y"], "width": round(m["width"] / m["scale"]), "height": round(m["height"] / m["scale"])}
                   for m in json.loads(c("monitors", "-j"))}
     # Disposition qui ne commence pas forcément en 0 (Sway : écran de gauche décalé, comme un écran éteint à gauche).
@@ -291,6 +303,14 @@ try:
               f"cols={open_data['columns']} headerY={open_data['headerY']} ws={[(n, by_ws[n]['x'], by_ws[n]['y'], by_ws[n]['width'], by_ws[n]['height']) for n in range(1, 10)]}")
     super_combo()
     check("Super à nouveau : vue fermée", not is_open())
+    super_combo(hold=.45)
+    check("Super maintenu > 300 ms puis relâché seul : vue pas ouverte", not is_open())
+    super_combo()
+    check("Super court après appui long : vue ouverte", is_open())
+    super_combo(hold=.45)
+    check("Super maintenu vue ouverte : reste ouverte", is_open())
+    super_combo()
+    check("Super court à nouveau : vue fermée", not is_open())
     super_combo("w")
     check("Super+W : vue pas ouverte", not is_open())
 

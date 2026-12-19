@@ -10,6 +10,19 @@
 Écran courant seulement. Historique figé : phases 0 à 10 dans `docs/archive/PROGRESS.md`, maintenance du 2026-11-05 au 2026-11-09
 et phases 11-12 dans `docs/archive/PROGRESS-11-12.md` (à n'ouvrir qu'en cas de besoin).
 
+## Vue d'ensemble : appui court uniquement sur Super (≤ 300 ms) (2026-12-19)
+
+- Ta demande : ne déclencher la vue d'ensemble (`overview toggle`) que sur un appui court intentionnel de `Super`, pour qu'un appui prolongé suivi d'un relâchement sans raccourci (hésitation) n'ouvre pas la vue.
+- Implémentation (zéro démon, zéro paquet supplémentaire, parité Hyprland + Sway) :
+  - `dotfiles/hypr/lua/binds.lua` : `hl.bind("SUPER_L", …, { non_consuming = true })` arme un `hl.timer` ponctuel natif de `300 ms` (`superTapMs`) ; `SUPER + SUPER_L` (`release = true`) n'appelle `overview toggle` que si le relâchement intervient avant expiration.
+  - `scripts/super-tap.sh` + `dotfiles/sway/config` : `bindsym --no-repeat Super_L` horodate l'appui via `/proc/uptime` (POSIX `sh` pur, zéro sous-processus externe) dans `$XDG_RUNTIME_DIR/qs-desktop.<session>.super`, et `bindsym --release Super_L` ne lance `$ipc overview toggle` que si l'écart est `≤ 300 ms`.
+  - `docs/ARCHITECTURE.md` (§ 7.3b) et `deps/README.md` mis à jour ; `scripts/test-overview.py` étendu (appui long > 300 ms fermé et ouvert, appui court après appui long, `Super+W`).
+- Vérifié :
+  - `luac -p dotfiles/hypr/lua/binds.lua`, `sh -n scripts/super-tap.sh`, `hyprctl configerrors` vide, liaisons `SUPER_L` actives dans la session Hyprland réelle ;
+  - `python3 scripts/test-overview.py sway` (**82/82 PASS**) et `python3 scripts/test-overview.py hyprland` (**89/89 PASS**) ;
+  - bureau réel vivant (`scripts/desktop.sh pid`, zéro écran virtuel ni banc résiduel).
+- À tester à la main : ressenti du seuil `300 ms` au quotidien (ajustable via `superTapMs` dans `binds.lua` et le paramètre de `super-tap.sh` dans `dotfiles/sway/config`).
+
 ## Multiroom : bascule automatique AirPlay ↔ Multiroom ↔ local (Spotify Connect) (2026-12-18)
 
 - Ta demande : quand AirPlay démarre sur l'iPhone, le poste bascule automatiquement sa sortie en `Multiroom` (même depuis le casque) ; quand on repasse sur une sortie locale (`SMSL`, casque…), AirPlay se coupe aussitôt (Salon silencieux) et, uniquement si Spotify est déjà ouvert sur le poste et en cours de lecture sur un autre appareil, la lecture Spotify est transférée en local via l'API Web Spotify (OAuth PKCE).

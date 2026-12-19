@@ -32,8 +32,27 @@ hl.bind(mod .. " + C", hl.dsp.exec_cmd(prog.chromium .. " https://claude.ai"))
 hl.bind(mod .. " + E", hl.dsp.exec_cmd(prog.fileManager))
 hl.bind(mod .. " + RETURN", hl.dsp.exec_cmd(prog.terminal))
 hl.bind(mod .. " + W", ipc("launcher toggle"))
--- Vue d'ensemble des fenêtres : Super relâché seul (Super+touche ne l'ouvre pas).
-hl.bind(mod .. " + SUPER_L", ipc("overview toggle"), { release = true })
+-- Vue d'ensemble des fenêtres : appui court sur Super relâché seul (≤ 300 ms ; Super+touche ne l'ouvre pas).
+local superTapMs = 300
+local superTapArmed, superTapTimer = false, nil
+hl.bind("SUPER_L", function()
+   superTapArmed = true
+   if superTapTimer then superTapTimer:set_enabled(false) end
+   superTapTimer = hl.timer(function()
+      superTapArmed = false
+      superTapTimer = nil
+   end, { timeout = superTapMs, type = "oneshot" })
+end, { non_consuming = true })
+hl.bind(mod .. " + SUPER_L", function()
+   if superTapTimer then
+      superTapTimer:set_enabled(false)
+      superTapTimer = nil
+   end
+   if superTapArmed then
+      superTapArmed = false
+      hl.dispatch(ipc("overview toggle"))
+   end
+end, { release = true })
 
 -- VPN : connexion au dernier pays utilisé, déconnexion.
 hl.bind(mod .. " + U", ipc('vpn connect ""'))

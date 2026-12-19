@@ -22,8 +22,9 @@
     # Apps
     bindsym $mod+Return exec $term
     bindsym $mod+w exec $ipc launcher toggle
-    # Vue d'ensemble des fenêtres : Super relâché seul (Super+touche ne l'ouvre pas)
-    bindsym --release Super_L exec $ipc overview toggle
+    # Vue d'ensemble des fenêtres : appui court sur Super relâché seul (≤ 300 ms ; Super+touche ne l'ouvre pas)
+    bindsym --no-repeat Super_L exec $qs/scripts/super-tap.sh down
+    bindsym --release Super_L exec $qs/scripts/super-tap.sh up 300 $ipc overview toggle
     bindsym $mod+a exec $qs/scripts/chromium-launch.sh chromium
     bindsym $mod+c exec $qs/scripts/chromium-launch.sh chromium https://claude.ai
     bindsym $mod+x exec geany

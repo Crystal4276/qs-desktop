@@ -102,6 +102,7 @@ Les applications personnelles lancées au démarrage (Steam, Spotify, Thunderbir
 | Vérification des espaces Hyprland | complète le modèle natif lors d’une course au démarrage | `hyprctl` (`hyprland`), `timeout` (`coreutils`, déjà requis) |
 | `scripts/spotify-launch.sh [arguments…]` | lancement commun de Spotify sous Sway / Hyprland, priorité au client direct | `spotify` (AUR) ou `spotify-launcher` (dépôts officiels, `deps/apps.txt`) |
 | `scripts/ipc.sh <cible> <fonction> …` | `qs ipc call` vers le bureau de la session (raccourcis) | `qs` |
+| `scripts/super-tap.sh down\|up <ms> …` | filtre d'appui court sur `Super_L` sous Sway (horloge monotone `/proc/uptime`, sans dépendance externe) | `sh` |
 | `scripts/greeter.sh [shell]` | écran de connexion : Sway minimal puis Quickshell (lancé par greetd) | `sway`, `swaymsg`, `qs` |
 | `scripts/greeter-session.sh` | session choisie : shell de connexion puis `Exec` ; X11 par `startx` | `sh`, `startx` (`xorg-xinit`, sessions X11) |
 | `scripts/greeter-setup.sh [--dry-run] install\|enable\|uninstall` | mise en place système de l'écran de connexion | `sudo`, `git`, `tar`, `install` / `cmp` (`coreutils`, `diffutils`), `systemctl`, `getent`, `setfacl` (`acl`, paquet de base) |

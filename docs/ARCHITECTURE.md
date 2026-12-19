@@ -384,8 +384,9 @@ Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `ag
 
 Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/superpowers/specs/2026-12-11-overview-design.md`).
 
-- **Super relâché seul** ouvre et ferme (Sway : `bindsym --release Super_L` ; Hyprland : `SUPER + SUPER_L`, `release = true`) ;
-  Super+touche ne l'ouvre pas. Échap ou clic à côté des miniatures : fermeture. Rien pendant le verrouillage ; les autres popups se
+- **Appui court sur Super relâché seul (≤ 300 ms)** ouvre et ferme (Hyprland : `hl.timer` natif sur `SUPER_L` + `SUPER + SUPER_L`,
+  `release = true` ; Sway : `bindsym --no-repeat Super_L` / `--release Super_L` via `scripts/super-tap.sh`) ; un appui prolongé
+  relâché seul (hésitation sur un raccourci) ou Super+touche ne l'ouvre pas. Échap ou clic à côté des miniatures : fermeture. Rien pendant le verrouillage ; les autres popups se
   ferment (`OverlayPopup`). IPC `overview toggle|open|close|isOpen|rects` (`rects` : géométrie, pour le test).
 - Plein écran sur l'écran focalisé, barres comprises (couche Overlay, `ExclusionMode.Ignore`) : fond d'écran flouté sous un voile
   (comme le verrouillage), recherche en haut, une colonne par écran dans l'ordre physique, en-têtes de position calculés
