@@ -39,16 +39,7 @@ Item {
     onActiveChanged: if (active) wallpaper = liveWallpaper
     onLiveWallpaperChanged: if (active) wallpaper = liveWallpaper
     // Surface couverte par l'image : l'écran, ou tous les écrans (panorama, recadré comme WallpaperView), en px logiques.
-    readonly property var bounds: {
-        const all = wallpaper?.kind === "panorama" ? Compositor.outputs : [workspace.output];
-        const left = Math.min(...all.map(o => o.x)), top = Math.min(...all.map(o => o.y));
-        return {
-            x: left,
-            y: top,
-            width: Math.max(...all.map(o => o.x + o.width)) - left,
-            height: Math.max(...all.map(o => o.y + o.height)) - top
-        };
-    }
+    readonly property var bounds: Compositor.boundsFor(wallpaper?.kind === "panorama" ? Compositor.outputs : [workspace.output])
 
     signal emptyClicked
     signal emptyHovered(point at)

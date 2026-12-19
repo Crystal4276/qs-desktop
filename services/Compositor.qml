@@ -224,6 +224,30 @@ Singleton {
         return outputs.find(o => o.name === name) ?? null;
     }
 
+    // Rectangle englobant une liste de sorties en px logiques : { x, y, width, height } (vide ou invalide → tout à 0).
+    function boundsFor(outputs: var): var {
+        let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+        if (outputs && typeof outputs.length === "number") {
+            for (let i = 0; i < outputs.length; i++) {
+                const o = outputs[i];
+                if (!o || !Number.isFinite(o.x) || !Number.isFinite(o.y)
+                        || !Number.isFinite(o.width) || !Number.isFinite(o.height)
+                        || o.width <= 0 || o.height <= 0)
+                    continue;
+                if (o.x < left)
+                    left = o.x;
+                if (o.y < top)
+                    top = o.y;
+                if (o.x + o.width > right)
+                    right = o.x + o.width;
+                if (o.y + o.height > bottom)
+                    bottom = o.y + o.height;
+            }
+        }
+        return Number.isFinite(left) ? { x: left, y: top, width: right - left, height: bottom - top }
+            : { x: 0, y: 0, width: 0, height: 0 };
+    }
+
     // Création d'un espace (événement du compositeur) : numéro et sortie où il est né.
     signal workspaceCreated(int number, string output)
 

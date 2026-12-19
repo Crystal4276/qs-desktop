@@ -113,16 +113,7 @@ Item {
         visible: root.isPanorama
         clip: true
 
-        readonly property var bounds: {
-            const all = Compositor.outputs;
-            const left = Math.min(...all.map(o => o.x)), top = Math.min(...all.map(o => o.y));
-            return {
-                x: left,
-                y: top,
-                width: Math.max(...all.map(o => o.x + o.width)) - left,
-                height: Math.max(...all.map(o => o.y + o.height)) - top
-            };
-        }
+        readonly property var bounds: Compositor.boundsFor(Compositor.outputs)
         readonly property var b: bounds
         // Panorama mesuré par le service (le précédent tant que le nouveau n'est pas mesuré) et taille de son fichier.
         readonly property string source: root.isPanorama && b.height > 0 ? Wallpapers.panorama.source : ""

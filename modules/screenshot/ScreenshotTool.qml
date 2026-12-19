@@ -323,12 +323,11 @@ LazyLoader {
                     // (prise implicite de Wayland) même au-dessus d'un autre, une zone peut donc passer de l'un à l'autre.
                     function clampToDesktop(p: point): point {
                         const names = Quickshell.screens.map(q => q.name);
-                        const outs = Compositor.outputs.filter(o => names.includes(o.name));
-                        if (outs.length === 0)
+                        const bounds = Compositor.boundsFor(Compositor.outputs.filter(o => names.includes(o.name)));
+                        if (bounds.width <= 0 || bounds.height <= 0)
                             return p;
-                        const x1 = Math.min(...outs.map(o => o.x)), y1 = Math.min(...outs.map(o => o.y));
-                        const x2 = Math.max(...outs.map(o => o.x + o.width)), y2 = Math.max(...outs.map(o => o.y + o.height));
-                        return Qt.point(Math.max(x1, Math.min(p.x, x2)), Math.max(y1, Math.min(p.y, y2)));
+                        return Qt.point(Math.max(bounds.x, Math.min(p.x, bounds.x + bounds.width)),
+                            Math.max(bounds.y, Math.min(p.y, bounds.y + bounds.height)));
                     }
 
                     // Mode zone : près d'un bord d'écran (Theme.screenshot.snap), le point s'y colle. Le pointeur n'est plus
