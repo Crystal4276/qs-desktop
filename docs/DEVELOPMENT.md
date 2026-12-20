@@ -283,8 +283,8 @@ Format concis recommandé pour les bilans d'agents (sans recopier l'intégralit�
   Vérifie absence/apparition/retrait de l’adaptateur, activité et reconnexion silencieuse, appairage non encore suivi par
   `paired`, titre de progression actualisé, question et retrait de sa notification ; puis démarrage complet et six
   rechargements pendant des changements natifs continus. `--source <copie initiale> --expect-warnings` exige les deux
-  avertissements d’origine en contre-épreuve. Diagnostics des services absents du bus privé conservés ; avertissement
-  préexistant de `Tailscale.qml:176` au démontage signalé séparément, hors du périmètre Bluez/FileOps.
+  avertissements d’origine en contre-épreuve. Diagnostics des services absents du bus privé conservés ; 0 avertissement
+  `WARN scene:` attendu au rechargement (horaire `nightLight` désactivé dans le banc).
 
 - `python3 scripts/test-bar.py [--mode deterministic|resilience|all] [--compositor sway|hyprland]` : barre réelle sur Sway headless ou Hyprland imbriqué avec services entièrement simulés (`scripts/tests/bar/`), horloge et locale figées ; mode `deterministic` (seuils `compactLevel` au pixel près, écarts bornés, croissance du tray) et mode `resilience` (`1250–3440 px`, 4 régimes d'élision média, mutations matérielles et absence de services) ; 0 erreur PipeWire, 0 avertissement QML.
 - `python3 scripts/test-brightness.py` : service réel et curseur hors écran, sysfs et `brightnessctl` factices ; crans,

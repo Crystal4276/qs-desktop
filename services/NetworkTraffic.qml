@@ -177,8 +177,10 @@ Scope {
         path: root.routePath
         blockLoading: true   // lue dans update() : attend la fin de sa lecture si elle est en cours
         printErrors: false
-        onLoaded: root._routeFailed = false
+        onLoaded: if (root.active) root._routeFailed = false
         onLoadFailed: {
+            if (!root.active)
+                return;
             root._routeFailed = true;
             root.rebase();
         }
@@ -189,7 +191,7 @@ Scope {
         path: root.devPath
         printErrors: false
         onLoaded: if (root.active) root.update()
-        onLoadFailed: root.rebase()
+        onLoadFailed: if (root.active) root.rebase()
     }
 
     // Pas de `triggeredOnStart` : FileView charge déjà le premier échantillon à la création (évite un double relevé

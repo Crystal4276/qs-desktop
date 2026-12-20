@@ -117,7 +117,7 @@ Singleton {
                 })).filter(w => w.pid > 0 && w.appId !== "")
             };
         }
-        return { entries: catalog, previous: membership, windows: [] };
+        return { entries: catalog, previous: membership, windows: Compositor.isSway ? [] : null };
     }
 
     function stop(pid: int, force: bool): void {

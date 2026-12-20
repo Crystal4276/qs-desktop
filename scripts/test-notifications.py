@@ -14,6 +14,7 @@ if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
 
 from tests.bench import (
+    SENSITIVE_STUBS,
     assert_clean_log,
     cleanup_bench,
     copy_repo,
@@ -586,7 +587,7 @@ def test_shared_lazy_panels(work: Path, compositor: str) -> None:
     root = _prepare_lazy_bench(work)
     bindir = install_stubs(
         work / "bin",
-        names=("nordvpn", "tailscale", "zerotier-cli", "openconnect", "nmcli", "systemctl", "brightnessctl", "notify-send", "udisksctl"),
+        names=(*SENSITIVE_STUBS, "tailscale", "zerotier-cli", "openconnect", "nmcli", "udisksctl"),
     )
     extra_env = {"WLR_HEADLESS_OUTPUTS": "2"} if compositor == "sway" else {}
     env, runtime = isolated_env(work, bindir=bindir, extra=extra_env)

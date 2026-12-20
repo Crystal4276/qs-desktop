@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -69,6 +70,8 @@ def parse_output_mode(mode: str) -> tuple[str, int, int]:
     w, h = int(match.group(1)), int(match.group(2))
     if w <= 0 or h <= 0:
         raise ValueError(f"Output mode dimensions must be positive: {mode!r}")
+    if hz_match and float(hz_match.group(1)) <= 0:
+        raise ValueError(f"Output mode refresh rate must be positive: {mode!r}")
     hypr_mode = f"{w}x{h}@{hz_match.group(1)}" if hz_match else f"{w}x{h}@60"
     return hypr_mode, w, h
 
@@ -79,6 +82,8 @@ def hyprland_scale_matches(actual: float, requested: float, width: int, height: 
     Hyprland snaps fractional scales that do not divide mode dimensions into integer
     logical pixels (e.g. 2560x1440 with requested 1.5 snaps to 1.6).
     """
+    if not (math.isfinite(requested) and math.isfinite(actual) and requested > 0 and actual > 0):
+        return False
     exact_div = (
         abs(width / requested - round(width / requested)) < 1e-6
         and abs(height / requested - round(height / requested)) < 1e-6
@@ -205,6 +210,8 @@ def isolated_env(
     if icon_theme:
         configure_icon_theme(config_dir, icon_theme)
         env["QT_QPA_PLATFORMTHEME"] = "qt6ct"
+    else:
+        env.pop("QT_QPA_PLATFORMTHEME", None)
     if bindir is not None:
         env["PATH"] = f"{bindir}:{os.environ.get('PATH', '')}"
     for key in HOST_SESSION_VARS:
@@ -424,6 +431,8 @@ def start_compositor(
                 return names if len(names) == len(outputs) else None
 
             out_names = wait_for(_sway_outputs, f"{len(outputs)} Sway headless outputs", timeout=10, interval=0.1, proc=proc)
+            if any(not n.startswith("HEADLESS-") for n in out_names):
+                raise RuntimeError(f"Refusing to mutate non-headless Sway outputs: {out_names}")
             for out_name, spec in zip(out_names, outputs):
                 _, exp_w, exp_h = parse_output_mode(str(spec["mode"]))
                 run_cmd(

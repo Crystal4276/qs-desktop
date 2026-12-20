@@ -68,6 +68,22 @@ class BenchHelpersTest(unittest.TestCase):
                 res = subprocess.run([str(stub)], stdin=subprocess.DEVNULL, capture_output=True)
                 self.assertEqual(res.returncode, 1)
 
+            # icon_theme=None scrubs inherited QT_QPA_PLATFORMTHEME unless overridden via extra.
+            prev_qpa = os.environ.get("QT_QPA_PLATFORMTHEME")
+            os.environ["QT_QPA_PLATFORMTHEME"] = "gtk3"
+            try:
+                env_no_theme, _ = bench.isolated_env(work / "no-theme", icon_theme=None)
+                self.assertNotIn("QT_QPA_PLATFORMTHEME", env_no_theme)
+                env_extra_theme, _ = bench.isolated_env(
+                    work / "extra-theme", icon_theme=None, extra={"QT_QPA_PLATFORMTHEME": "qt6ct"}
+                )
+                self.assertEqual(env_extra_theme["QT_QPA_PLATFORMTHEME"], "qt6ct")
+            finally:
+                if prev_qpa is None:
+                    os.environ.pop("QT_QPA_PLATFORMTHEME", None)
+                else:
+                    os.environ["QT_QPA_PLATFORMTHEME"] = prev_qpa
+
     def test_isolated_env_icon_theme_override_and_real_quickshell_resolution(self) -> None:
         probe_qml = (
             "import QtQuick\n"
@@ -235,7 +251,7 @@ class BenchHelpersTest(unittest.TestCase):
         self.assertEqual(bench.parse_output_mode("1920x1200@60"), ("1920x1200@60", 1920, 1200))
         self.assertEqual(bench.parse_output_mode("3440x1440@144"), ("3440x1440@144", 3440, 1440))
         self.assertEqual(bench.parse_output_mode(" 2560x1440@59.95Hz "), ("2560x1440@59.95", 2560, 1440))
-        for bad in ("", "0x1080", "1920x0", "1920x1080@", "1920x1080@60@60", "invalid"):
+        for bad in ("", "0x1080", "1920x0", "1920x1080@", "1920x1080@0", "1920x1080@0.0Hz", "1920x1080@60@60", "invalid"):
             with self.assertRaises(ValueError, msg=bad):
                 bench.parse_output_mode(bad)
 
@@ -244,6 +260,9 @@ class BenchHelpersTest(unittest.TestCase):
         self.assertFalse(bench.hyprland_scale_matches(1.0, 1.5, 900, 600))
         self.assertTrue(bench.hyprland_scale_matches(1.6, 1.5, 2560, 1440))
         self.assertFalse(bench.hyprland_scale_matches(1.0, 1.5, 2560, 1440))
+        self.assertFalse(bench.hyprland_scale_matches(1.0, 0.0, 1920, 1080))
+        self.assertFalse(bench.hyprland_scale_matches(1.0, -1.5, 1920, 1080))
+        self.assertFalse(bench.hyprland_scale_matches(0.0, 1.0, 1920, 1080))
 
     def test_start_compositor_rejects_unknown_name(self) -> None:
         with tempfile.TemporaryDirectory(prefix="qsbh-", dir="/tmp") as tmp:

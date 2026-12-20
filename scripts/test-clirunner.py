@@ -100,6 +100,25 @@ ShellRoot {
             runner.runCommand([binPath]);
         }
 
+        function runInputAndCancel(outFile: string, secret: string): string {
+            root.lastCli = null;
+            const started = runner.runWithInput(["sh", "-c", 'cat > "$1"', "sh", outFile], secret);
+            const proc = runner._activeProc;
+            runner.cancel();
+            // Simulate a late onStarted on the cancelled proc to confirm the token guard clears stdin without writing.
+            if (proc) {
+                proc.inputText = secret;
+                proc.stdinEnabled = true;
+                proc.started();
+            }
+            return JSON.stringify({
+                started: started,
+                busy: runner.busy,
+                procInput: proc ? proc.inputText : "",
+                procStdin: proc ? proc.stdinEnabled : false
+            });
+        }
+
         // Simulates exited=true arriving while stdoutDone is still false (async I/O drain race).
         function simRace(rawCode: int, rawStatus: int, deliverBeforeGrace: bool, payload: string): bool {
             root.lastCli = null;
@@ -282,6 +301,18 @@ esac
             r = wait_cli("missing binary")
             assert r["code"] == -1 and not r["normalExit"] and not r["succeeded"] and r["error"] == "sh: could not start", r
             assert (time.monotonic() - t0) < 0.15, "startFailed should not wait for streamGraceMs"
+
+            # 6. CrashExit (rawStatus=1) with rawCode=0 and empty streams must never format "exit code 0"
+            assert ipc("simRace", "0", "1", "true", "") == "true"
+            r = wait_cli("CrashExit rawCode=0")
+            assert r["code"] == -1 and not r["normalExit"] and not r["succeeded"] and r["error"] == "sh: terminated abnormally", r
+
+            # 7. cancel() clears inputText/stdinEnabled and onStarted token guard blocks stale writes
+            cancel_out = work / "cancelled-stdin.txt"
+            c_res = json.loads(ipc("runInputAndCancel", str(cancel_out), "secret-must-not-write"))
+            assert c_res["started"] and not c_res["busy"] and c_res["procInput"] == "" and not c_res["procStdin"], c_res
+            time.sleep(0.12)
+            assert not cancel_out.exists() or cancel_out.read_text() == "", "cancelled stdin must never be written"
 
             # --- Part B: Rfkill empty output vs failure / malformed tests ---
             # Initial read loaded 1 unblocked wlan radio

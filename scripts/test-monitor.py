@@ -491,7 +491,8 @@ ShellRoot {
                 active: Monitor.active,
                 previousTotal: Monitor.previousTotal,
                 procCount: Monitor.processes.length,
-                gpu: Monitor.gpu
+                gpu: Monitor.gpu,
+                requestWindows: Monitor.requestData().windows
             });
         }
     }
@@ -550,11 +551,12 @@ ShellRoot {
                 def ipc(method, *args):
                     return run_out('qs', 'ipc', '--pid', pid, 'call', 'monitor-test', method, *map(str, args))
 
-                # 1. Panel starts closed -> sampling inactive
+                # 1. Panel starts closed -> sampling inactive; unknown compositor fails closed (windows: null)
                 st0 = json.loads(ipc('samplingState'))
                 self.assertEqual(st0['users'], 0)
                 self.assertFalse(st0['active'])
                 self.assertEqual(st0['previousTotal'], 0)
+                self.assertIsNone(st0['requestWindows'])
 
                 # 2. PID:start index, duplicate-member guard, DRM GPU deduplication, and sharingUnverified warning
                 seeded = json.loads(ipc('seedIndexed'))

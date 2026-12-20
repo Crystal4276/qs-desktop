@@ -35,6 +35,12 @@ def test(work, source, compositor, expect_warnings):
     root = work / 'shell'
     shutil.copytree(source, root, ignore=shutil.ignore_patterns('.git', '.shots', '.agents', '.codex', '.aws', '__pycache__'))
     shutil.copy2(FIXTURES / 'probe.qml', root / 'probe.qml')
+    # Disable scheduled Night Light so Sway reloads stay deterministic during evening/night hours (20:00-06:00).
+    hostname = Path('/proc/sys/kernel/hostname').read_text().strip()
+    host_file = root / 'hosts' / f'{hostname}.json'
+    host_cfg = json.loads(host_file.read_text()) if host_file.exists() else {}
+    host_cfg['nightLight'] = dict(host_cfg.get('nightLight', {}), schedule=False)
+    host_file.write_text(json.dumps(host_cfg, indent=2) + '\n')
     # Keep runtime paths short enough for Hyprland's Unix sockets.
     runtime = work / 'r'
     runtime.mkdir(mode=0o700)
@@ -228,10 +234,8 @@ if '--wait' in sys.argv:
             assert all(counts.values()), counts
         else:
             assert not any(counts.values()), log
-            # Existing Poller/Tailscale teardown race, also seen on the unchanged
-            # source. Keep it visible; this change is limited to Bluez/FileOps.
             scene = [line for line in log.splitlines() if 'WARN scene:' in line]
-            assert all(re.search(r'@services/Tailscale.qml\[176:9\]: Unable to assign \[undefined\] to bool$', line) for line in scene), log
+            assert not scene, log
             assert not re.search(r'TypeError|ReferenceError', log), log
         # These diagnostics come from the deliberately absent system services and
         # the host's pre-existing desktop entries; leave them visible in the log.

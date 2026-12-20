@@ -342,6 +342,55 @@ class Lifecycle(unittest.TestCase):
                 self.assertEqual(sock_p.read_text(), 'OWNER_SOCKET')
                 self.assertEqual(state_p.read_text(), 'OWNER_STATE\n')
 
+                # 1b. acquire_lock closes lock_fd on non-BlockingIOError OSError as well.
+                closed_fds = []
+                real_close = os.close
+                def tracking_close(fd):
+                    closed_fds.append(fd)
+                    real_close(fd)
+                with patch.object(m.fcntl, 'flock', side_effect=OSError(5, 'I/O error')), \
+                     patch.object(m.os, 'close', side_effect=tracking_close):
+                    with self.assertRaises(OSError):
+                        m.acquire_lock(rt / 'other.sock')
+                self.assertEqual(len(closed_fds), 1)
+
+                # 1c. Observer.close() still closes lock_fd if unlink() fails and closes child.stdout after wait().
+                r_fd, w_fd = os.pipe()
+                os.close(w_fd)
+                fake_stdout = os.fdopen(r_fd, 'r')
+                fake_lock = os.open(rt / 'close-test.lock', os.O_CREAT | os.O_RDWR, 0o600)
+                class FakeChild:
+                    def __init__(self, stream):
+                        self.stdout = stream
+                        self.waited = False
+                    def terminate(self):
+                        pass
+                    def wait(self, timeout=None):
+                        self.waited = True
+                class FailingPath:
+                    def unlink(self, missing_ok=False):
+                        raise PermissionError('read-only runtime dir')
+                    def with_suffix(self, suffix):
+                        return self
+                obs = m.Observer.__new__(m.Observer)
+                obs.child = FakeChild(fake_stdout)
+                obs._sway_thread = None
+                obs._sock_watch = None
+                obs._owner_sub = None
+                obs.control = None
+                obs.monitor = None
+                obs.socket = None
+                obs._owns_lock = True
+                obs._socket_bound = True
+                obs._state_written = True
+                obs.path = FailingPath()
+                obs.state_path = FailingPath()
+                obs.lock = fake_lock
+                obs.close()
+                self.assertTrue(fake_stdout.closed)
+                with self.assertRaises(OSError):
+                    os.fstat(fake_lock)
+
                 # 2. Subprocess execution on a private D-Bus: 0 monitors, 0 ipc/sway calls, intact owner files.
                 bindir = work / 'bin'
                 bindir.mkdir()

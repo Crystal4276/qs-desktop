@@ -40,7 +40,7 @@ def acquire_lock(sock_path=None):
     lock_fd = os.open(path.with_suffix('.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    except BaseException:
         os.close(lock_fd)
         raise
     return lock_fd
@@ -196,6 +196,7 @@ class Observer:
         self.monitor = None
         self.socket = None
         self.child = None
+        self._sway_thread = None
         try:
             self.path = runtime_socket_path()
             self.state_path = self.path.with_suffix('.state')
@@ -261,15 +262,26 @@ class Observer:
     def close(self):
         child = getattr(self, 'child', None)
         self.child = None
+        sway_thread = getattr(self, '_sway_thread', None)
+        self._sway_thread = None
         if child is not None:
             try:
-                child.terminate()
-                child.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
-            except OSError:
-                pass
+                try:
+                    child.terminate()
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+                except OSError:
+                    pass
+                if sway_thread is not None and sway_thread.is_alive():
+                    sway_thread.join(timeout=0.5)
+            finally:
+                if child.stdout is not None:
+                    try:
+                        child.stdout.close()
+                    except (OSError, ValueError):
+                        pass
         sock_watch = getattr(self, '_sock_watch', None)
         self._sock_watch = None
         if sock_watch is not None:
@@ -298,12 +310,18 @@ class Observer:
                 pass
         if getattr(self, '_owns_lock', False):
             if getattr(self, '_socket_bound', False):
-                self.path.unlink(missing_ok=True)
                 self._socket_bound = False
+                try:
+                    self.path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             if getattr(self, '_state_written', False):
-                self.state_path.unlink(missing_ok=True)
-                self.state_path.with_suffix('.tmp').unlink(missing_ok=True)
                 self._state_written = False
+                for p in (self.state_path, self.state_path.with_suffix('.tmp')):
+                    try:
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         lock = getattr(self, 'lock', None)
         self.lock = None
         self._owns_lock = False
@@ -442,14 +460,18 @@ class Observer:
             )
             self.child = process
             def observe_sway():
-                for line in process.stdout:
-                    try:
-                        event = json.loads(line)
-                        if isinstance(event, dict) and event.get('change') == 'new':
-                            GLib.idle_add(self.new_window, event['container'].get('id'))
-                    except (ValueError, KeyError):
-                        pass
-            threading.Thread(target=observe_sway, daemon=True).start()
+                try:
+                    for line in process.stdout:
+                        try:
+                            event = json.loads(line)
+                            if isinstance(event, dict) and event.get('change') == 'new':
+                                GLib.idle_add(self.new_window, event['container'].get('id'))
+                        except (ValueError, KeyError):
+                            pass
+                except (OSError, ValueError):
+                    pass
+            self._sway_thread = threading.Thread(target=observe_sway, daemon=True)
+            self._sway_thread.start()
             return
         def observe_hypr():
             path = Path(os.environ['XDG_RUNTIME_DIR']) / 'hypr' / os.environ['HYPRLAND_INSTANCE_SIGNATURE'] / '.socket2.sock'

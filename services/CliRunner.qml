@@ -96,6 +96,8 @@ Scope {
         busy = false;
         if (old) {
             old.streamGrace.stop();
+            old.inputText = "";
+            old.stdinEnabled = false;
             if (old.running)
                 old.running = false;
             else
@@ -123,6 +125,11 @@ Scope {
             property bool settled: false
 
             onStarted: {
+                if (token !== root.requestId) {
+                    inputText = "";
+                    stdinEnabled = false;
+                    return;
+                }
                 if (inputText !== "") {
                     const payload = inputText;
                     inputText = "";
@@ -243,7 +250,9 @@ Scope {
                             const errLines = clean(errText);
                             const lines = errLines.length > 0 ? errLines : clean(outText);
                             root.error = (root.lastLineError ? lines[lines.length - 1] : lines[0])
-                                ?? `${root.program}: exit code ${rawCode}`;
+                                ?? (rawStatus !== 0
+                                    ? `${root.program}: terminated abnormally`
+                                    : `${root.program}: exit code ${effectiveCode}`);
                         } else {
                             root.error = "";
                         }

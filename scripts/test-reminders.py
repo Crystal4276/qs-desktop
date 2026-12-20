@@ -1548,6 +1548,13 @@ def test_service_only(work: Path) -> None:
         full_root = sub / 'shell-full'
         copy_repo(full_root)
         stub_services(full_root)
+        # Disable scheduled Night Light / DND in the isolated test copy so cold start + hot-reload stay deterministic at night.
+        hostname = Path('/proc/sys/kernel/hostname').read_text().strip()
+        host_file = full_root / 'hosts' / f'{hostname}.json'
+        host_cfg = json.loads(host_file.read_text()) if host_file.exists() else {}
+        host_cfg['nightLight'] = dict(host_cfg.get('nightLight', {}), schedule=False)
+        host_cfg['doNotDisturb'] = dict(host_cfg.get('doNotDisturb', {}), schedule=False)
+        host_file.write_text(json.dumps(host_cfg, indent=2) + '\n')
         prev_subs = server.subscriptions
         qs_proc, full_pid = start_qs(full_root, env, sub / 'qs-full.log', expected_target='reminders')
         wait_for(lambda: server.subscriptions > prev_subs, 'full shell connected to reminders socket', timeout=4.5)
@@ -1568,7 +1575,6 @@ def test_service_only(work: Path) -> None:
             allow_pipewire=True,
             ignore_patterns=(
                 'quickshell.wayland.buffer.dmabuf:',
-                '@services/Gammastep.qml[35:5]: Cannot write file',
             ),
         )
 
