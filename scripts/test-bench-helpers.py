@@ -214,10 +214,36 @@ class BenchHelpersTest(unittest.TestCase):
             self.assertNotIn("Quickshell was built against Qt", msg)
             self.assertNotIn("\x1b", msg)
 
-            # A real QML error mentioning the mismatch string must never be silently swallowed.
-            quoted = bench.analyze_log(f"  WARN scene: {bench.QT_MISMATCH_BANNER}6.12.0\n")
-            self.assertEqual(quoted.qt_mismatches, ())
-            self.assertEqual(len(quoted.issues), 1)
+            # A real QML warning/error mentioning the mismatch string (even prefixed with "WARN: ") must never be swallowed.
+            for fake_line in (
+                f"  WARN scene: {bench.QT_MISMATCH_BANNER}6.12.0\n",
+                f"  WARN scene: WARN: {bench.QT_MISMATCH_BANNER}6.12.0\n",
+                f"  ERROR qml: WARN: {bench.QT_MISMATCH_BANNER}6.12.0\n",
+            ):
+                quoted = bench.analyze_log(fake_line)
+                self.assertEqual(quoted.qt_mismatches, (), fake_line)
+                self.assertEqual(len(quoted.issues), 1, fake_line)
+
+            # Timestamped Quickshell log files with the real Qt mismatch banner are still separated cleanly.
+            ts_log = f"2026-12-20 04:29:37.794  WARN: {bench.QT_MISMATCH_BANNER}6.12.0\n"
+            ts_analysis = bench.analyze_log(ts_log)
+            self.assertEqual(len(ts_analysis.qt_mismatches), 1)
+            self.assertTrue(ts_analysis.ok)
+
+    def test_parse_output_mode_normalizes_and_validates(self) -> None:
+        self.assertEqual(bench.parse_output_mode("1920x1200"), ("1920x1200@60", 1920, 1200))
+        self.assertEqual(bench.parse_output_mode("1920x1200@60"), ("1920x1200@60", 1920, 1200))
+        self.assertEqual(bench.parse_output_mode("3440x1440@144"), ("3440x1440@144", 3440, 1440))
+        self.assertEqual(bench.parse_output_mode(" 2560x1440@59.95Hz "), ("2560x1440@59.95", 2560, 1440))
+        for bad in ("", "0x1080", "1920x0", "1920x1080@", "1920x1080@60@60", "invalid"):
+            with self.assertRaises(ValueError, msg=bad):
+                bench.parse_output_mode(bad)
+
+        # Exact integer-divisor scales must match tightly; non-divisor fractional scales tolerate Hyprland snapping.
+        self.assertTrue(bench.hyprland_scale_matches(1.5, 1.5, 900, 600))
+        self.assertFalse(bench.hyprland_scale_matches(1.0, 1.5, 900, 600))
+        self.assertTrue(bench.hyprland_scale_matches(1.6, 1.5, 2560, 1440))
+        self.assertFalse(bench.hyprland_scale_matches(1.0, 1.5, 2560, 1440))
 
     def test_start_compositor_rejects_unknown_name(self) -> None:
         with tempfile.TemporaryDirectory(prefix="qsbh-", dir="/tmp") as tmp:

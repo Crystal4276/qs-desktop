@@ -52,6 +52,40 @@ HOST_SESSION_VARS = (
 )
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 QT_MISMATCH_BANNER = "Quickshell was built against Qt "
+QT_MISMATCH_RE = re.compile(
+    r"^\s*(?:\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+)?WARN:\s+"
+    + re.escape(QT_MISMATCH_BANNER)
+)
+
+
+def parse_output_mode(mode: str) -> tuple[str, int, int]:
+    """Normalize a WxH[@Hz] output mode into (hyprland_mode, width, height)."""
+    raw = str(mode).strip()
+    dims, sep, hz = raw.partition("@")
+    match = re.fullmatch(r"(\d+)x(\d+)", dims)
+    hz_match = re.fullmatch(r"(\d+(?:\.\d+)?)(?:[Hh][Zz])?", hz) if sep else None
+    if not match or (sep and not hz_match):
+        raise ValueError(f"Invalid output mode: {mode!r}")
+    w, h = int(match.group(1)), int(match.group(2))
+    if w <= 0 or h <= 0:
+        raise ValueError(f"Output mode dimensions must be positive: {mode!r}")
+    hypr_mode = f"{w}x{h}@{hz_match.group(1)}" if hz_match else f"{w}x{h}@60"
+    return hypr_mode, w, h
+
+
+def hyprland_scale_matches(actual: float, requested: float, width: int, height: int) -> bool:
+    """Check whether a reported Hyprland monitor scale matches the requested scale.
+
+    Hyprland snaps fractional scales that do not divide mode dimensions into integer
+    logical pixels (e.g. 2560x1440 with requested 1.5 snaps to 1.6).
+    """
+    exact_div = (
+        abs(width / requested - round(width / requested)) < 1e-6
+        and abs(height / requested - round(height / requested)) < 1e-6
+    )
+    if exact_div:
+        return abs(actual - requested) < 0.02
+    return abs(actual - requested) < 0.25 and (requested <= 1.01 or actual > 1.01)
 
 
 @dataclass(frozen=True)
@@ -302,11 +336,18 @@ def start_compositor(
                 interval=0.1,
                 proc=proc,
             )
-            rules = [
-                f'hl.monitor({{output="{name}",mode="{spec["mode"]}@60",'
-                f'position="{spec.get("x", 0)}x{spec.get("y", 0)}",scale={spec.get("scale", 1)}}})'
-                for name, spec in zip(outs, out_specs)
-            ]
+            expected: dict[str, tuple[int, int, float, int, int]] = {}
+            rules: list[str] = []
+            for name, spec in zip(outs, out_specs):
+                hypr_mode, exp_w, exp_h = parse_output_mode(str(spec["mode"]))
+                exp_scale = float(spec.get("scale", 1))
+                exp_x = int(spec.get("x", 0))
+                exp_y = int(spec.get("y", 0))
+                expected[name] = (exp_w, exp_h, exp_scale, exp_x, exp_y)
+                rules.append(
+                    f'hl.monitor({{output="{name}",mode="{hypr_mode}",'
+                    f'position="{exp_x}x{exp_y}",scale={spec.get("scale", 1)}}})'
+                )
             rules.append('hl.monitor({output="WAYLAND-1",disabled=true})')
             run_cmd("hyprctl", "eval", "; ".join(rules), env=env)
 
@@ -314,14 +355,24 @@ def start_compositor(
                 active = [
                     m for m in json.loads(run_cmd("hyprctl", "monitors", "-j", env=env)) if not m.get("disabled")
                 ]
-                return (
-                    active
-                    if len(active) == len(out_specs) and all(m["name"].startswith("HEADLESS-") for m in active)
-                    else None
-                )
+                if len(active) != len(expected):
+                    return None
+                by_name = {m["name"]: m for m in active}
+                if set(by_name) != set(expected):
+                    return None
+                for name, (exp_w, exp_h, exp_scale, exp_x, exp_y) in expected.items():
+                    mon = by_name[name]
+                    if (
+                        int(mon["width"]) != exp_w
+                        or int(mon["height"]) != exp_h
+                        or not hyprland_scale_matches(float(mon["scale"]), exp_scale, exp_w, exp_h)
+                        or int(mon["x"]) != exp_x
+                        or int(mon["y"]) != exp_y
+                    ):
+                        return None
+                return active
 
             wait_for(_monitors_configured, "nested Hyprland configured HEADLESS outputs", timeout=10, interval=0.1, proc=proc)
-            time.sleep(0.35)
         except BaseException:
             stop_proc_group(proc)
             raise
@@ -374,9 +425,10 @@ def start_compositor(
 
             out_names = wait_for(_sway_outputs, f"{len(outputs)} Sway headless outputs", timeout=10, interval=0.1, proc=proc)
             for out_name, spec in zip(out_names, outputs):
+                _, exp_w, exp_h = parse_output_mode(str(spec["mode"]))
                 run_cmd(
                     "swaymsg",
-                    f"output {out_name} mode {spec['mode']} scale {spec.get('scale', 1)} pos {spec.get('x', 0)} {spec.get('y', 0)}",
+                    f"output {out_name} mode {exp_w}x{exp_h} scale {spec.get('scale', 1)} pos {spec.get('x', 0)} {spec.get('y', 0)}",
                     env=env,
                 )
     except BaseException:
@@ -525,7 +577,7 @@ def analyze_log(
     issues: list[str] = []
     qt_mismatches: list[str] = []
     for line in clean.splitlines():
-        if f"WARN: {QT_MISMATCH_BANNER}" in line:
+        if QT_MISMATCH_RE.match(line):
             stripped = line.strip()
             if stripped not in qt_mismatches:
                 qt_mismatches.append(stripped)
