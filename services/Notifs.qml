@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Notifications
 import qs.config
+import "NotifsCodec.js" as Codec
 
 // Serveur de notifications (remplace Dunst, phase 6). Comportement repris de dunstrc et du code de Dunst 1.13 (queues.c,
 // notification.c, markup.c) :
@@ -73,23 +74,82 @@ Singleton {
                 staleIconDirs.running = true;
                 root.schedule.startSession();
             }
-            root.iconFiles = Object.assign(JSON.parse(iconFiles), root.iconFiles);   // + copies faites avant ce point
-            root.restoreLive(JSON.parse(live));
+            const hadPreloadIcons = Object.keys(root.iconFiles).length > 0;
+            const hadPreloadHistory = root.history.length > 0;
+            root.iconFiles = Codec.restoreIconFiles(iconFiles, root.iconFiles);   // + copies faites avant ce point
+            root.restoreLive(Codec.parseJson(live, []));
             // + lignes archivées avant ce point (rare : notification fermée au démarrage).
-            root.history = [...JSON.parse(history).map(h => h.imageKey ? Object.assign(h, root.isDataImage(h.icon) ? { icon: h.fallbackIcon ?? "" } : {}, { imageKey: 0 }) : h), ...root.history].slice(-root.historyLength);
+            root.history = Codec.restoreHistory(history, root.history, root.historyLength);
+            root._historyJsonCache = new Map();
             ready = true;
+            if (hadPreloadHistory || hadPreloadIcons || root.popups.length > 0 || root.quiet.length > 0)
+                root.schedulePersist(hadPreloadHistory, root.popups.length > 0 || root.quiet.length > 0, hadPreloadIcons, false);
+        }
+    }
+
+    // Sérialisation groupée par tour de boucle (Qt.callLater) + cache JSON par entrée figée :
+    // évite de resérialiser tout l'historique ou l'état vivant sur chaque modification d'un même lot, tout en
+    // mettant à jour PersistentProperties avant le retour au repos (restauration intégrale au rechargement).
+    property var _historyJsonCache: new Map()
+    property bool _historyDirty: false
+    property bool _liveDirty: false
+    property bool _iconsDirty: false
+    property bool _imagesDirty: false
+    property bool _persistScheduled: false
+
+    function schedulePersist(historyDirty: bool, liveDirty: bool, iconsDirty: bool, imagesDirty: bool): void {
+        if (historyDirty)
+            _historyDirty = true;
+        if (liveDirty)
+            _liveDirty = true;
+        if (iconsDirty)
+            _iconsDirty = true;
+        if (imagesDirty)
+            _imagesDirty = true;
+        if (_persistScheduled)
+            return;
+        _persistScheduled = true;
+        Qt.callLater(flushPersist);
+    }
+
+    function flushPersist(): void {
+        _persistScheduled = false;
+        const needImages = _imagesDirty;
+        _imagesDirty = false;
+        if (needImages)
+            pruneImages();
+        if (!persist.ready) {
+            _historyDirty = false;
+            _liveDirty = false;
+            _iconsDirty = false;
+            return;
+        }
+        if (_historyDirty) {
+            _historyDirty = false;
+            const res = Codec.serializeHistory(history, _historyJsonCache);
+            _historyJsonCache = res.cache;
+            persist.history = res.json;
+        }
+        if (_liveDirty) {
+            _liveDirty = false;
+            persist.live = Codec.serializeLive(restored, popups, quiet);
+        }
+        if (_iconsDirty) {
+            _iconsDirty = false;
+            persist.iconFiles = Codec.serializeIconFiles(iconFiles);
         }
     }
 
     onHistoryChanged: {
-        if (persist.ready)
-            persist.history = JSON.stringify(history);
-        pruneImages();
+        schedulePersist(persist.ready, false, false, true);
         pruneTimer.restart();
         // Ligne d'une silencieuse poussée hors de l'historique (100 au plus) : elle cesse d'être suivie.
-        for (const entry of [...quiet]) {
-            if (!history.some(h => h.key === entry.historyKey))
-                entry.notification?.expire();
+        if (quiet.length > 0) {
+            const keys = new Set(history.map(h => h.key));
+            for (const entry of [...quiet]) {
+                if (!keys.has(entry.historyKey))
+                    entry.notification?.expire();
+            }
         }
     }
 
@@ -127,7 +187,7 @@ Singleton {
     // Image en données, servie par Quickshell (une icône nommée ou un chemin arrive aussi en `image`, mais en image://icon/ :
     // l'icône du thème reste lisible après un rechargement, rien à retenir).
     function isDataImage(image: string): bool {
-        return image.startsWith("image://") && !image.startsWith("image://icon/");
+        return Codec.isDataImage(image);
     }
 
     function lockImage(n: Notification): int {
@@ -160,7 +220,7 @@ Singleton {
     // Seule exception : une notification critique sans délai reste jusqu'à sa fermeture (comme sous Dunst).
     readonly property int maxTimeout: 4000
     readonly property var defaultTimeouts: [maxTimeout, maxTimeout, 0] // basse, normale, critique
-    readonly property var stackTagHints: ["synchronous", "private-synchronous", "x-canonical-private-synchronous", "x-dunst-stack-tag"]
+    readonly property var stackTagHints: Codec.STACK_TAG_HINTS
     // Actions sans bouton : « default » (clic milieu, dunstrc) ; « settings » de Chromium et de ses applications web (ouvre les
     // réglages de notification du site : pas une action sur la notification ; ta décision du 2026-10-20). Identifiants vérifiés
     // dans notification_platform_bridge_linux.cc (kDefaultButtonId, kSettingsButtonId).
@@ -385,20 +445,7 @@ Singleton {
             }
             imageKey = entry.lockedKey;
         }
-        return {
-            appName: entry.appName,
-            summary: entry.summary,
-            body: entry.body,
-            urgency: entry.urgency,
-            icon: entry.icon,
-            imageKey,
-            fallbackIcon: entry.fallbackIcon,
-            progress: entry.progress,
-            hasActions: entry.hasActions,
-            dupCount: entry.dupCount,
-            timestamp: entry.timestamp,
-            stackTag: entry.stackTag   // une notification rappelée reste remplaçable par son étiquette
-        };
+        return Codec.snapshotData(entry, imageKey);
     }
 
     function byUrgency(a, b): int {
@@ -417,39 +464,21 @@ Singleton {
     property var restored: ({})   // { id de la notification: état }, en attente de sa réémission
 
     function saveLive(): void {
-        if (!persist.ready)
-            return;
-        // + états pas encore repris : Quickshell réémet les notifications après la restauration (deux rechargements de suite).
-        const pending = Object.values(restored).filter(state => state);
-        persist.live = JSON.stringify([...pending, ...[...popups, ...quiet].map(e => ({
-            id: e.notification?.id ?? 0,
-            saved: e.notification ? null : e.saved,
-            historyKey: e.historyKey,
-            redisplayed: e.redisplayed,
-            order: e.order,
-            dupCount: e.dupCount,
-            timestamp: e.timestamp
-        }))]);
+        if (persist.ready)
+            schedulePersist(false, true, false, false);
     }
 
     // Propriétés d'une Entry recréée d'après son état. Le délai repart de zéro : le survol, qui le suspend, n'est pas
     // enregistré, et un délai repris trop tôt ferait disparaître la notification dès le rechargement.
     function stateProps(state): var {
-        return { order: state.order, dupCount: state.dupCount, timestamp: state.timestamp, redisplayed: state.redisplayed };
+        return Codec.stateProps(state);
     }
 
     function restoreLive(states): void {
-        const pending = {};
-        for (const state of states) {
-            if (state.id !== 0) {
-                pending[state.id] = state;
-            } else {
-                // Image en données de la copie : perdue au rechargement, icône de l'application à la place (comme l'historique).
-                const saved = isDataImage(state.saved.icon ?? "") ? Object.assign(state.saved, { icon: state.saved.fallbackIcon ?? "", imageKey: 0 }) : state.saved;
-                show(entryComponent.createObject(root, Object.assign(stateProps(state), { saved })));
-            }
-        }
-        restored = pending;
+        const partitioned = Codec.partitionLiveStates(states);
+        for (const item of partitioned.redisplayed)
+            show(entryComponent.createObject(root, item));
+        restored = partitioned.pending;
         restoredExpiry.restart();
     }
 
@@ -574,7 +603,7 @@ Singleton {
     // Centre de notifications ouvert : tout est vu.
     function markSeen(): void {
         if (unseen)
-            history = history.map(h => Object.assign({}, h, { seen: true }));
+            history = history.map(h => h.seen ? h : Object.assign({}, h, { seen: true }));
     }
 
     // Ligne d'une notification silencieuse encore suivie : elle est fermée (écartée par toi).
@@ -618,72 +647,25 @@ Singleton {
         }
     }
 
-    // --- Lecture des notifications ---
+    // --- Lecture des notifications (déléguée à NotifsCodec.js) ---
 
-    // Doublons : seules les icônes du thème se comparent. Une image en données a une adresse par notification, et Chromium
-    // écrit la même image dans un fichier temporaire différent à chaque fois (Dunst comparait les pixels).
     function sameIcon(a: string, b: string): bool {
-        const comparable = icon => icon !== "" && !icon.startsWith("file:") && !isDataImage(icon);
-        return !comparable(a) || !comparable(b) || a === b;
+        return Codec.sameIcon(a, b);
     }
 
-    // Décodage URI sûr : un pourcentage isolé ou une séquence UTF-8 invalide (ex. `file:///tmp/100%.png`) ne doit jamais
-    // interrompre le traitement de la notification ; renvoie `null` en cas d'encodage incorrect.
     function safeDecodeUri(value: string): var {
-        try {
-            return decodeURIComponent(value);
-        } catch (e) {
-            return null;
-        }
+        return Codec.safeDecodeUri(value);
     }
 
     function safeFileUrl(uri: string): string {
-        if (!uri.startsWith("file://"))
-            return "";
-        const decoded = safeDecodeUri(uri.slice(7));
-        if (decoded === null || !decoded.startsWith("/"))
-            return "";
-        return Icons.fileUrl(decoded);
+        return Codec.safeFileUrl(uri, Icons.fileUrl);
     }
 
-    // Icône : image fournie (données, chemin ou nom d'icône), sinon icône de l'application (chemin ou nom dans le thème).
-    // Fichiers locaux, images servies par Quickshell et icônes du thème seulement, comme Dunst : une adresse http(s) envoyée
-    // par une application ferait télécharger l'image à chaque affichage (pixel espion ; revue de code).
     function iconSource(image: string, appIcon: string): string {
-        let source = "";
-        // Servi par le fournisseur d'icônes : un chemin passe en file://, pour qu'un fichier absent soit une erreur (repli sur
-        // l'icône de l'application) et non le damier de Quickshell ; un nom absent du thème donne "" (repli aussi).
-        if (image.startsWith("image://icon//")) {
-            const raw = image.slice(13).split("?")[0];
-            const decoded = safeDecodeUri(raw);
-            source = Icons.fileUrl(decoded !== null ? decoded : raw);
-        } else if (image.startsWith("image://icon/")) {
-            const decoded = safeDecodeUri(image.slice(13).split("?")[0]);
-            source = decoded !== null ? Icons.iconSource(decoded) : "";
-        } else if (image.startsWith("image://")) {
-            source = image;
-        } else if (image.startsWith("file:")) {
-            source = safeFileUrl(image);
-        } else if (image !== "" && !image.includes("://")) {
-            source = Icons.iconSource(image);   // chemin absolu ou nom d'icône du thème (image-path de la spécification)
-        }
-        if (source !== "")
-            return source;
-        if (appIcon === "" || (appIcon.includes("://") && !appIcon.startsWith("file:")))
-            return "";
-        if (appIcon.startsWith("file:"))
-            return safeFileUrl(appIcon);
-        return Icons.iconSource(appIcon);
+        return Codec.iconSource(image, appIcon, Icons.fileUrl, Icons.iconSource);
     }
 
-    // Icône en fichier local : copiée dès la réception. Chromium (et ses applications web : ChatGPT, Claude…) l'écrit dans un
-    // dossier temporaire qu'il efface à la fermeture de la notification ; Dunst la chargeait aussitôt, ici elle est relue plus
-    // tard (historique, rechargement). Une copie par notification, lue et écrite d'un bloc (pas de processus : Chromium efface
-    // le fichier dès la fermeture, immédiate pendant « ne pas déranger »), dans un dossier propre à cette instance de Quickshell
-    // sous XDG_RUNTIME_DIR (vidé à la fin de la session, comme l'historique ; deux instances ne se gênent pas ; les dossiers des
-    // instances terminées sont effacés au démarrage). Seuls les fichiers des dossiers temporaires sont copiés (/tmp, TMPDIR,
-    // XDG_RUNTIME_DIR, XDG_CACHE_HOME) : thèmes, /usr/share/pixmaps ou images personnelles ne disparaissent pas d'elles-mêmes.
-    // Une copie qui ne sert plus (ni affichée, ni suivie, ni dans l'historique) est effacée (pruneIcons).
+    // Icône en fichier local : copiée dès la réception (Chromium efface son fichier temporaire à la fermeture).
     readonly property string iconRoot: `${Quickshell.env("XDG_RUNTIME_DIR") || Quickshell.cacheDir}/quickshell-notification-icons`
     readonly property string iconCache: `${iconRoot}/${Quickshell.instanceId}`
     readonly property list<string> volatileDirs: ["/tmp", Quickshell.env("TMPDIR"), Quickshell.env("XDG_RUNTIME_DIR"),
@@ -707,7 +689,7 @@ Singleton {
     property var iconFiles: ({})
     onIconFilesChanged: {
         if (persist.ready)
-            persist.iconFiles = JSON.stringify(iconFiles);
+            schedulePersist(false, false, true, false);
     }
 
     // Un FileView par fichier : un FileView dont on change `path` rend encore les données du précédent (vérifié, 0.3.2).
@@ -726,8 +708,8 @@ Singleton {
     }
 
     function keepIcon(source: string, id: int): string {
-        const path = source.startsWith("file://") ? safeDecodeUri(source.slice(7)) : null;   // iconSource : chemins en file://
-        if (!path || path.startsWith(`${iconRoot}/`) || !volatileDirs.some(d => path.startsWith(d)))
+        const path = Codec.volatileIconPath(source, iconRoot, volatileDirs);
+        if (!path)
             return source;
         const key = `${id}|${source}`;
         const reader = iconFile.createObject(root, { path });
@@ -737,8 +719,7 @@ Singleton {
         // (même chemin réécrit avec une autre image).
         if (!data || data.byteLength === 0)
             return iconFiles[key] ?? source;
-        // Extension du nom de fichier (pas d'un « .xxxxxx » de fichier caché ou temporaire).
-        const file = `${iconCache}/${++persist.nextKey}${path.split("/").pop().match(/^[^.].*(\.[A-Za-z0-9]+)$/)?.[1] ?? ""}`;
+        const file = `${iconCache}/${++persist.nextKey}${Codec.cachedIconExtension(path)}`;
         const writer = iconFile.createObject(root, { path: file });
         writer.setData(data);
         const failed = writer.failed;
@@ -756,97 +737,46 @@ Singleton {
 
     // Efface les copies qui ne servent plus : ni dans l'historique (icône ou icône de repli), ni sur une notification affichée.
     function pruneIcons(): void {
-        const used = new Set();
-        for (const item of [...history, ...popups, ...quiet]) {
-            used.add(item.icon);
-            used.add(item.fallbackIcon);
-        }
-        const unused = Object.values(iconFiles).filter(f => !used.has(f));
-        if (unused.length === 0)
+        const plan = Codec.planIconPrune(iconFiles, history, popups, quiet, iconRoot);
+        if (!plan.changed)
             return;
-        const kept = {};
-        for (const [key, f] of Object.entries(iconFiles)) {
-            if (used.has(f))
-                kept[key] = f;
-        }
-        iconFiles = kept;
-        const paths = unused
-            .map(f => typeof f === "string" && f.startsWith("file://") ? safeDecodeUri(f.slice(7)) : null)
-            .filter(p => p && p.startsWith(`${iconRoot}/`));
-        if (paths.length > 0)
-            Quickshell.execDetached(["rm", "-f", "--", ...paths]);
+        iconFiles = plan.kept;
+        if (plan.paths.length > 0)
+            Quickshell.execDetached(["rm", "-f", "--", ...plan.paths]);
     }
 
-    // Indice « value » : progression 0–100, -1 sans barre.
     function progressOf(hints): int {
-        const value = hints?.value;
-        return value === undefined || value === null || value < 0 ? -1 : Math.round(value);
+        return Codec.progressOf(hints);
     }
 
     function stackTagOf(hints): string {
-        for (const name of stackTagHints)
-            if (typeof hints?.[name] === "string")
-                return hints[name];
-        return "";
+        return Codec.stackTagOf(hints, stackTagHints);
     }
 
-    // Liens (markup.c, menu.c) : href des <a>, src des <img>, puis adresses dans le texte.
-    // Texte simple d'un corps (centre de notifications) : balises retirées, entités décodées, sauts de ligne gardés.
     function plain(text: string): string {
-        return text.replace(/<br\s*\/?>/gi, "\n").replace(new RegExp(`<\\/?(${markupTags})\\b[^>]*>`, "gi"), "").replace(/[ \t]+/g, " ")
-            .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'")
-            .replace(/&#(\d+);|&#x([0-9a-f]+);/gi, (m, d, h) => codePoint(d ? Number(d) : parseInt(h, 16), m))
-            .replace(/&amp;/g, "&").trim();
+        return Codec.plain(text);
     }
 
-    // Caractère d'une entité numérique ; hors de l'Unicode, l'entité telle quelle.
     function codePoint(code: real, entity: string): string {
-        return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+        return Codec.codePoint(code, entity);
     }
 
     function urlsOf(summary: string, body: string): var {
-        const text = `${summary} ${body}`;
-        const urls = [];
-        const collect = (re, source, group) => {
-            let m;
-            while ((m = re.exec(source)) !== null)
-                urls.push(m[group]);
-        };
-        collect(/<a\s[^>]*href="([^"]*)"/gi, text, 1);
-        collect(/<img\s[^>]*src="([^"]*)"/gi, text, 1);
-        const plain = text.replace(/<a\s[^>]*>|<\/a>|<img[^>]*>/gi, "");
-        collect(/\b(https?:\/\/|ftps?:\/\/|news:\/\/|mailto:|file:\/\/|www\.)[-\w@;\/?:&=%$.+!*',~#]*(\([-\w@;\/?:&=%$.+!*',~#]*\)|[-\w@;\/?:&=%$+*~])+/gi, plain, 0);
-        return [...new Set(urls)];   // <a href="X">X</a> : une seule adresse
+        return Codec.urlsOf(summary, body);
     }
 
     function escapeMarkup(text: string): string {
-        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        return Codec.escapeMarkup(text);
     }
 
-    // Corps (markup = full) : & isolés échappés, <br> en saut de ligne, liens réduits à leur texte, images à leur texte alt.
-    // Balises du corps : celles de la spécification (b, i, u, a, img) et du markup Pango que Dunst acceptait (markup = full).
-    // Un « < » qui n'en ouvre pas une est du texte (« 3 < 5 ») : sinon StyledText l'avalait jusqu'au « > » suivant.
-    readonly property string markupTags: "b|i|u|a|img|br|span|s|tt|big|small|sub|sup"
+    readonly property string markupTags: Codec.MARKUP_TAGS
 
     function bodyMarkup(body: string): string {
-        return body.replace(/&(?!(amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/gi, "&amp;")
-            .replace(new RegExp(`<(?!\\/?(${markupTags})\\b)`, "gi"), "&lt;")
-            .replace(/<br\s*\/?>/gi, "\n")
-            .replace(/<a\s[^>]*>|<\/a>/gi, "")
-            .replace(/<img[^>]*>/gi, tag => tag.match(/alt="([^"]*)"/i)?.[1] ?? "[image]");
+        return Codec.bodyMarkup(body);
     }
 
     function render(entry, now: real): string {
-        let msg = `<b>${escapeMarkup(entry.summary)}</b>\n${bodyMarkup(entry.body)}`.replace(/\s+$/, "");
-        const indicators = (entry.hasActions ? "A" : "") + (entry.urls.length > 0 ? "U" : "");
-        if (entry.dupCount > 0 || indicators !== "")
-            msg = `(${entry.dupCount > 0 ? entry.dupCount : ""}${indicators}) ${msg}`;
-        const age = Math.floor(now / 1000) - Math.floor(entry.timestamp / 1000);
-        if (age >= ageThreshold) {
-            const h = Math.floor(age / 3600), m = Math.floor(age / 60) % 60, s = age % 60;
-            msg += h > 0 ? ` (${h}h ${m}m ${s}s old)` : m > 0 ? ` (${m}m ${s}s old)` : ` (${s}s old)`;
-        }
-        return msg.replace(/\n/g, "<br>");
+        return Codec.render(entry, now, ageThreshold);
     }
 
     // --- Raccourcis (équivalents de dunstctl) ---

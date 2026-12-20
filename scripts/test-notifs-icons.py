@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""Regression tests for REV-12 (Notifications): safe URI decoding and fallback across the full D-Bus path.
+"""Regression tests for Notifs (REV-12 URI safety, NotifsCodec.js pure helpers, and coalesced batch serialization).
 
-Covers accents, spaces, valid %25, malformed bare %, missing icons, image://icon// URIs, history, and pruneIcons().
+Covers:
+- Direct QV4 unit tests for services/NotifsCodec.js (markup/plain/urls/render, URI/icon safety & confinement,
+  incremental history serialization & reload restoration).
+- Full D-Bus icon safety (accents, spaces, valid %25, malformed bare %, missing icons, image://icon//, pruneIcons()).
+- Coalesced batch serialization counts (fill(100), push(5), markSeen, closeAll(10), 105 D-Bus DND, clearHistory(100)).
 """
 import base64
 import json
@@ -29,6 +33,7 @@ TEST_SHELL = r'''import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.services
+import "services/NotifsCodec.js" as Codec
 
 ShellRoot {
     readonly property var svc: Notifs
@@ -60,10 +65,144 @@ ShellRoot {
             Notifs.iconFiles = Object.assign({}, Notifs.iconFiles, { [key]: url });
         }
 
+        function setDnd(on: bool): void {
+            Notifs.setDoNotDisturb(on);
+        }
+
+        function resetMetrics(): void {
+            Notifs._testHistFlushes = 0;
+            Notifs._testHistEncoded = 0;
+            Notifs._testLiveFlushes = 0;
+            Notifs._testIconFlushes = 0;
+        }
+
+        function batchFill(n: int): void {
+            for (let i = 0; i < n; i++)
+                Notifs.archive({ summary: `Batch ${i}`, appName: "BatchApp", body: `Body ${i}`, icon: "", timestamp: Date.now() }, false);
+        }
+
+        function markSeen(): void {
+            Notifs.markSeen();
+        }
+
+        function runCodecUnitTests(): string {
+            const fail = msg => { throw new Error(msg); };
+            const eq = (a, b, label) => {
+                if (a !== b)
+                    fail(`${label}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
+            };
+            const deq = (a, b, label) => eq(JSON.stringify(a), JSON.stringify(b), label);
+
+            // 1. Text, markup, entities, URLs, render, hints.
+            eq(Codec.codePoint(0x1f600, "&#x1f600;"), "\u{1f600}", "codePoint valid");
+            eq(Codec.codePoint(999999999, "&#999999999;"), "&#999999999;", "codePoint out-of-range");
+            eq(Codec.plain("  <b>Hi</b><br/>A &amp; B &lt;3&gt; &quot;q&quot; &apos;s&apos; &#169; &#x41;  "), "Hi\nA & B <3> \"q\" 's' © A", "plain");
+            eq(Codec.escapeMarkup("a & <b>"), "a &amp; &lt;b&gt;", "escapeMarkup");
+            eq(Codec.bodyMarkup("3 < 5 & <b>ok</b> &amp; <a href=\"https://a.test\">link</a><br/><img alt=\"pic\" src=\"x\"><img src=\"y\">"),
+               "3 &lt; 5 &amp; <b>ok</b> &amp; link\npic[image]", "bodyMarkup");
+            deq(Codec.urlsOf("See www.example.com", "<a href=\"https://a.test/x\">https://a.test/x</a> <img src=\"https://img.test/1.png\">"),
+                ["https://a.test/x", "https://img.test/1.png", "www.example.com"], "urlsOf");
+            eq(Codec.render({ summary: "A & B", body: "Line 1\nLine 2", hasActions: true, urls: ["https://a.test"], dupCount: 2, timestamp: 1000 }, 2000, 60),
+               "(2AU) <b>A &amp; B</b><br>Line 1<br>Line 2", "render fresh");
+            eq(Codec.render({ summary: "Old", body: "", hasActions: false, urls: [], dupCount: 0, timestamp: 0 }, 3723000, 60),
+               "<b>Old</b> (1h 2m 3s old)", "render aged");
+            eq(Codec.progressOf(undefined), -1, "progressOf undefined");
+            eq(Codec.progressOf({ value: -5 }), -1, "progressOf negative");
+            eq(Codec.progressOf({ value: 42.6 }), 43, "progressOf round");
+            eq(Codec.stackTagOf({ "x-dunst-stack-tag": "vol" }), "vol", "stackTagOf dunst");
+            eq(Codec.stackTagOf({ synchronous: "s1" }), "s1", "stackTagOf sync");
+
+            // 2. Icons, URI safety, confinement, prune planning.
+            eq(Codec.isDataImage("image://qsimage/1"), true, "isDataImage qsimage");
+            eq(Codec.isDataImage("image://icon/dialog-information"), false, "isDataImage icon");
+            eq(Codec.sameIcon("image://icon/a", "image://icon/b"), false, "sameIcon diff theme");
+            eq(Codec.sameIcon("file:///tmp/1.png", "file:///tmp/2.png"), true, "sameIcon files");
+            eq(Codec.safeDecodeUri("caf%C3%A9%20100%25"), "café 100%", "safeDecodeUri ok");
+            eq(Codec.safeDecodeUri("100%.png"), null, "safeDecodeUri malformed");
+            const fUrl = p => `file://${p.split("/").map(encodeURIComponent).join("/")}`;
+            const iSrc = s => s.startsWith("/") ? fUrl(s) : `image://icon/${s}`;
+            eq(Codec.iconSource("https://evil.test/px.png", "dialog-information", fUrl, iSrc), "image://icon/dialog-information", "reject https image");
+            eq(Codec.iconSource("", "http://evil.test/px.png", fUrl, iSrc), "", "reject http appIcon");
+            eq(Codec.iconSource("file:///tmp/100%.png", "dialog-information", fUrl, iSrc), "image://icon/dialog-information", "fallback bad file URI");
+            eq(Codec.iconSource("image://icon//tmp/100%.png", "dialog-information", fUrl, iSrc), "file:///tmp/100%25.png", "image://icon// bare %");
+            eq(Codec.isConfinedPath("/rt/icons/i1/1.png", "/rt/icons"), true, "confined ok");
+            eq(Codec.isConfinedPath("/rt/icons-evil/1.png", "/rt/icons"), false, "confined prefix sibling");
+            eq(Codec.isConfinedPath("/rt/icons/i1/../../etc/passwd", "/rt/icons"), false, "confined traversal");
+            eq(Codec.isConfinedPath("/rt/icons/i1/.", "/rt/icons"), false, "confined dot");
+            eq(Codec.volatileIconPath("file:///tmp/a.png", "/rt/icons", ["/tmp/"]), "/tmp/a.png", "volatile ok");
+            eq(Codec.volatileIconPath("file:///rt/icons/i1/1.png", "/rt/icons", ["/rt/"]), null, "volatile skip cached");
+            eq(Codec.cachedIconExtension("/tmp/foo.PNG"), ".PNG", "ext normal");
+            eq(Codec.cachedIconExtension("/tmp/.hidden"), "", "ext hidden");
+            const plan = Codec.planIconPrune({
+                "1|a": "file:///rt/icons/i1/keep.png",
+                "2|b": "file:///rt/icons/i1/drop.png",
+                "3|dup": "file:///rt/icons/i1/drop.png",
+                "4|trav": "file:///rt/icons/i1/../../outside.png",
+                "5|bad": "file:///rt/icons/i1/100%.png",
+                "6|out": "file:///tmp/outside.png"
+            }, [{ icon: "file:///rt/icons/i1/keep.png", fallbackIcon: "" }], [], [], "/rt/icons");
+            eq(plan.changed, true, "prune changed");
+            deq(plan.kept, { "1|a": "file:///rt/icons/i1/keep.png" }, "prune kept");
+            deq(plan.paths, ["/rt/icons/i1/drop.png"], "prune confined & deduped paths");
+
+            // 3. Persistence preparation & incremental history serialization cache.
+            const items = [];
+            for (let i = 0; i < 100; i++)
+                items.push({ key: i + 1, summary: `M${i}`, seen: i < 95, icon: "image://icon/a" });
+            const r1 = Codec.serializeHistory(items, new Map());
+            eq(r1.encoded, 100, "first serialize encodes all 100");
+            const next5 = items.slice(5).concat([
+                { key: 101, summary: "M100", seen: false, icon: "image://icon/a" },
+                { key: 102, summary: "M101", seen: false, icon: "image://icon/a" },
+                { key: 103, summary: "M102", seen: false, icon: "image://icon/a" },
+                { key: 104, summary: "M103", seen: false, icon: "image://icon/a" },
+                { key: 105, summary: "M104", seen: false, icon: "image://icon/a" }
+            ]);
+            const r2 = Codec.serializeHistory(next5, r1.cache);
+            eq(r2.encoded, 5, "incremental append encodes only 5 new entries");
+            eq(JSON.parse(r2.json).length, 100, "incremental JSON length");
+            eq(JSON.parse(r2.json)[99].summary, "M104", "incremental JSON last");
+            const marked = next5.map(h => h.seen ? h : Object.assign({}, h, { seen: true }));
+            const r3 = Codec.serializeHistory(marked, r2.cache);
+            eq(r3.encoded, 10, "markSeen encodes only previously unseen entries");
+            const removed = marked.slice(1);
+            const r4 = Codec.serializeHistory(removed, r3.cache);
+            eq(r4.encoded, 0, "removal encodes 0 entries");
+
+            const restored = Codec.restoreHistory(JSON.stringify([
+                { key: 1, summary: "DataImg", icon: "image://qsimage/9", fallbackIcon: "image://icon/app", imageKey: 7 },
+                { key: 2, summary: "FileImg", icon: "file:///rt/icons/i1/1.png", fallbackIcon: "", imageKey: 0 }
+            ]), [{ key: 3, summary: "Preload", icon: "", fallbackIcon: "", imageKey: 0 }], 2);
+            eq(restored.length, 2, "restoreHistory cap");
+            eq(restored[0].summary, "FileImg", "restoreHistory order");
+            eq(restored[1].summary, "Preload", "restoreHistory merge preload");
+            const stripped = Codec.restoreHistory(JSON.stringify([
+                { key: 1, summary: "DataImg", icon: "image://qsimage/9", fallbackIcon: "image://icon/app", imageKey: 7 }
+            ]), [], 100);
+            eq(stripped[0].icon, "image://icon/app", "restoreHistory data image fallback");
+            eq(stripped[0].imageKey, 0, "restoreHistory imageKey cleared");
+            deq(Codec.restoreHistory("{bad json", [], 100), [], "restoreHistory invalid JSON");
+            const part = Codec.partitionLiveStates([
+                { id: 12, order: 1, dupCount: 0, timestamp: 10, redisplayed: false, historyKey: 0 },
+                { id: 0, order: 2, dupCount: 1, timestamp: 20, redisplayed: true, saved: { icon: "image://qsimage/3", fallbackIcon: "image://icon/fb", imageKey: 5 } }
+            ]);
+            eq(part.pending[12].order, 1, "partition pending");
+            eq(part.redisplayed.length, 1, "partition redisplayed");
+            eq(part.redisplayed[0].saved.icon, "image://icon/fb", "partition redisplayed data image stripped");
+            eq(part.redisplayed[0].saved.imageKey, 0, "partition redisplayed imageKey cleared");
+            deq(Codec.restoreIconFiles("not-json", { k: "v" }), { k: "v" }, "restoreIconFiles invalid JSON");
+            return "OK";
+        }
+
         function state(): string {
             return JSON.stringify({
                 iconCache: Notifs.iconCache,
                 iconFilesCount: Object.keys(Notifs.iconFiles).length,
+                histFlushes: Notifs._testHistFlushes,
+                histEncoded: Notifs._testHistEncoded,
+                liveFlushes: Notifs._testLiveFlushes,
+                iconFlushes: Notifs._testIconFlushes,
+                quietCount: Notifs.quiet.length,
                 popups: Notifs.popups.map(e => ({
                     summary: e.summary,
                     body: e.body,
@@ -74,7 +213,8 @@ ShellRoot {
                     summary: h.summary,
                     body: h.body,
                     icon: h.icon,
-                    fallbackIcon: h.fallbackIcon
+                    fallbackIcon: h.fallbackIcon,
+                    seen: h.seen
                 }))
             });
         }
@@ -113,6 +253,33 @@ def main() -> None:
         host_file = root / "hosts" / f"{Path('/proc/sys/kernel/hostname').read_text().strip()}.json"
         host_file.write_text(json.dumps({"doNotDisturb": {"schedule": False}}) + "\n")
         (root / "shell.qml").write_text(TEST_SHELL)
+        # Instrument Notifs.qml in the temporary copy to measure coalesced persistence counts.
+        nq = root / "services/Notifs.qml"
+        nsrc = nq.read_text()
+        nbefore = nsrc
+        nsrc = nsrc.replace(
+            "    id: root\n",
+            "    id: root\n    property int _testHistFlushes: 0\n    property int _testHistEncoded: 0\n"
+            "    property int _testLiveFlushes: 0\n    property int _testIconFlushes: 0\n",
+            1,
+        )
+        nsrc = nsrc.replace(
+            "persist.history = res.json;",
+            "_testHistFlushes++; _testHistEncoded += res.encoded; persist.history = res.json;",
+            1,
+        )
+        nsrc = nsrc.replace(
+            "persist.live = Codec.serializeLive(restored, popups, quiet);",
+            "_testLiveFlushes++; persist.live = Codec.serializeLive(restored, popups, quiet);",
+            1,
+        )
+        nsrc = nsrc.replace(
+            "persist.iconFiles = Codec.serializeIconFiles(iconFiles);",
+            "_testIconFlushes++; persist.iconFiles = Codec.serializeIconFiles(iconFiles);",
+            1,
+        )
+        assert nsrc != nbefore and "_testHistFlushes++" in nsrc and "_testLiveFlushes++" in nsrc, "failed to instrument Notifs.qml"
+        nq.write_text(nsrc)
 
         icons_dir = work / "icons"
         icons_dir.mkdir()
@@ -185,6 +352,9 @@ def main() -> None:
                     "UriTest", "0", app_icon, summary, body, "[]", hints, "5000", env=env,
                 )
 
+            # 0. Direct QV4 unit tests for extracted services/NotifsCodec.js helpers.
+            assert ipc("runCodecUnitTests") == "OK", "NotifsCodec.js unit tests failed"
+
             # 1. Accents (encoded file:// URI + unencoded UTF-8 file:// URI)
             notify("accent-encoded", "Body accent enc", "dialog-information", "file://" + quote(str(accent_png)))
             notify("accent-utf8", "Body accent utf8", "dialog-information", f"file://{accent_png}")
@@ -234,15 +404,18 @@ def main() -> None:
             assert ipc("probeIconSource", "image://icon//tmp/100%25.png", "dialog-information") == "file:///tmp/100%25.png"
             assert ipc("probeKeepIcon", "file:///tmp/100%.png", "999") == "file:///tmp/100%.png"
 
-            # Close all -> archived into history with text & icons preserved; clear + prune deletes cached copies cleanly.
+            # Close all -> archived into history with text & icons preserved; verify coalesced batch flush (1 hist + 1 live).
+            ipc("resetMetrics")
             ipc("closeAll")
             wait_for(lambda: len(st()["popups"]) == 0 and len(st()["history"]) == 10, "all 10 archived in history", proc=proc)
-            hist_by_sum = {h["summary"]: h for h in st()["history"]}
+            s_closed = st()
+            assert s_closed["histFlushes"] == 1 and s_closed["histEncoded"] == 10 and s_closed["liveFlushes"] == 1, s_closed
+            hist_by_sum = {h["summary"]: h for h in s_closed["history"]}
             assert hist_by_sum["bare-pct-hint"]["body"] == "Keep text on bad hint"
             assert hist_by_sum["bare-pct-hint"]["icon"] == "image://icon/dialog-information"
             assert hist_by_sum["bare-pct-appicon"]["body"] == "Keep text on bad appicon"
 
-            # Inject a malformed URI and an outside-iconRoot sentinel alongside real cached copies before pruning:
+            # Inject a malformed URI, a traversal URI, and an outside-iconRoot sentinel alongside real cached copies before pruning:
             # pruneIcons() MUST delete real cached copies without URIError and MUST NOT delete anything outside iconRoot.
             outside_sentinel = icons_dir / "keep-outside-sentinel.png"
             outside_sentinel.write_bytes(PNG_1X1)
@@ -253,12 +426,53 @@ def main() -> None:
             assert all(p.exists() for p in cached_copies)
             ipc("injectIconFile", "corrupt|bad-uri", "file:///tmp/100%.png")
             ipc("injectIconFile", "corrupt|outside", "file://" + quote(str(outside_sentinel)))
+            ipc("injectIconFile", "corrupt|traversal", cache_prefix + "../../" + quote(outside_sentinel.name))
 
             ipc("clearHistory")
             ipc("prune")
             wait_for(lambda: st()["iconFilesCount"] == 0, "pruned cached icons", proc=proc)
             wait_for(lambda: all(not p.exists() for p in cached_copies), "cached copies deleted from disk")
             assert outside_sentinel.exists(), "pruneIcons() must never delete files outside iconRoot"
+
+            # Coalesced batch serialization & incremental entry cache checks:
+            # 1) 100 archived items in a single batch -> 1 history flush, 100 entries encoded (vs 100 flushes / 5050 encoded before).
+            ipc("resetMetrics")
+            ipc("batchFill", "100")
+            wait_for(lambda: st()["histFlushes"] >= 1 and len(st()["history"]) == 100, "batchFill(100) flushed", proc=proc)
+            s_b100 = st()
+            assert s_b100["histFlushes"] == 1 and s_b100["histEncoded"] == 100, s_b100
+
+            # 2) markSeen + push 5 more + markSeen -> only the 5 newly added / newly seen entries are serialized.
+            ipc("markSeen")
+            wait_for(lambda: all(h["seen"] for h in st()["history"]), "all 100 marked seen", proc=proc)
+            ipc("resetMetrics")
+            ipc("batchFill", "5")
+            wait_for(lambda: st()["histFlushes"] >= 1, "push(5) flushed", proc=proc)
+            s_p5 = st()
+            assert s_p5["histFlushes"] == 1 and s_p5["histEncoded"] == 5, s_p5
+            ipc("resetMetrics")
+            ipc("markSeen")
+            wait_for(lambda: st()["histFlushes"] >= 1, "markSeen(5) flushed", proc=proc)
+            s_ms5 = st()
+            assert s_ms5["histFlushes"] == 1 and s_ms5["histEncoded"] == 5, s_ms5
+
+            # 3) 105 native D-Bus notifications in DND -> incremental cache encodes only 105 entries total (vs 5550 before),
+            #    no double live write on eviction, and clearHistory(100 quiet) coalesces to 1 hist + 1 live flush.
+            ipc("clearHistory")
+            wait_for(lambda: len(st()["history"]) == 0, "history cleared before DND burst", proc=proc)
+            ipc("setDnd", "true")
+            ipc("resetMetrics")
+            for i in range(105):
+                notify(f"DndBurst {i}", "Burst body", "dialog-information")
+            wait_for(lambda: len(st()["history"]) == 100 and st()["quietCount"] == 100 and st()["histFlushes"] >= 105, "105 DND burst flushed", proc=proc)
+            s_dnd = st()
+            assert s_dnd["histEncoded"] == 105, f"expected 105 encoded entries (incremental cache), got {s_dnd}"
+            assert s_dnd["liveFlushes"] == 105, f"expected 105 live flushes (no eviction double-write), got {s_dnd}"
+            ipc("resetMetrics")
+            ipc("clearHistory")
+            wait_for(lambda: len(st()["history"]) == 0 and st()["quietCount"] == 0 and st()["histFlushes"] >= 1, "clearHistory(100 quiet) flushed", proc=proc)
+            s_clr = st()
+            assert s_clr["histFlushes"] == 1 and s_clr["liveFlushes"] == 1, s_clr
 
             log = re.sub(r"\x1b\[[0-9;]*m", "", log_path.read_text(errors="replace"))
             bad = [
@@ -267,7 +481,7 @@ def main() -> None:
                 or re.search(r"^\s*(?:ERROR|CRITICAL|FATAL)\b", line)
             ]
             assert not bad, "Unexpected QML diagnostics:\n" + "\n".join(bad)
-            print("PASS Notifs URI safety (full D-Bus): accents, spaces, %25, bare %, missing icons, image://icon//, history & pruneIcons, 0 URIError/warnings")
+            print("PASS NotifsCodec unit tests, URI safety (full D-Bus), & coalesced batch serialization (fill/push/markSeen/closeAll/105 DND/clearHistory), 0 warnings")
         finally:
             stop_proc_group(proc)
             unmount_portal_doc(rt)

@@ -263,6 +263,15 @@ ShellRoot {
         return findVisible(rl, n => n.contentY !== undefined && n.boundsBehavior !== undefined)[0] ?? null;
     }
 
+    function findNotifsFlick(): var {
+        const rl = findRemindersList(popups.contentItem);
+        return findVisible(popups.contentItem, n => n.contentY !== undefined && n.boundsBehavior !== undefined && (!rl || !isInside(n, rl)))[0] ?? null;
+    }
+
+    function findNotifCards(): var {
+        return findVisible(popups.contentItem, n => typeName(n).startsWith("NotificationCard"));
+    }
+
     function findCloseButton(rootItem: var): var {
         return findVisible(rootItem, n => typeName(n).startsWith("GlyphButton") && n.glyph === Theme.icon.close)[0] ?? null;
     }
@@ -478,6 +487,43 @@ ShellRoot {
             return true;
         }
 
+        function scrollNotifs(y: real): bool {
+            const flick = findNotifsFlick();
+            if (!flick)
+                return false;
+            flick.contentY = y;
+            return true;
+        }
+
+        function wheelNotifs(): bool {
+            const flick = findNotifsFlick();
+            if (!flick)
+                return false;
+            events.parent = popups.contentItem;
+            const cx = flick.width / 2;
+            const cy = flick.height / 2;
+            events.mouseWheel(flick, cx, cy, 0, -120);
+            return true;
+        }
+
+        function middleClickNotifCard(summary: string): bool {
+            const flick = findNotifsFlick();
+            const card = findNotifCards().find(c => c.entry && c.entry.summary === summary);
+            if (!flick || !card)
+                return false;
+            const p = card.mapToItem(flick, card.width / 2, card.height / 2);
+            if (p.y < 0 || p.y > flick.height)
+                return false;
+            const winP = card.mapToItem(popups.contentItem, card.width / 2, card.height / 2);
+            events.parent = popups.contentItem;
+            events.mouseClick(popups.contentItem, winP.x, winP.y, Qt.MiddleButton);
+            return true;
+        }
+
+        function closeAllNotifs(): void {
+            Notifs.closeAll();
+        }
+
         function rightClickPopup(): bool {
             const rp = findReminderPopup();
             if (!rp)
@@ -510,6 +556,23 @@ ShellRoot {
             const anyPanelList = findAnyRemindersList(panel.frameItem);
             const popupListFlick = findListFlick(popups.contentItem);
             const panelListFlick = findListFlick(panel.frameItem);
+            const notifsFlick = findNotifsFlick();
+            const notifsCards = notifsFlick ? findNotifCards().map(c => {
+                const pos = c.mapToItem(notifsFlick, 0, 0);
+                return {
+                    summary: c.entry ? c.entry.summary : "",
+                    yInFlick: pos.y,
+                    height: c.height,
+                    bottomInFlick: pos.y + c.height
+                };
+            }) : [];
+            const notifsSb = notifsFlick ? findVisible(notifsFlick, n => typeName(n).indexOf("ScrollBar") !== -1)[0] ?? null : null;
+            const rectInPopups = item => {
+                if (!item)
+                    return null;
+                const pos = item.mapToItem(popups.contentItem, 0, 0);
+                return { y: pos.y, bottom: pos.y + item.height, height: item.height };
+            };
             const popupField = findField(popups.contentItem);
             const panelField = findField(panel.frameItem);
             const mapText = t => {
@@ -551,11 +614,36 @@ ShellRoot {
                 notifsPopups: Notifs.popups.length,
                 notifsHistory: Notifs.history.length,
                 popupsVisible: popups.visible,
+                popupsWindowWidth: popups.width,
+                popupsImplicitWidth: popups.implicitWidth,
                 popupsWindowHeight: popups.height,
                 popupsImplicitHeight: popups.implicitHeight,
+                cardWidth: Theme.notification.width + 3 * Theme.notification.border,
+                scrollbarWidth: Theme.notificationCentre.scrollbarWidth,
                 reminderPopupVisible: popupRect !== null,
                 reminderPopupHeight: popupRect ? popupRect.height : 0,
                 reminderPopupY: popupRect ? popupRect.y : 0,
+                notifsFlick: notifsFlick ? {
+                    y: notifsFlick.mapToItem(popups.contentItem, 0, 0).y,
+                    width: notifsFlick.width,
+                    height: notifsFlick.height,
+                    contentY: notifsFlick.contentY,
+                    contentHeight: notifsFlick.contentHeight,
+                    originY: notifsFlick.originY,
+                    interactive: notifsFlick.interactive,
+                    scrollbarVisible: notifsSb !== null
+                } : null,
+                notifCards: notifsCards,
+                priorityRects: {
+                    closeBtn: rectInPopups(findCloseButton(popups.contentItem)),
+                    snoozeAll: rectInPopups(findButtons(popups.contentItem, "Snooze all")[0] ?? null),
+                    dismissAll: rectInPopups(findButtons(popups.contentItem, "Dismiss all")[0] ?? null),
+                    preset15m: rectInPopups(findButtons(popups.contentItem, "15m")[0] ?? null),
+                    okBtn: rectInPopups(findButtons(popups.contentItem, "OK")[0] ?? null),
+                    field: rectInPopups(popupField),
+                    firstSnooze: rectInPopups(findButtons(popups.contentItem, "Snooze")[0] ?? null),
+                    firstDismiss: rectInPopups(findButtons(popups.contentItem, "Dismiss")[0] ?? null)
+                },
                 keyboardFocus: kbMode(),
                 popupCounts: countTree(popups.contentItem),
                 panelCounts: countTree(panel.frameItem),
@@ -2125,7 +2213,9 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': many})
         wait_for(lambda: ui720()['remindersCount'] == 6, '6 reminders on 720p')
 
-        # C-M11: 720p popup with bulk picker open stays on-screen below the bar (<= 720 - exclusiveZone).
+        # C-M11 + Phase 5c: 720p popup with bulk picker open stays on-screen below the bar (<= 720 - exclusiveZone),
+        # both alone and with 4 overflowing D-Bus notifications; priority reminder actions stay visible & clickable and
+        # excess notifications scroll cleanly inside a bounded Flickable.
         assert ipc720('clickButton', 'popup', 'Snooze all', '0') == 'true'
         wait_for(lambda: ui720()['popupBulkPickerOpen'] is True, '720p popup bulk picker open')
         time.sleep(0.15)
@@ -2134,8 +2224,91 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         assert 0 < st_pop720['reminderPopupHeight'] <= max_onscreen, st_pop720
         assert 0 < st_pop720['popupsImplicitHeight'] <= max_onscreen, st_pop720
         assert st_pop720['reminderPopupY'] >= 0, st_pop720
+        assert st_pop720['popupsImplicitWidth'] == st_pop720['cardWidth'] and st_pop720['notifsFlick'] is None, st_pop720
+
+        # Send 4 native D-Bus notifications alongside the 6 reminders + open Snooze all picker.
+        for i in range(4):
+            run(
+                '/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.Notifications',
+                '--object-path', '/org/freedesktop/Notifications', '--method', 'org.freedesktop.Notifications.Notify',
+                'Overflow720', '0', 'dialog-information', f'Overflow Notif {i}', f'Body line for overflow notification {i}', '[]', '{}', '15000',
+                env=env720,
+            )
+        wait_for(lambda: ui720()['notifsPopups'] == 4 and ui720()['notifsFlick'] is not None, '4 notifications on 720p')
+        time.sleep(0.15)
+        st_ov = ui720()
+        assert 0 < st_ov['popupsImplicitHeight'] <= max_onscreen, st_ov
+        assert 0 < st_ov['popupsWindowHeight'] <= max_onscreen, st_ov
+        assert st_ov['reminderPopupY'] >= 0 and st_ov['reminderPopupY'] + st_ov['reminderPopupHeight'] <= st_ov['popupsWindowHeight'], st_ov
+        # All priority reminder controls remain strictly within the visible popup window [0, popupsWindowHeight].
+        for name in ('closeBtn', 'snoozeAll', 'dismissAll', 'preset15m', 'okBtn', 'field', 'firstSnooze', 'firstDismiss'):
+            rect = st_ov['priorityRects'][name]
+            assert rect is not None and rect['y'] >= 0 and rect['bottom'] <= st_ov['popupsWindowHeight'], (name, rect, st_ov['popupsWindowHeight'])
+        # Priority reminder action (15m preset in Snooze all picker) stays clickable while notifications overflow.
+        frame_idx = len(server.frames)
+        assert ipc720('clickButton', 'popup', '15m', '0') == 'true'
+        wait_for(lambda: len(server.frames) > frame_idx, '15m priority action clicked under 4 overflowing notifications')
+        ov_req = server.frames[frame_idx]
+        assert ov_req['op'] == 'snoozeAllReminders' and ov_req['minutes'] == 15, ov_req
+        server.push_json({'kind': 'reply', 'id': ov_req['id'], 'ok': True, 'snoozed': 6, 'minutes': 15})
+        wait_for(lambda: any(b['text'] == 'Snooze all' and b['enabled'] for b in ui720()['popupButtons']), 'bulk action re-enabled after reply')
+
+        # Notifications container is bounded, scrollable with gutter, and excess notification #3 becomes reachable by scrolling.
+        nf = st_ov['notifsFlick']
+        assert nf['y'] + nf['height'] <= st_ov['popupsWindowHeight'] + 0.5, st_ov
+        assert nf['contentHeight'] > nf['height'] and nf['interactive'] is True and nf['scrollbarVisible'] is True, nf
+        assert nf['width'] == st_ov['cardWidth'] + st_ov['scrollbarWidth'], st_ov
+        last_card_before = [c for c in st_ov['notifCards'] if c['summary'] == 'Overflow Notif 3'][0]
+        assert last_card_before['bottomInFlick'] > nf['height'], (last_card_before, nf)
+        assert ipc720('wheelNotifs') == 'true'
+        wait_for(lambda: ui720()['notifsFlick']['contentY'] > 0, 'notifsFlick scrolled by mouse wheel')
+        nf_end = ui720()['notifsFlick']
+        assert ipc720('scrollNotifs', str(nf_end['contentHeight'] - nf_end['height'])) == 'true'
+        wait_for(
+            lambda: (lambda s: any(c['summary'] == 'Overflow Notif 3' and c['yInFlick'] >= 0 and c['bottomInFlick'] <= s['notifsFlick']['height'] + 0.5 for c in s['notifCards']))(ui720()),
+            '4th overflowing notification scrolled into view',
+        )
+        # Middle-clicking the 4th scrolled notification closes only it without touching reminders.
+        assert ipc720('middleClickNotifCard', 'Overflow Notif 3') == 'true'
+        wait_for(lambda: ui720()['notifsPopups'] == 3, 'scrolled 4th notification dismissed by middle-click')
+        assert ui720()['remindersPopupCount'] == 6 and ui720()['popupBulkPickerOpen'] is True, ui720()
+        wait_for(
+            lambda: (lambda f: f is not None and f['contentY'] <= max(0.0, f['contentHeight'] - f['height']) + 0.5)(ui720()['notifsFlick']),
+            'notifsFlick contentY clamped after dismissal',
+        )
+        # Closing all notifications hides notifsFlick and restores window width to cardWidth (no empty gutter).
+        ipc720('closeAllNotifs')
+        wait_for(lambda: ui720()['notifsPopups'] == 0 and ui720()['notifsFlick'] is None, 'all overflowing notifications closed')
+        wait_for(lambda: ui720()['popupsImplicitWidth'] == ui720()['cardWidth'], 'window width restored to cardWidth')
         ipc720('pressEscape', 'popup')
         wait_for(lambda: ui720()['popupBulkPickerOpen'] is False, '720p popup bulk picker closed')
+
+        # Notifications-only overflow on 720p (0 reminders + 7 normal + 1 critical): capped <= 655px, scrollable, critical pinned at top.
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': []})
+        wait_for(lambda: ui720()['remindersCount'] == 0, 'reminders cleared for notifications-only overflow')
+        for i in range(7):
+            run(
+                '/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.Notifications',
+                '--object-path', '/org/freedesktop/Notifications', '--method', 'org.freedesktop.Notifications.Notify',
+                'Burst720', '0', 'dialog-information', f'Burst {i}', f'Body {i}', '[]', '{}', '15000',
+                env=env720,
+            )
+        run(
+            '/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.Notifications',
+            '--object-path', '/org/freedesktop/Notifications', '--method', 'org.freedesktop.Notifications.Notify',
+            'Burst720', '0', 'dialog-warning', 'Critical Top', 'Urgent body', '[]', '{"urgency": <byte 2>}', '0',
+            env=env720,
+        )
+        wait_for(lambda: ui720()['notifsPopups'] == 8 and ui720()['notifsFlick'] is not None, '8 notifications on 720p')
+        st_nonly = ui720()
+        assert 0 < st_nonly['popupsImplicitHeight'] <= max_onscreen and st_nonly['popupsWindowHeight'] <= max_onscreen, st_nonly
+        assert st_nonly['notifsFlick']['scrollbarVisible'] is True and st_nonly['notifsFlick']['contentHeight'] > st_nonly['notifsFlick']['height'], st_nonly
+        crit_card = [c for c in st_nonly['notifCards'] if c['summary'] == 'Critical Top'][0]
+        assert abs(crit_card['yInFlick']) < 1.0 and crit_card['bottomInFlick'] <= st_nonly['notifsFlick']['height'], crit_card
+        ipc720('closeAllNotifs')
+        wait_for(lambda: ui720()['notifsPopups'] == 0, 'cleared 8 notifications')
+        server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': many})
+        wait_for(lambda: ui720()['remindersPopupCount'] == 6, 'restored 6 reminders on 720p')
 
         # C-M6 + ScriptModel in-place update probe: same key updates title/location/locationUrl/canSnooze while preserving typed text and scroll position.
         assert ipc720('clickButton', 'popup', 'Snooze', '0') == 'true'

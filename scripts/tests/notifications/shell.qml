@@ -73,7 +73,8 @@ ShellRoot {
                 else if (!r.entry.seen && hdr && hdr.color == Theme.panel.accent) unseenRows++;
             }
             return JSON.stringify({count:Notifs.history.length,rows:rows.length,seenRows:seenRows,unseenRows:unseenRows,
-                first:Notifs.history[0]?.summary,firstRowSeen:rows.length>0?rows[0].entry.seen:null,seen:!Notifs.unseen,
+                first:Notifs.history[0]?.summary,last:Notifs.history.length>0?Notifs.history[Notifs.history.length-1].summary:"",
+                firstRowSeen:rows.length>0?rows[0].entry.seen:null,seen:!Notifs.unseen,
                 quiet:Notifs.quiet.length,popups:Notifs.popups.length,visible:panel.visible,width:f.width,height:f.height,max:f.maxHeight,outerY:f.children[0].contentY,
                 controlsY:panel.testControls.mapToItem(f,0,0).y,listHeight:l.height,content:l.contentHeight,y:l.contentY,
                 scrollbar:panel.testScrollbar.visible,focus:!!f.focusedItem});

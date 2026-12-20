@@ -209,8 +209,12 @@ def test(work: Path, compositor: str, scale: float, shots: Path | None, height: 
             shots.mkdir(parents=True, exist_ok=True)
             ipc("shot", str(shots / f"notifications-{compositor}-{scale}.png"))
             time.sleep(0.4)
+        # Close pinned -> marks 100 seen, then batch-push 5 unseen (95 seen + 5 unseen) right before hot-reload.
+        ipc("close")
+        assert state()["seen"], state()
+        ipc("push", 5)
 
-        # PersistentProperties retain the history through a real reload.
+        # PersistentProperties retain the coalesced history (order, content & seen flags) through a real reload.
         qml = root / "shell.qml"
         text = qml.read_text().replace("import QtTest", "").replace("TestCase { id: events; parent: panel.frameItem; when: false }", "")
         # QtTest cannot instantiate its singleton across a Quickshell reload.
@@ -219,11 +223,14 @@ def test(work: Path, compositor: str, scale: float, shots: Path | None, height: 
         qml.write_text(text + "\n// reload\n")
         wait_for(lambda: qs_log.read_text().count("Configuration Loaded") > loaded, "reload complete", proc=shell)
         wait_for(lambda: "target notification-test" in run_cmd("qs", "ipc", "--pid", pid, "show", env=env), "IPC after reload", proc=shell)
-        assert state()["count"] == 100, state()
+        s_rel = state()
+        assert s_rel["count"] == 100 and s_rel["first"] == "Message 5" and s_rel["last"] == "Extra 4" and not s_rel["seen"], s_rel
         ipc("preview")
         ipc("close")
         assert not state()["seen"], state()
         ipc("open")
+        s_rel_open = state()
+        assert s_rel_open["count"] == 100 and s_rel_open["seenRows"] == 95 and s_rel_open["unseenRows"] == 5, s_rel_open
         ipc("close")
         assert state()["seen"], state()
         ipc("open")
