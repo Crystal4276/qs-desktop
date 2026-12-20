@@ -129,7 +129,7 @@ function safeFileUrl(uri, fileUrlFn) {
     if (typeof uri !== "string" || !uri.startsWith("file://"))
         return "";
     const decoded = safeDecodeUri(uri.slice(7));
-    if (decoded === null || !decoded.startsWith("/"))
+    if (decoded === null || !decoded.startsWith("/") || decoded.indexOf("\0") !== -1)
         return "";
     return fileUrlFn(decoded);
 }
@@ -162,9 +162,11 @@ function iconSource(image, appIcon, fileUrlFn, iconSourceFn) {
     return iconSourceFn(app);
 }
 
-// Vérifie qu'un chemin décodé est strictement confiné sous rootDir (sans traversée « .. »).
+// Vérifie qu'un chemin décodé est strictement confiné sous rootDir (sans traversée « .. », « . » ni octet NUL).
 function isConfinedPath(path, rootDir) {
     if (typeof path !== "string" || typeof rootDir !== "string" || rootDir === "")
+        return false;
+    if (path.indexOf("\0") !== -1 || rootDir.indexOf("\0") !== -1)
         return false;
     const prefix = rootDir.endsWith("/") ? rootDir : `${rootDir}/`;
     if (!path.startsWith(prefix))
@@ -177,15 +179,19 @@ function isConfinedPath(path, rootDir) {
     return parts.length > 0 && parts[parts.length - 1] !== "";
 }
 
-// Chemin décodé d'une icône locale volatile à copier (null si hors dossiers volatils ou déjà dans iconRoot).
+// Chemin décodé d'une icône locale volatile à copier (null si hors dossiers volatils, traversée ou déjà dans iconRoot).
 function volatileIconPath(source, iconRoot, volatileDirs) {
     const path = typeof source === "string" && source.startsWith("file://") ? safeDecodeUri(source.slice(7)) : null;
-    const rootPrefix = iconRoot ? (iconRoot.endsWith("/") ? iconRoot : `${iconRoot}/`) : "";
-    if (!path || (rootPrefix !== "" && path.startsWith(rootPrefix)))
+    if (!path || path.indexOf("\0") !== -1)
         return null;
+    if (typeof iconRoot === "string" && iconRoot !== "") {
+        const rootNoSlash = iconRoot.replace(/\/+$/, "");
+        if (rootNoSlash !== "" && (path === rootNoSlash || isConfinedPath(path, rootNoSlash)))
+            return null;
+    }
     const dirs = volatileDirs ?? [];
     for (let i = 0; i < dirs.length; i++) {
-        if (path.startsWith(dirs[i]))
+        if (isConfinedPath(path, dirs[i]))
             return path;
     }
     return null;
@@ -292,7 +298,7 @@ function snapshotData(entry, imageKey) {
 function restoreHistory(rawJson, existingHistory, historyLength) {
     const parsed = parseJson(rawJson, []);
     const restored = Array.isArray(parsed)
-        ? parsed.map(h => h && h.imageKey ? stripDataImage(h) : h).filter(h => h)
+        ? parsed.filter(h => h && typeof h === "object").map(h => Object.freeze(h.imageKey ? stripDataImage(h) : Object.assign({}, h)))
         : [];
     const merged = restored.concat(existingHistory ?? []);
     return historyLength > 0 ? merged.slice(-historyLength) : merged;
@@ -323,7 +329,45 @@ function restoreIconFiles(rawJson, existingIconFiles) {
     return Object.assign({}, base, existingIconFiles ?? {});
 }
 
-// Sérialise l'historique en réutilisant le JSON déjà calculé pour les entrées figées inchangées.
+function _isPrimitive(value) {
+    return value === null || (typeof value !== "object" && typeof value !== "function");
+}
+
+// Capture les clés/valeurs primitives propres d'un objet plat sans accesseur ni toJSON ; null si non cachable.
+function _inspectPlainRecord(item) {
+    if (Array.isArray(item) || typeof item.toJSON === "function")
+        return null;
+    const keys = Object.keys(item);
+    const values = new Array(keys.length);
+    for (let i = 0; i < keys.length; i++) {
+        const desc = Object.getOwnPropertyDescriptor(item, keys[i]);
+        if (!desc || desc.get !== undefined || !_isPrimitive(desc.value))
+            return null;
+        values[i] = desc.value;
+    }
+    return { keys: keys, values: values };
+}
+
+function _matchesRecordSnapshot(item, prev) {
+    if (Array.isArray(item) || typeof item.toJSON === "function")
+        return false;
+    const keys = Object.keys(item);
+    if (keys.length !== prev.keys.length)
+        return false;
+    for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (k !== prev.keys[i])
+            return false;
+        const desc = Object.getOwnPropertyDescriptor(item, k);
+        if (!desc || desc.get !== undefined || !Object.is(desc.value, prev.values[i]))
+            return false;
+    }
+    return true;
+}
+
+// Sérialise l'historique en réutilisant le JSON déjà calculé :
+//  - chemin rapide O(1) pour les entrées figées (Object.isFrozen) à propriétés primitives propres ;
+//  - vérification complète des propriétés propres pour les objets non figés (invalidation sur toute mutation).
 function serializeHistory(history, cache) {
     const list = history ?? [];
     const nextCache = new Map();
@@ -331,15 +375,28 @@ function serializeHistory(history, cache) {
     let encoded = 0;
     for (let i = 0; i < list.length; i++) {
         const item = list[i];
-        const prev = cache ? cache.get(item) : undefined;
-        let json;
-        if (prev !== undefined && prev.seen === item.seen) {
-            json = prev.json;
-        } else {
-            json = JSON.stringify(item);
+        if (!item || typeof item !== "object") {
+            const raw = JSON.stringify(item);
+            parts[i] = raw === undefined ? "null" : raw;
             encoded++;
+            continue;
         }
-        nextCache.set(item, { seen: item.seen, json: json });
+        const prev = cache ? cache.get(item) : undefined;
+        if (prev !== undefined && (prev.frozen || _matchesRecordSnapshot(item, prev))) {
+            nextCache.set(item, prev);
+            parts[i] = prev.json;
+            continue;
+        }
+        const raw = JSON.stringify(item);
+        const json = raw === undefined ? "null" : raw;
+        encoded++;
+        const snap = _inspectPlainRecord(item);
+        if (snap !== null) {
+            if (Object.isFrozen(item))
+                nextCache.set(item, { frozen: true, json: json });
+            else
+                nextCache.set(item, { frozen: false, keys: snap.keys, values: snap.values, json: json });
+        }
         parts[i] = json;
     }
     return { json: `[${parts.join(",")}]`, cache: nextCache, encoded: encoded };

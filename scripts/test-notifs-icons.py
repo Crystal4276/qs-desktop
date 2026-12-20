@@ -85,6 +85,28 @@ ShellRoot {
             Notifs.markSeen();
         }
 
+        function probeArchiveReuse(): string {
+            Notifs.clearHistory();
+            const shared = { summary: "First", appName: "Reuse", body: "Body 1", icon: "", timestamp: 100 };
+            Notifs.archive(shared, false);
+            const firstKey = shared.key;
+            shared.summary = "Second";
+            shared.body = "Body 2";
+            Notifs.archive(shared, true);
+            const secondKey = shared.key;
+            Notifs.flushPersist();
+            const h = Notifs.history;
+            return JSON.stringify({
+                firstKey: firstKey,
+                secondKey: secondKey,
+                len: h.length,
+                frozen0: Object.isFrozen(h[0]),
+                frozen1: Object.isFrozen(h[1]),
+                e0: { key: h[0].key, summary: h[0].summary, body: h[0].body, seen: h[0].seen },
+                e1: { key: h[1].key, summary: h[1].summary, body: h[1].body, seen: h[1].seen }
+            });
+        }
+
         function runCodecUnitTests(): string {
             const fail = msg => { throw new Error(msg); };
             const eq = (a, b, label) => {
@@ -129,8 +151,18 @@ ShellRoot {
             eq(Codec.isConfinedPath("/rt/icons-evil/1.png", "/rt/icons"), false, "confined prefix sibling");
             eq(Codec.isConfinedPath("/rt/icons/i1/../../etc/passwd", "/rt/icons"), false, "confined traversal");
             eq(Codec.isConfinedPath("/rt/icons/i1/.", "/rt/icons"), false, "confined dot");
+            eq(Codec.isConfinedPath("/rt/icons/i1/a\0b.png", "/rt/icons"), false, "confined NUL in path");
+            eq(Codec.isConfinedPath("/rt/icons/i1/a.png", "/rt/\0icons"), false, "confined NUL in root");
+            eq(Codec.safeFileUrl("file:///tmp/a%00b.png", fUrl), "", "safeFileUrl NUL rejected");
             eq(Codec.volatileIconPath("file:///tmp/a.png", "/rt/icons", ["/tmp/"]), "/tmp/a.png", "volatile ok");
+            eq(Codec.volatileIconPath("file:///tmp/../../etc/hosts", "/rt/icons", ["/tmp/"]), null, "volatile rejects .. traversal");
+            eq(Codec.volatileIconPath("file:///tmp/sub/./a.png", "/rt/icons", ["/tmp/"]), null, "volatile rejects . segment");
+            eq(Codec.volatileIconPath("file:///tmp/a.png%00.jpg", "/rt/icons", ["/tmp/"]), null, "volatile rejects NUL byte");
+            eq(Codec.volatileIconPath("file:///tmp/", "/rt/icons", ["/tmp/"]), null, "volatile rejects dir itself");
             eq(Codec.volatileIconPath("file:///rt/icons/i1/1.png", "/rt/icons", ["/rt/"]), null, "volatile skip cached");
+            eq(Codec.volatileIconPath("file:///rt/icons", "/rt/icons", ["/rt/"]), null, "volatile skip iconRoot itself");
+            eq(Codec.volatileIconPath("file:///rt/icons/", "/rt/icons", ["/rt/"]), null, "volatile skip iconRoot trailing slash");
+            eq(Codec.volatileIconPath("file:///rt/icons-other/a.png", "/rt/icons", ["/rt/"]), "/rt/icons-other/a.png", "volatile allows sibling dir");
             eq(Codec.cachedIconExtension("/tmp/foo.PNG"), ".PNG", "ext normal");
             eq(Codec.cachedIconExtension("/tmp/.hidden"), "", "ext hidden");
             const plan = Codec.planIconPrune({
@@ -168,6 +200,49 @@ ShellRoot {
             const removed = marked.slice(1);
             const r4 = Codec.serializeHistory(removed, r3.cache);
             eq(r4.encoded, 0, "removal encodes 0 entries");
+
+            // Invalidation on any field mutation of an unfrozen entry, nested object safety, frozen O(1) path, and null/undefined safety.
+            const mut = { key: 1, summary: "S0", body: "B0", icon: "i0", seen: false };
+            const m1 = Codec.serializeHistory([mut], new Map());
+            eq(m1.encoded, 1, "mut initial encode");
+            eq(Codec.serializeHistory([mut], m1.cache).encoded, 0, "mut unchanged hits cache");
+            mut.body = "B1";
+            const m2 = Codec.serializeHistory([mut], m1.cache);
+            eq(m2.encoded, 1, "mut body invalidates cache");
+            eq(JSON.parse(m2.json)[0].body, "B1", "mut body updated JSON");
+            mut.icon = "i1";
+            const m3 = Codec.serializeHistory([mut], m2.cache);
+            eq(m3.encoded, 1, "mut icon invalidates cache");
+            eq(JSON.parse(m3.json)[0].icon, "i1", "mut icon updated JSON");
+            mut.summary = "S1";
+            const m4 = Codec.serializeHistory([mut], m3.cache);
+            eq(m4.encoded, 1, "mut summary invalidates cache");
+            eq(JSON.parse(m4.json)[0].summary, "S1", "mut summary updated JSON");
+            mut.extra = 42;
+            const m5 = Codec.serializeHistory([mut], m4.cache);
+            eq(m5.encoded, 1, "mut added key invalidates cache");
+            eq(JSON.parse(m5.json)[0].extra, 42, "mut added key JSON");
+            delete mut.extra;
+            const m6 = Codec.serializeHistory([mut], m5.cache);
+            eq(m6.encoded, 1, "mut deleted key invalidates cache");
+            eq(JSON.parse(m6.json)[0].extra, undefined, "mut deleted key JSON");
+
+            const nested = Object.freeze({ key: 2, meta: { v: 1 } });
+            const n1 = Codec.serializeHistory([nested], new Map());
+            nested.meta.v = 2;
+            const n2 = Codec.serializeHistory([nested], n1.cache);
+            eq(n2.encoded, 1, "nested non-primitive value is never served stale");
+            eq(JSON.parse(n2.json)[0].meta.v, 2, "nested mutation reflected in JSON");
+
+            const frozenFlat = Object.freeze({ key: 3, summary: "Frozen", body: "Immutable", icon: "a", seen: false });
+            const f1 = Codec.serializeHistory([frozenFlat], new Map());
+            eq(f1.cache.get(frozenFlat).frozen, true, "frozen flat entry marked frozen fast path");
+            const f2 = Codec.serializeHistory([frozenFlat], f1.cache);
+            eq(f2.encoded, 0, "frozen flat entry hits O(1) cache");
+
+            const nullRes = Codec.serializeHistory([null, undefined, frozenFlat], f2.cache);
+            eq(nullRes.encoded, 2, "null/undefined do not throw and frozen entry still hits cache");
+            eq(nullRes.json, JSON.stringify([null, undefined, frozenFlat]), "null/undefined JSON matches JSON.stringify");
 
             const restored = Codec.restoreHistory(JSON.stringify([
                 { key: 1, summary: "DataImg", icon: "image://qsimage/9", fallbackIcon: "image://icon/app", imageKey: 7 },
@@ -403,6 +478,9 @@ def main() -> None:
             assert ipc("probeIconSource", "image://icon/bad%ZZ", "dialog-information") == "image://icon/dialog-information"
             assert ipc("probeIconSource", "image://icon//tmp/100%25.png", "dialog-information") == "file:///tmp/100%25.png"
             assert ipc("probeKeepIcon", "file:///tmp/100%.png", "999") == "file:///tmp/100%.png"
+            # Path traversal through volatile /tmp/ must NOT copy /etc/hosts into iconCache.
+            assert ipc("probeKeepIcon", "file:///tmp/../../etc/hosts", "998") == "file:///tmp/../../etc/hosts"
+            assert ipc("probeKeepIcon", "file:///tmp/a.png%00.jpg", "997") == "file:///tmp/a.png%00.jpg"
 
             # Close all -> archived into history with text & icons preserved; verify coalesced batch flush (1 hist + 1 live).
             ipc("resetMetrics")
@@ -433,6 +511,15 @@ def main() -> None:
             wait_for(lambda: st()["iconFilesCount"] == 0, "pruned cached icons", proc=proc)
             wait_for(lambda: all(not p.exists() for p in cached_copies), "cached copies deleted from disk")
             assert outside_sentinel.exists(), "pruneIcons() must never delete files outside iconRoot"
+
+            # Reusing the same object across two archive() calls must clone & freeze without mutating the earlier entry.
+            reuse = json.loads(ipc("probeArchiveReuse"))
+            assert reuse["len"] == 2 and reuse["firstKey"] != reuse["secondKey"], reuse
+            assert reuse["frozen0"] is True and reuse["frozen1"] is True, reuse
+            assert reuse["e0"] == {"key": reuse["firstKey"], "summary": "First", "body": "Body 1", "seen": False}, reuse
+            assert reuse["e1"] == {"key": reuse["secondKey"], "summary": "Second", "body": "Body 2", "seen": True}, reuse
+            ipc("clearHistory")
+            wait_for(lambda: len(st()["history"]) == 0, "history cleared after archive reuse check", proc=proc)
 
             # Coalesced batch serialization & incremental entry cache checks:
             # 1) 100 archived items in a single batch -> 1 history flush, 100 entries encoded (vs 100 flushes / 5050 encoded before).

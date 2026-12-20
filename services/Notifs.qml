@@ -410,7 +410,7 @@ Singleton {
             const entry = byKey[h.key];
             if (entry) {
                 entry.historyKey = ++persist.nextKey;
-                updated.push(Object.assign(snapshot(entry), { seen: false, key: entry.historyKey }));
+                updated.push(Object.freeze(Object.assign({}, snapshot(entry), { seen: false, key: entry.historyKey })));
             }
         }
         if (updated.length > 0)
@@ -527,7 +527,11 @@ Singleton {
 
     // `key` : identifiant de l'entrée (liste du centre de notifications).
     function archive(item, seen: bool): void {
-        history = [...history, Object.assign(item, { seen, key: ++persist.nextKey })].slice(-historyLength);
+        const key = ++persist.nextKey;
+        if (item && typeof item === "object" && !Object.isFrozen(item))
+            item.key = key;
+        const record = Object.freeze(Object.assign({}, item, { seen, key }));
+        history = [...history, record].slice(-historyLength);
     }
 
     function close(entry): void {
@@ -603,7 +607,7 @@ Singleton {
     // Centre de notifications ouvert : tout est vu.
     function markSeen(): void {
         if (unseen)
-            history = history.map(h => h.seen ? h : Object.assign({}, h, { seen: true }));
+            history = history.map(h => h.seen ? h : Object.freeze(Object.assign({}, h, { seen: true })));
     }
 
     // Ligne d'une notification silencieuse encore suivie : elle est fermée (écartée par toi).
