@@ -74,12 +74,19 @@ l'outil de revue change : utiliser celui du harness où l'on tourne. En cas de d
 
 Les bancs tournent dans des répertoires temporaires isolés (perdus au redémarrage). Une petite bibliothèque interne,
 `scripts/tests/bench.py` (complétée par `scripts/tests/wayland_input.py` pour les périphériques Wayland virtuels et
-testée par `scripts/test-bench-helpers.py`), mutualise les étapes communes : copie du dépôt, environnement XDG nettoyé,
-neutralisation des commandes sensibles (`nordvpn`, `systemctl`, `brightnessctl`, `notify-send`), lancement Sway headless
-ou Hyprland imbriqué, démarrage Quickshell sur bus D-Bus privé avec PID vérifié, IPC par `--pid`, nettoyage des groupes
-de processus / montages FUSE et contrôle des journaux sans codes ANSI. `test-notifications.py` et `test-wallpapers.py`
-l'utilisent déjà ; les autres bancs y migrent progressivement. Reprendre le bloc d'environnement de `scripts/test-outputs.sh`
-pour les scripts shell.
+testée par `scripts/test-bench-helpers.py`), mutualise les étapes communes : copie du dépôt, environnement XDG nettoyé
+avec **configuration explicite du thème d'icônes du banc** (`Papirus-Dark` par défaut via `XDG_CONFIG_HOME/qt6ct/qt6ct.conf`,
+`QT_QPA_PLATFORMTHEME=qt6ct` et `gtk-3.0/settings.ini`, sans dépendre de `~/.config`), neutralisation des commandes
+sensibles et des CLI d'agents (`nordvpn`, `systemctl`, `brightnessctl`, `notify-send`, `agy`, `codex`, `claude`, `grok`),
+lancement Sway headless ou Hyprland imbriqué (simple ou multi-écran avec contrôle anti-écrans physiques), démarrage
+Quickshell sur bus D-Bus privé avec PID vérifié, IPC par `--pid`, nettoyage des groupes de processus / montages FUSE et
+analyse des journaux sans codes ANSI (`analyze_log` / `assert_clean_log` **signale séparément** l'écart de version Qt
+connu `Quickshell was built against Qt …` sur une ligne `NOTE` dédiée tout en continuant d'échouer sur toute vraie erreur
+ou avertissement QML/runtime). `test-notifications.py`, `test-wallpapers.py`, `test-bar.py`, `test-overview.py`,
+`test-screenshot.py`, `test-reminders.py` et `test-overview-layout.py` reposent dessus (et `test-cpu.py`,
+`test-gpu-qml.py`, `test-idle-lock.py` utilisent son contrôle de journal strict). Chaque scénario conserve ses propres
+interactions, simulations métier et assertions. Reprendre le bloc d'environnement de `scripts/test-outputs.sh` pour les
+scripts shell.
 
 **Sway isolé (headless)** — lançable depuis n'importe quelle session :
 - `WLR_BACKENDS=headless WLR_RENDERER=pixman sway`, écrans virtuels `swaymsg create_output` puis `output HEADLESS-N pos … res …`.
@@ -132,6 +139,68 @@ verrouillage).
 | `crop.sh <image> <géométrie>` | recadrage ImageMagick |
 | `perf.sh snap\|idle\|ab` | mesures mémoire / CPU (`docs/PERFORMANCE.md`) |
 
+## Parcours de test
+
+Trois parcours graduels construits à partir des scripts existants, sans nouveau lanceur à maintenir :
+
+| Parcours | Quand le lancer | Contenu |
+|---|---|---|
+| **Rapide** | À chaque modification | Syntaxe, tests ciblés et outils communs du banc |
+| **Fonctionnel** | Avant de valider une phase | Parcours utilisateur concerné sur bureau isolé, démarrage complet et rechargement |
+| **Complet** | Avant une validation générale | Sway et Hyprland, configurations d’écran, mesures de référence et contrôles matériels pertinents |
+
+**Rapide** (quelques secondes, sans compositeur Wayland) :
+```sh
+python3 -m py_compile scripts/tests/bench.py scripts/test-*.py
+python3 scripts/test-bench-helpers.py
+python3 scripts/test-service-mocks.py
+# + tests ciblés de la zone touchée (exemples) :
+python3 scripts/test-overview-layout.py
+python3 scripts/test-screenshot.py --unit-only
+python3 scripts/test-clirunner.py
+python3 scripts/test-monitor.py
+python3 scripts/test-agenda.py
+python3 scripts/test-notifs-icons.py
+python3 scripts/check-publication.py HEAD <base>
+```
+
+**Fonctionnel** (avant de valider une phase — bureau isolé, démarrage complet et rechargement à chaud) :
+```sh
+# Exécuter les bancs du domaine modifié (ex. barre, vue d'ensemble, captures, rappels, notifications, fonds) :
+python3 scripts/test-bar.py --mode all --compositor sway
+python3 scripts/test-overview.py sway
+python3 scripts/test-screenshot.py --compositor sway
+python3 scripts/test-reminders.py
+python3 scripts/test-notifications.py --compositor sway
+python3 scripts/test-wallpapers.py --compositor sway
+# Démarrage complet + rechargements à chaud + isolation :
+python3 scripts/test-service-lifecycle.py --compositor sway
+python3 scripts/test-bench-isolation.py
+python3 scripts/check-publication.py HEAD <base>
+```
+
+**Complet** (avant une validation générale — parité Sway + Hyprland, multi-écran/échelles, mesures et matériel) :
+```sh
+# Parité Sway et Hyprland + configurations d'écran et échelles :
+scripts/test-outputs.sh sway && scripts/test-outputs.sh hyprland
+python3 scripts/test-bar.py --mode all --compositor sway
+python3 scripts/test-bar.py --mode all --compositor hyprland
+python3 scripts/test-overview.py sway && python3 scripts/test-overview.py hyprland
+python3 scripts/test-screenshot.py --compositor both
+python3 scripts/test-notifications.py --compositor sway --scale 1.5 --height 720
+python3 scripts/test-notifications.py --compositor hyprland
+python3 scripts/test-wallpapers.py --compositor sway --scale 1.5
+python3 scripts/test-wallpapers.py --compositor hyprland
+python3 scripts/test-reminders.py
+python3 scripts/test-charging.py --compositor sway && python3 scripts/test-charging.py --compositor hyprland
+python3 scripts/test-service-lifecycle.py --compositor sway && python3 scripts/test-service-lifecycle.py --compositor hyprland
+python3 scripts/test-cpu.py && python3 scripts/test-gpu-qml.py && python3 scripts/test-idle-lock.py
+# Mesures de référence (docs/PERFORMANCE.md) et contrôles matériels pertinents :
+scripts/perf.sh snap
+python3 scripts/test-cpu.py --live   # optionnel : sonde thermique CPU requise (arrêt auto à 80 °C)
+# + vérifications manuelles ciblées listées dans PROGRESS.md (et VM d'installation si install.sh / boot touchés).
+```
+
 ## Table des tests par domaine
 
 Sélectionner les tests selon la zone modifiée. **Local** : sans compositeur Wayland ; **Banc isolé** : Sway headless et/ou
@@ -151,7 +220,7 @@ Hyprland imbriqué + bus privé ; **Matériel réel** : vérification manuelle s
 | **Agenda, notifications & agents** | `test-agenda.py`, `test-notifs-icons.py`, `test-agent-usage.py` | `test-notifications.py --compositor sway\|hyprland`, `test-reminders.py` | Événement Thunderbird réel, centre avec trousseau |
 | **Barre & fonds d'écran** | `test-service-mocks.py`, `test-bench-helpers.py` | `test-bar.py --mode deterministic\|resilience\|all --compositor sway\|hyprland`, `test-wallpapers.py --compositor sway\|hyprland`, `test-wayland-input.py` | Rendu 1280–3440 px, échelle 1 / 1,5 |
 | **Installation & publication** | `test-install.py`, `test-uninstall.py`, `test-codex-toml.py`, `test-publication.py`, `test-sync-repo.py`, `test-bench-isolation.py`, `test-reflector.py`, `test-greeter-cleanup.py`, `check-publication.py` | — | VM Arch vierge / chiffrée / UKI, laptop |
-| **Services & matériel** | `test-gpu.py`, `test-monitor.py`, `test-desktop-env.py`, `dbus-run-session -- python3 scripts/test-bluetooth-profiles.py` | `test-service-lifecycle.py --compositor sway\|hyprland`, `test-cpu.py`, `test-gpu-qml.py` | Appairage Bluetooth, USB LUKS, VRAM en jeu |
+| **Services & matériel** | `test-gpu.py`, `test-monitor.py`, `test-clirunner.py`, `test-desktop-env.py`, `dbus-run-session -- python3 scripts/test-bluetooth-profiles.py` | `test-service-lifecycle.py --compositor sway\|hyprland`, `test-cpu.py`, `test-gpu-qml.py` | Appairage Bluetooth, USB LUKS, VRAM en jeu |
 
 ## Compte rendu de fin de phase
 
