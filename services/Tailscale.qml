@@ -2,7 +2,6 @@ pragma Singleton
 
 import QtQuick
 import Quickshell
-import Quickshell.Io
 
 // Tailscale (onglet du panneau VPN, ta demande du 2026-10-19) : état, appareils du tailnet, nœud de sortie et options, par
 // la commande `tailscale` (pas de bibliothèque native). Lecture sans droits (`status --json`, `debug prefs`) ; les actions
@@ -118,16 +117,25 @@ Singleton {
     // toutes les 5 s.
     property bool prefsStale: true
     property bool fullStatus: false   // lecture en cours avec la liste des appareils
+    property bool reading: false
+    function endIfIdle(): void {
+        if (!statusQuery.busy && !prefsQuery.busy)
+            reading = false;
+    }
     function read(): void {
         if (!available)
             return;
-        if (!statusQuery.running)
+        if (!statusQuery.busy) {
             fullStatus = polling;   // liste complète ou non : décidée au lancement, pas à l'arrivée du résultat
-        statusQuery.running = true;
-        if (prefs === null || polling && prefsStale) {
-            prefsStale = false;
-            prefsQuery.running = true;
+            reading = true;
+            statusQuery.runCommand(["timeout", "10", "tailscale", "status", "--json", ...(fullStatus ? [] : ["--peers=false"])]);
         }
+        if ((prefs === null || polling && prefsStale) && !prefsQuery.busy) {
+            prefsStale = false;
+            reading = true;
+            prefsQuery.runCommand(["timeout", "10", "tailscale", "debug", "prefs"]);
+        }
+        endIfIdle();
     }
     function clearErrors(): void {
         cli.error = "";
@@ -173,53 +181,61 @@ Singleton {
         id: poller
         tab: "tailscale"
         active: root.available
-        busy: statusQuery.running || prefsQuery.running
+        busy: root.reading
         onRead: root.read()
         onPanelOpened: root.prefsStale = true   // réglage fait ailleurs (terminal) depuis la dernière ouverture
         onPanelClosed: root.clearErrors()
     }
 
-    Process {
+    CliRunner {
         id: statusQuery
-        // Onglet fermé : l'état seul (`--peers=false`) ; la liste complète (des centaines de nœuds Mullvad possibles) est lue à
-        // l'ouverture de l'onglet.
-        // Bornée (démon figé : sans cela, Poller resterait occupé pour la session).
-        command: ["timeout", "10", "tailscale", "status", "--json", ...(root.fullStatus ? [] : ["--peers=false"])]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                // Code 1 quand Tailscale est arrêté (JSON quand même) comme quand le démon est injoignable (pas de JSON) : le
-                // JSON fait foi.
+        program: "tailscale"
+        probe: false
+        onFinished: {
+            // Code 1 quand Tailscale est arrêté (JSON quand même) comme quand le démon est injoignable (pas de JSON) : le
+            // JSON fait foi, jamais sur délai dépassé (124), démarrage raté (-1) ou crash.
+            let parsed = null;
+            if (normalExit && (code === 0 || code === 1)) {
                 try {
-                    const status = JSON.parse(text);
-                    // Lecture de fond (`--peers=false`) : appareils de la dernière lecture complète gardés, affichés à
-                    // l'ouverture de l'onglet le temps de la relire (pas « 0 of 0 devices »).
-                    if (!root.fullStatus && status && root.status?.Peer)
-                        status.Peer = root.status.Peer;
-                    root.status = status;
-                    root.installed = true;
-                    root.failures = 0;
-                } catch (e) {
-                    root.failures++;
-                    if (root.failures >= 2) {
-                        root.status = null;
-                        root.installed = false;
-                    }
+                    const candidate = JSON.parse(output);
+                    if (candidate && typeof candidate === "object" && !Array.isArray(candidate) && typeof candidate.BackendState === "string")
+                        parsed = candidate;
+                } catch (e) {}
+            }
+            if (parsed) {
+                // Lecture de fond (`--peers=false`) : appareils de la dernière lecture complète gardés, affichés à
+                // l'ouverture de l'onglet le temps de la relire (pas « 0 of 0 devices »).
+                if (!root.fullStatus && root.status?.Peer)
+                    parsed.Peer = root.status.Peer;
+                root.status = parsed;
+                root.installed = true;
+                root.failures = 0;
+            } else {
+                root.failures++;
+                if (root.failures >= 2) {
+                    root.status = null;
+                    root.installed = false;
                 }
             }
+            root.endIfIdle();
         }
     }
 
-    Process {
+    CliRunner {
         id: prefsQuery
-        command: ["timeout", "10", "tailscale", "debug", "prefs"]
-        stdout: StdioCollector {
-            onStreamFinished: {
+        program: "tailscale"
+        probe: false
+        onFinished: {
+            if (succeeded) {
                 try {
-                    root.prefs = JSON.parse(text);
+                    const candidate = JSON.parse(output);
+                    if (candidate && typeof candidate === "object" && !Array.isArray(candidate))
+                        root.prefs = candidate;
                 } catch (e) {
                     // Lecture ratée (délai) : dernières préférences connues gardées (pas de « Read only » passager).
                 }
             }
+            root.endIfIdle();
         }
     }
 }

@@ -14,7 +14,7 @@ Singleton {
     property int count: 0
 
     function refresh(): void {
-        check.running = true;
+        check.run([]);
     }
 
     // Sans commande dans la config machine : paru, sinon yay, sinon pacman (comme l'ancien update-wrapper.sh).
@@ -28,23 +28,22 @@ Singleton {
         upgrade.running = true;
     }
 
-    Process {
+    // Code 0 : liste de paquets ; code 2 : aucune mise à jour ; autre erreur (réseau…) : dernier compte gardé, nouvel essai bientôt ;
+    // code -1 : checkupdates absent (autre distribution), ne réessaie pas.
+    CliRunner {
         id: check
-        command: ["checkupdates"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (text.trim() === "")   // aucune mise à jour ou erreur : traité à la sortie
-                    return;
-                root.count = text.split("\n").filter(l => l.trim() !== "").length;
-                console.info(`Updates: ${root.count} mise(s) à jour en attente`);
-            }
-        }
-        // Code 2 : aucune mise à jour ; 1 : erreur (réseau…) : dernier compte gardé, nouvel essai bientôt ; absent : ne démarre pas.
-        onExited: code => {
-            if (code === 2)
+        program: "checkupdates"
+        probe: false
+        onFinished: {
+            if (succeeded) {
+                root.count = output.split("\n").filter(l => l.trim() !== "").length;
+                if (root.count > 0)
+                    console.info(`Updates: ${root.count} mise(s) à jour en attente`);
+            } else if (normalExit && code === 2) {
                 root.count = 0;
-            else if (code !== 0)
+            } else if (code !== -1) {
                 retry.start();
+            }
         }
     }
 

@@ -2,7 +2,6 @@ pragma Singleton
 
 import QtQuick
 import Quickshell
-import Quickshell.Io
 
 // VPN gérés par NetworkManager (onglet VPN du panneau VPN, sous OpenConnect ; ARCHITECTURE § 7.9) : profils de type `vpn` (extensions
 // OpenVPN, OpenConnect, L2TP…) et `wireguard`. Quickshell.Networking 0.3.2 n'expose pas les VPN : `nmcli`. Lecture toutes les
@@ -33,8 +32,8 @@ Singleton {
         id: poller
         tab: "vpn"
         active: cli.available
-        busy: list.running
-        onRead: list.running = true
+        busy: listQuery.busy
+        onRead: listQuery.run(["-t", "-f", "NAME,UUID,TYPE,STATE", "connection", "show"])
         onPanelClosed: cli.error = ""
     }
 
@@ -47,16 +46,17 @@ Singleton {
         }
     }
 
-    Process {
-        id: list
-        command: ["nmcli", "-t", "-f", "NAME,UUID,TYPE,STATE", "connection", "show"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                root.profiles = text.split("\n").filter(l => l !== "").map(l => Network.splitTerse(l))
-                    .filter(f => f.length === 4 && (f[2] === "vpn" || f[2] === "wireguard"))
-                    .map(f => ({ name: f[0], uuid: f[1], type: f[2], state: f[3] }))
-                    .sort((a, b) => a.name.localeCompare(b.name));
-            }
+    CliRunner {
+        id: listQuery
+        program: "nmcli"
+        probe: false
+        onFinished: {
+            if (!succeeded)
+                return;
+            root.profiles = output.split("\n").filter(l => l !== "").map(l => Network.splitTerse(l))
+                .filter(f => f.length === 4 && (f[2] === "vpn" || f[2] === "wireguard"))
+                .map(f => ({ name: f[0], uuid: f[1], type: f[2], state: f[3] }))
+                .sort((a, b) => a.name.localeCompare(b.name));
         }
     }
 }

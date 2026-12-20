@@ -2,7 +2,6 @@ pragma Singleton
 
 import QtQuick
 import Quickshell
-import Quickshell.Io
 
 // ZeroTier (onglet du panneau VPN, ta demande du 2026-10-19) par `zerotier-cli -j`. Il exige le jeton du service :
 // copie personnelle `~/.zeroTierOneAuthToken` (ton choix, install.sh la propose). Avec lui : nœud, réseaux (nom, état, adresses,
@@ -78,10 +77,10 @@ Singleton {
     // Relecture : onglet affiché (5 s) ; sinon 60 s, pour l'icône VPN du tray et un service pas encore joint (démarrage avant le
     // démon, redémarrage).
     // Lecture en deux temps (`info`, puis `listnetworks` ou les interfaces) : `reading` la couvre entière, pour que Poller ne
-    // relance rien entre les deux ; remis à faux quand plus rien ne tourne (y compris une commande qui n'a pas démarré).
+    // relance rien entre les deux ; remis à faux quand plus rien ne tourne.
     property bool reading: false
     function endIfIdle(): void {
-        if (!infoQuery.running && !networksQuery.running && !addressQuery.running)
+        if (!infoQuery.busy && !networksQuery.busy && !addressQuery.busy)
             reading = false;
     }
     // Pourquoi le mode lecture seule : jeton absent (sinon : service injoignable). Seulement si le service a créé son jeton
@@ -91,14 +90,18 @@ Singleton {
     property bool serviceReady: false
 
     // Vérifié au démarrage et à chaque jeton manquant (service démarré après Quickshell).
-    Process {
-        id: serviceCheck
-        running: root.available
+    function checkService(): void {
         // Dossier du service pas toujours lisible (0700 selon la distribution) : `systemctl` en second.
-        command: ["sh", "-c", "test -e /var/lib/zerotier-one/authtoken.secret || systemctl is-active --quiet zerotier-one"]
-        onExited: code => root.serviceReady = code === 0
+        serviceCheck.runCommand(["sh", "-c", "test -e /var/lib/zerotier-one/authtoken.secret || systemctl is-active --quiet zerotier-one"]);
     }
-    onTokenMissingChanged: if (tokenMissing) serviceCheck.running = true
+    CliRunner {
+        id: serviceCheck
+        program: "sh"
+        probe: false
+        onFinished: root.serviceReady = succeeded
+    }
+    onAvailableChanged: if (available) checkService()
+    onTokenMissingChanged: if (tokenMissing) checkService()
 
     Poller {
         id: poller
@@ -109,7 +112,8 @@ Singleton {
             if (!root.available)
                 return;
             root.reading = true;
-            infoQuery.running = true;
+            if (!infoQuery.runCommand(["timeout", "10", "zerotier-cli", "-j", "info"]))
+                root.endIfIdle();
         }
         onPanelClosed: root.clearErrors()
     }
@@ -119,79 +123,88 @@ Singleton {
         info = null;
         networks = [];
         authorized = false;
-        addressQuery.running = true;
+        if (!addressQuery.run(["-j", "addr"]))
+            endIfIdle();
     }
 
-    Process {
+    CliRunner {
         id: infoQuery
-        command: ["timeout", "10", "zerotier-cli", "-j", "info"]   // bornée : service figé
-        onRunningChanged: if (!running) Qt.callLater(root.endIfIdle)
-        stdout: StdioCollector {
-            id: infoOut
-        }
-        stderr: StdioCollector {
-            id: infoErr
-        }
-        onExited: code => {
+        program: "zerotier-cli"
+        probe: false
+        onFinished: {
             root.readOnce = true;
-            try {
-                const d = JSON.parse(infoOut.text);
-                root.info = { address: d.address ?? "", online: d.online ?? false };
+            let parsed = null;
+            if (succeeded) {
+                try {
+                    const candidate = JSON.parse(output);
+                    if (candidate && typeof candidate === "object" && !Array.isArray(candidate))
+                        parsed = candidate;
+                } catch (e) {}
+            }
+            if (parsed) {
+                root.info = { address: parsed.address ?? "", online: parsed.online ?? false };
                 root.authorized = true;
                 root.tokenMissing = false;
                 root.failures = 0;
-                networksQuery.running = true;
-            } catch (e) {
-                root.failures++;
-                // « authtoken.secret not found or readable » (code 2) : pas de jeton.
-                // Jeton absent (« authtoken.secret not found », stderr) ou refusé (jeton périmé après réinstallation du service :
-                // « 401 info {} » sur stdout).
-                // Autre échec (délai, service figé) : rien n'est appris sur le jeton, la valeur précédente reste.
-                if (infoErr.text.includes("authtoken") || infoOut.text.trim().startsWith("401"))
-                    root.tokenMissing = true;
-                if (root.tokenMissing || root.failures >= 2)
-                    root.fallBack();
+                if (!networksQuery.runCommand(["timeout", "10", "zerotier-cli", "-j", "listnetworks"]))
+                    root.endIfIdle();
+                return;
             }
+            root.failures++;
+            // « authtoken.secret not found or readable » (code 2) : pas de jeton.
+            // Jeton absent (« authtoken.secret not found », stderr) ou refusé (jeton périmé après réinstallation du service :
+            // « 401 info {} » sur stdout).
+            // Autre échec (délai, service figé) : rien n'est appris sur le jeton, la valeur précédente reste.
+            if (stderrOutput.includes("authtoken") || output.trim().startsWith("401"))
+                root.tokenMissing = true;
+            if (root.tokenMissing || root.failures >= 2)
+                root.fallBack();
+            else
+                root.endIfIdle();
         }
     }
 
-    Process {
+    CliRunner {
         id: networksQuery
-        command: ["timeout", "10", "zerotier-cli", "-j", "listnetworks"]
-        onRunningChanged: if (!running) Qt.callLater(root.endIfIdle)
-        stdout: StdioCollector {
-            onStreamFinished: {
+        program: "zerotier-cli"
+        probe: false
+        onFinished: {
+            if (succeeded) {
                 try {
-                    root.networks = JSON.parse(text).map(n => ({
-                        id: n.nwid ?? n.id ?? "",
-                        name: n.name || n.nwid || "",
-                        status: n.status ?? "",
-                        type: n.type ?? "",
-                        addresses: (n.assignedAddresses ?? []).map(a => a.split("/")[0]),
-                        allowDns: n.allowDNS ?? false
-                    }));
-                } catch (e) {
-                    root.networks = [];
-                }
+                    const list = JSON.parse(output);
+                    if (Array.isArray(list)) {
+                        root.networks = list.map(n => ({
+                            id: n.nwid ?? n.id ?? "",
+                            name: n.name || n.nwid || "",
+                            status: n.status ?? "",
+                            type: n.type ?? "",
+                            addresses: (n.assignedAddresses ?? []).map(a => a.split("/")[0]),
+                            allowDns: n.allowDNS ?? false
+                        }));
+                    }
+                } catch (e) {}
             }
+            root.endIfIdle();
         }
     }
 
-    Process {
+    CliRunner {
         id: addressQuery
-        command: ["ip", "-j", "addr"]
-        onRunningChanged: if (!running) Qt.callLater(root.endIfIdle)
-        stdout: StdioCollector {
-            onStreamFinished: {
+        program: "ip"
+        probe: false
+        onFinished: {
+            if (succeeded) {
                 try {
-                    root.interfaces = JSON.parse(text).filter(i => i.ifname.startsWith("zt")).map(i => ({
-                        name: i.ifname,
-                        address: (i.addr_info ?? []).find(a => a.family === "inet")?.local ?? ""
-                    })).filter(i => i.address !== "");
-                } catch (e) {
-                    root.interfaces = [];
-                }
+                    const list = JSON.parse(output);
+                    if (Array.isArray(list)) {
+                        root.interfaces = list.filter(i => i.ifname.startsWith("zt")).map(i => ({
+                            name: i.ifname,
+                            address: (i.addr_info ?? []).find(a => a.family === "inet")?.local ?? ""
+                        })).filter(i => i.address !== "");
+                    }
+                } catch (e) {}
             }
+            root.endIfIdle();
         }
     }
 }

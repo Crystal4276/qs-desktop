@@ -18,18 +18,35 @@ Singleton {
         Quickshell.execDetached(["rfkill", airplane ? "unblock" : "block", "all"]);
     }
 
-    Process {
+    property bool listAgain: false
+
+    function readList(): void {
+        if (list.busy) {
+            listAgain = true;
+            return;
+        }
+        list.run(["--json"]);
+    }
+
+    Component.onCompleted: readList()
+
+    CliRunner {
         id: list
-        running: true
-        command: ["rfkill", "--json"]
-        stdout: StdioCollector {
-            onStreamFinished: {
+        program: "rfkill"
+        probe: false
+        onFinished: {
+            if (succeeded) {
                 try {
                     // { "rfkilldevices": [...] } (util-linux 2.40 ; "" dans les versions plus anciennes)
-                    root.devices = Object.values(JSON.parse(text))[0] ?? [];
-                } catch (e) {
-                    root.devices = [];
-                }
+                    const parsed = JSON.parse(output);
+                    const arr = parsed && typeof parsed === "object" ? Object.values(parsed)[0] : null;
+                    if (Array.isArray(arr))
+                        root.devices = arr;
+                } catch (e) {}
+            }
+            if (root.listAgain) {
+                root.listAgain = false;
+                Qt.callLater(root.readList);
             }
         }
     }
@@ -43,7 +60,7 @@ Singleton {
         // Arrêté avec Quickshell (`pdeathsig TERM`) ; reprise avec espacement jusqu'à 60 s si `rfkill event` échoue.
         command: ["setpriv", "--pdeathsig", "TERM", "rfkill", "event"]
         stdout: SplitParser {
-            onRead: list.running = true
+            onRead: root.readList()
         }
         onStarted: {
             watcherRetry.stop();

@@ -4,7 +4,6 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.I3
-import Quickshell.Io
 
 // Fenêtres ouvertes, pour la vue d'ensemble (modules/overview, Super) :
 // { id, appId, title, name, icon, workspace, output, x, y, width, height, focused, hidden, toplevel }. Géométrie en px logiques,
@@ -21,7 +20,11 @@ Singleton {
     property bool active: false   // vue ouverte : liste tenue à jour ; sinon vide, aucun calcul
     property bool refreshing: false   // Sway : lecture initiale de refresh() seulement (les relectures vue ouverte ne masquent rien)
     readonly property bool loading: Compositor.isSway && refreshing
-    onActiveChanged: if (!active) refreshing = false
+    onActiveChanged: if (!active) {
+        treeAgain = false;
+        swayTree.cancel();
+        refreshing = false;
+    }
 
     readonly property var windows: {
         const list = !active ? [] : Compositor.isSway ? swayWindows : Compositor.isHyprland ? Hyprland.toplevels.values
@@ -287,25 +290,18 @@ Singleton {
     // Lecture de l'arbre ; demandée pendant une lecture : refaite après (sinon l'événement serait perdu).
     property bool treeAgain: false
     function readSwayTree(): void {
-        if (swayTree.running)
+        if (swayTree.busy)
             treeAgain = true;
         else
-            swayTree.running = true;
+            swayTree.run(["-r", "-t", "get_tree"]);
     }
 
-    Process {
+    CliRunner {
         id: swayTree
-        command: ["swaymsg", "-r", "-t", "get_tree"]
-        onExited: {
-            const again = root.treeAgain;
-            root.treeAgain = false;
-            if (again && root.active)
-                Qt.callLater(() => swayTree.running = true);
-            else
-                root.refreshing = false;
-        }
-        stdout: StdioCollector {
-            onStreamFinished: {
+        program: "swaymsg"
+        probe: false
+        onFinished: {
+            if (succeeded && (root.active || root.refreshing)) {
                 const list = [];
                 // `hidden` : sous un conteneur à onglets ou empilé, tout sauf l'enfant affiché (premier de `focus` parmi les tuiles :
                 // un espace liste aussi ses fenêtres flottantes). `cursor set` compte depuis l'origine de la disposition (racine).
@@ -353,14 +349,20 @@ Singleton {
                         collect(child, output, workspace, area, true, hidden, under);
                 };
                 try {
-                    collect(JSON.parse(text), null, 0, null, false, false, false);
+                    collect(JSON.parse(output), null, 0, null, false, false, false);
+                    root.swayWindows = list.map(w => covers[w.workspace] ? Object.assign(w, { cover: covers[w.workspace], covered: !w.under }) : w);
                 } catch (e) {
                     console.warn("Windows: arbre de Sway illisible");
                 }
-                root.swayWindows = list.map(w => covers[w.workspace] ? Object.assign(w, { cover: covers[w.workspace], covered: !w.under }) : w);
-                if (!root.treeAgain)
-                    root.refreshing = false;
+            } else if (!succeeded && (root.active || root.refreshing)) {
+                console.warn("Windows: arbre de Sway illisible");
             }
+            const again = root.treeAgain;
+            root.treeAgain = false;
+            if (again && root.active)
+                Qt.callLater(root.readSwayTree);
+            else
+                root.refreshing = false;
         }
     }
 }

@@ -33,41 +33,44 @@ Singleton {
     readonly property bool available: usage >= 0
 
     // Détection, une fois : constructeur, nvidia-smi présent, capteur, utilisation de la carte retenue (une ligne chacun).
-    Process {
-        running: true
-        command: ["sh", "-c", `
-            root="$1"; chosen=""
-            for card in "$root"/class/drm/card[0-9]*; do
-                case "\${card##*/}" in *-*) continue ;; esac
-                [ -r "$card/device/vendor" ] || continue
-                [ -z "$chosen" ] && chosen="$card"
-                [ "$(cat "$card/device/boot_vga" 2>/dev/null)" = 1 ] && { chosen="$card"; break; }
-            done
-            [ -n "$chosen" ] || exit 0
-            sensor=""
-            for input in "$chosen"/device/hwmon/hwmon*/temp*_input; do
-                [ -r "$input" ] || continue
-                [ -z "$sensor" ] && sensor="$input"
-                [ "$(cat "\${input%_input}_label" 2>/dev/null)" = edge ] && { sensor="$input"; break; }
-            done
-            busy=""; [ -r "$chosen/device/gpu_busy_percent" ] && busy="$chosen/device/gpu_busy_percent"
-            smi=0; command -v nvidia-smi >/dev/null 2>&1 && smi=1
-            intel=0; command -v intel_gpu_top >/dev/null 2>&1 && intel=1
-            printf '%s\n' "$(cat "$chosen/device/vendor")" "$smi" "$sensor" "$busy" "$chosen" "$intel"`, "sh", root.sysfs]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                const [id, smi, sensor, busy, card, intel] = text.split("\n");
-                root.vendor = ({ "0x10de": "nvidia", "0x1002": "amd", "0x8086": "intel" })[id] ?? "";
-                root.cardPath = card ?? "";
-                root.sensorPath = sensor ?? "";
-                root.busyPath = busy ?? "";
-                root.intelTool = intel === "1";
-                root.useSmi = root.vendor === "nvidia" && smi === "1";
-                poll.running = root.useSmi || root.sensorPath !== "" || root.busyPath !== "";
-                console.info(`Gpu: carte ${id || "aucune"} (${root.vendor || "inconnue"}), lecture ${root.useSmi ? "nvidia-smi" : root.vendor === "intel" && root.intelTool ? "intel_gpu_top (PMU)" : [root.sensorPath, root.busyPath].filter(Boolean).join(", ") || "aucune"}`);
-            }
+    CliRunner {
+        id: detect
+        program: "sh"
+        probe: false
+        onFinished: {
+            if (!succeeded)
+                return;
+            const [id, smi, sensor, busy, card, intel] = output.split("\n");
+            root.vendor = ({ "0x10de": "nvidia", "0x1002": "amd", "0x8086": "intel" })[id] ?? "";
+            root.cardPath = card ?? "";
+            root.sensorPath = sensor ?? "";
+            root.busyPath = busy ?? "";
+            root.intelTool = intel === "1";
+            root.useSmi = root.vendor === "nvidia" && smi === "1";
+            poll.running = root.useSmi || root.sensorPath !== "" || root.busyPath !== "";
+            console.info(`Gpu: carte ${id || "aucune"} (${root.vendor || "inconnue"}), lecture ${root.useSmi ? "nvidia-smi" : root.vendor === "intel" && root.intelTool ? "intel_gpu_top (PMU)" : [root.sensorPath, root.busyPath].filter(Boolean).join(", ") || "aucune"}`);
         }
     }
+
+    Component.onCompleted: detect.runCommand(["sh", "-c", `
+        root="$1"; chosen=""
+        for card in "$root"/class/drm/card[0-9]*; do
+            case "\${card##*/}" in *-*) continue ;; esac
+            [ -r "$card/device/vendor" ] || continue
+            [ -z "$chosen" ] && chosen="$card"
+            [ "$(cat "$card/device/boot_vga" 2>/dev/null)" = 1 ] && { chosen="$card"; break; }
+        done
+        [ -n "$chosen" ] || exit 0
+        sensor=""
+        for input in "$chosen"/device/hwmon/hwmon*/temp*_input; do
+            [ -r "$input" ] || continue
+            [ -z "$sensor" ] && sensor="$input"
+            [ "$(cat "\${input%_input}_label" 2>/dev/null)" = edge ] && { sensor="$input"; break; }
+        done
+        busy=""; [ -r "$chosen/device/gpu_busy_percent" ] && busy="$chosen/device/gpu_busy_percent"
+        smi=0; command -v nvidia-smi >/dev/null 2>&1 && smi=1
+        intel=0; command -v intel_gpu_top >/dev/null 2>&1 && intel=1
+        printf '%s\n' "$(cat "$chosen/device/vendor")" "$smi" "$sensor" "$busy" "$chosen" "$intel"`, "sh", root.sysfs])
 
     readonly property bool intelActive: vendor === "intel" && intelTool && cardPath !== ""
     property int intelFailures: 0
@@ -169,7 +172,7 @@ Singleton {
         triggeredOnStart: true
         onTriggered: {
             if (root.useSmi)
-                nvidiaSmi.running = true;
+                nvidiaSmi.run(["--query-gpu=temperature.gpu,utilization.gpu", "--format=csv,noheader,nounits"]);
             if (!root.useSmi || !root.smiAnswers) {
                 if (root.sensorPath !== "")
                     sensor.reload();
@@ -179,20 +182,22 @@ Singleton {
         }
     }
 
-    Process {
+    // nvidia-smi en échec (paquet en cours de remplacement, pilote absent ou à recharger) : module de la barre masqué, capteur du
+    // noyau s'il y en a un ; toujours interrogé, le module revient dès qu'il répond.
+    CliRunner {
         id: nvidiaSmi
-        command: ["nvidia-smi", "--query-gpu=temperature.gpu,utilization.gpu", "--format=csv,noheader,nounits"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                const [temperature, usage] = text.split("\n")[0].split(",").map(v => parseInt(v));
+        program: "nvidia-smi"
+        probe: false
+        onFinished: {
+            if (succeeded) {
+                const [temperature, usage] = output.split("\n")[0].split(",").map(v => parseInt(v));
                 root.temperature = isNaN(temperature) ? -1 : temperature;
                 root.usage = isNaN(usage) ? -1 : usage;
+            } else {
+                root.temperature = -1;
+                root.usage = -1;
             }
-        }
-        // nvidia-smi en échec (paquet en cours de remplacement, pilote absent ou à recharger) : module de la barre masqué, capteur du
-        // noyau s'il y en a un ; toujours interrogé, le module revient dès qu'il répond.
-        onExited: code => {
-            const answers = code === 0;
+            const answers = succeeded;
             if (answers === root.smiAnswers)
                 return;
             root.smiAnswers = answers;

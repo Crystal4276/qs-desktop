@@ -2,9 +2,10 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Commande d'un service en ligne de commande (actions de Tailscale et ZeroTier ; toutes les commandes de NordVPN, lectures
-// comprises) : présence du programme cherchée une fois (`command -v`), une commande à la fois (`busy`), code de sortie, sortie
-// standard et message d'erreur gardés (`code`, `output`, `error`), `finished` à la fin.
+// Commande ponctuelle d'un service en ligne de commande : présence du programme cherchée une fois (`command -v`),
+// une commande à la fois (`busy`), code de sortie, succès strict (`succeeded` : sortie normale 0 + flux complets +
+// demande courante), sorties standard/erreur et message d'erreur gardés (`code`, `output`, `stderrOutput`, `error`),
+// `finished` à la fin seulement après fin du processus ET réception complète de stdout/stderr.
 Scope {
     id: root
 
@@ -13,26 +14,55 @@ Scope {
     property bool available: false
     property bool busy: false
     property string error: ""
-    property int code: 0          // code de sortie de la dernière commande (-1 : pas démarrée)
+    property int code: 0          // code de sortie de la dernière commande (-1 : pas démarrée ou crash sans code)
+    property bool normalExit: false   // vrai seulement après fin normale (status 0) et flux stdout/stderr complets
+    property bool succeeded: false   // vrai seulement après sortie normale (status 0), code 0 et flux complets
     property string output: ""    // sa sortie standard
+    property string stderrOutput: ""   // sa sortie d'erreur
+    property int requestId: 0     // jeton monotone de la demande courante (incrémenté à chaque lancement ou annulation)
     property bool lastLineError: false   // message : dernière ligne de la sortie (nordvpn : sa progression précède l'erreur)
     property bool killedIsTimeout: false   // SIGKILL compté comme 124 (commandes lancées par `timeout -k`)
     property string noAnswer: `${program}: no answer (sign-in needed?)`   // arrêtée par `timeout` (124)
     signal finished
 
+    property var _activeProc: null
+
     // Renvoie faux si une autre commande est en cours (rien n'est lancé).
     function run(args: var): bool {
-        return runCommand([program, ...args]);
+        return runWithInput([program, ...args], "");
     }
 
     // Commande complète (ex. bornée par `timeout`).
     function runCommand(cmd: var): bool {
+        return runWithInput(cmd, "");
+    }
+
+    // Commande complète avec entrée standard optionnelle (fermée dès l'écriture).
+    function runWithInput(cmd: var, input: string): bool {
         if (busy)
             return false;
+        const token = ++requestId;
         error = "";
+        code = -1;
+        normalExit = false;
+        succeeded = false;
+        output = "";
+        stderrOutput = "";
         busy = true;
-        command.command = cmd;
-        command.running = true;
+        const proc = commandComponent.createObject(root, {
+            token: token,
+            command: cmd,
+            inputText: input,
+            stdinEnabled: input !== ""
+        });
+        if (!proc) {
+            busy = false;
+            error = `${program}: could not start`;
+            finished();
+            return false;
+        }
+        _activeProc = proc;
+        proc.running = true;
         return true;
     }
 
@@ -45,56 +75,155 @@ Scope {
     // Arrêt de la commande en cours par SIGINT (Ctrl+C : annulation propre, nordvpn ; `timeout` le transmet) : `finished`
     // suit, avec son code de sortie.
     function interrupt(): void {
-        command.signal(2);
+        if (_activeProc)
+            _activeProc.signal(2);
     }
 
     // Arrêt forcé (SIGTERM) : SIGINT, relayé par `timeout`, est ignoré par la commande si Quickshell a été lancé en
-    // arrière-plan (`qs … &` : SIGINT ignoré, hérité à chaque exec).
+    // arrière-plan (`qs … &` : SIGINT ignoré, hérité à chaque exec). `finished` suit avec le code de sortie.
     function stop(): void {
-        command.running = false;
+        if (_activeProc)
+            _activeProc.running = false;
     }
 
-    // Commande qui ne démarre pas (programme retiré pendant une mise à jour) : Quickshell n'émet pas `exited`, seulement
-    // `running` faux ; sans ce rattrapage, `busy` resterait vrai pour la session.
-    function settleIfFailed(): void {
-        if (busy && !command.running) {
-            busy = false;
-            code = -1;
-            output = "";
-            error = `${program}: could not start`;
-            finished();
-        }
+    // Annule la demande courante : toute sortie ou fin tardive de l'ancien processus est ignorée (pas de `finished`),
+    // et le lanceur redevient immédiatement libre pour une nouvelle commande.
+    function cancel(): void {
+        ++requestId;
+        const old = _activeProc;
+        _activeProc = null;
+        busy = false;
+        if (old)
+            old.running = false;
     }
 
-    Process {
-        id: command
-        onRunningChanged: if (!running) Qt.callLater(root.settleIfFailed)
-        stdout: StdioCollector {
-            id: out
-        }
-        stderr: StdioCollector {
-            id: err
-        }
-        // Tuée par SIGKILL (`timeout -k` : commande qui ignorait SIGTERM ; `timeout` est tué avec elle, statut 1 : CrashExit) :
-        // comme 124, pas de réponse (`killedIsTimeout`).
-        onExited: (code, status) => {
-            root.busy = false;
-            root.code = root.killedIsTimeout && status === 1 && code === 9 ? 124 : code;
-            root.output = out.text;
-            // 124 : arrêtée par `timeout` (sa sortie, ex. « To authenticate, visit: » sans l'adresse, n'est pas le message).
-            // Sinon la première ligne non vide (une option refusée est suivie de toute l'aide de la commande), ou la dernière
-            // (`lastLineError`).
-            if (root.code === 124) {
-                root.error = root.noAnswer;
-            } else if (code !== 0) {
-                // Retours chariot de l'indicateur de progression (« \r-\r\\\r ») : segments séparés, ceux du seul indicateur ôtés ;
-                // stderr d'abord, s'il reste quelque chose.
-                const clean = t => t.split(/[\r\n]+/).map(l => l.trim()).filter(l => l !== "" && !/^[-\\|\/]+$/.test(l));
-                const errLines = clean(err.text);
-                const lines = errLines.length > 0 ? errLines : clean(out.text);
-                root.error = (root.lastLineError ? lines[lines.length - 1] : lines[0]) ?? `${root.program}: exit code ${code}`;
+    Component.onDestruction: cancel()
+
+    Component {
+        id: commandComponent
+
+        Process {
+            id: proc
+
+            required property int token
+            property string inputText: ""
+            property bool stdoutDone: false
+            property bool stderrDone: false
+            property bool exited: false
+            property int exitCode: -1
+            property int exitStatus: -1
+            property string stdoutText: ""
+            property string stderrText: ""
+            property bool settled: false
+
+            onStarted: {
+                if (inputText !== "") {
+                    const payload = inputText;
+                    inputText = "";
+                    write(payload);
+                    stdinEnabled = false;
+                }
             }
-            root.finished();
+
+            stdout: StdioCollector {
+                onStreamFinished: {
+                    proc.stdoutText = text;
+                    proc.stdoutDone = true;
+                    proc.trySettle();
+                }
+            }
+
+            stderr: StdioCollector {
+                onStreamFinished: {
+                    proc.stderrText = text;
+                    proc.stderrDone = true;
+                    proc.trySettle();
+                }
+            }
+
+            onExited: (rawCode, rawStatus) => {
+                proc.exited = true;
+                proc.exitCode = rawCode;
+                proc.exitStatus = rawStatus;
+                proc.trySettle();
+            }
+
+            // Commande qui ne démarre pas (programme retiré pendant une mise à jour) : Quickshell n'émet pas `exited`,
+            // seulement `running` faux ; sans ce rattrapage, `busy` resterait vrai pour la session.
+            onRunningChanged: {
+                if (!running) {
+                    inputText = "";
+                    Qt.callLater(proc.settleIfStopped);
+                }
+            }
+
+            function trySettle(): void {
+                if (settled || !exited || !stdoutDone || !stderrDone)
+                    return;
+                complete(exitCode, exitStatus, stdoutText, stderrText, false, false);
+            }
+
+            function settleIfStopped(): void {
+                if (settled || running)
+                    return;
+                if (exited)
+                    complete(exitCode, exitStatus, stdoutText, stderrText, false, !stdoutDone || !stderrDone);
+                else
+                    complete(-1, -1, "", "", true, false);
+            }
+
+            // Tuée par SIGKILL (`timeout -k` : commande qui ignorait SIGTERM ; `timeout` est tué avec elle, statut 1 : CrashExit) :
+            // comme 124, pas de réponse (`killedIsTimeout`).
+            function complete(rawCode: int, rawStatus: int, outText: string, errText: string, startFailed: bool, incomplete: bool): void {
+                settled = true;
+                const current = token === root.requestId && root._activeProc === proc;
+                if (root._activeProc === proc)
+                    root._activeProc = null;
+                if (current) {
+                    root.busy = false;
+                    if (startFailed) {
+                        root.code = -1;
+                        root.normalExit = false;
+                        root.succeeded = false;
+                        root.output = "";
+                        root.stderrOutput = "";
+                        root.error = `${root.program}: could not start`;
+                    } else if (incomplete) {
+                        root.code = -1;
+                        root.normalExit = false;
+                        root.succeeded = false;
+                        root.output = "";
+                        root.stderrOutput = "";
+                        root.error = `${root.program}: incomplete output`;
+                    } else {
+                        const effectiveCode = root.killedIsTimeout && rawStatus === 1 && rawCode === 9 ? 124
+                            : (rawStatus === 0 ? rawCode : (rawCode !== 0 ? rawCode : -1));
+                        root.code = effectiveCode;
+                        root.normalExit = rawStatus === 0;
+                        root.succeeded = root.normalExit && effectiveCode === 0;
+                        root.output = outText;
+                        root.stderrOutput = errText;
+                        // 124 : arrêtée par `timeout` (sa sortie, ex. « To authenticate, visit: » sans l'adresse, n'est pas le message).
+                        // Sinon la première ligne non vide (une option refusée est suivie de toute l'aide de la commande), ou la dernière
+                        // (`lastLineError`).
+                        if (effectiveCode === 124) {
+                            root.error = root.noAnswer;
+                        } else if (!root.succeeded) {
+                            // Retours chariot de l'indicateur de progression (« \r-\r\\\r ») : segments séparés, ceux du seul indicateur ôtés ;
+                            // stderr d'abord, s'il reste quelque chose.
+                            const clean = t => t.split(/[\r\n]+/).map(l => l.trim()).filter(l => l !== "" && !/^[-\\|\/]+$/.test(l));
+                            const errLines = clean(errText);
+                            const lines = errLines.length > 0 ? errLines : clean(outText);
+                            root.error = (root.lastLineError ? lines[lines.length - 1] : lines[0])
+                                ?? `${root.program}: exit code ${rawCode}`;
+                        } else {
+                            root.error = "";
+                        }
+                    }
+                    root.finished();
+                }
+                proc.destroy();
+            }
         }
     }
 }

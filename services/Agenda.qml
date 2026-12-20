@@ -2,7 +2,6 @@ pragma Singleton
 
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import qs.config
 
 // Rendez-vous de Thunderbird pour la carte du calendrier (ARCHITECTURE.md § 7.17) : `Settings.agendaCommand`
@@ -19,20 +18,19 @@ Singleton {
     property var first: null
     property var last: null
     property real readAt: 0
+    property string lastError: ""
 
-    // Suivi de la commande active : chaque exécution a son propre Process et son jeton immuable, pour que toute réponse
-    // d'une ancienne commande soit ignorée même si une nouvelle commande est lancée aussitôt.
+    // Suivi de la demande courante via CliRunner : changement ou retrait de commande annule immédiatement le jeton courant.
     readonly property string configuredCommand: Settings.agendaCommand
-    property int requestToken: 0
-    property var activeRead: null
+    property int activeRequestId: 0
+    property string activeCommand: ""
 
     onConfiguredCommandChanged: {
-        ++requestToken;
+        reader.cancel();
+        activeRequestId = 0;
+        activeCommand = "";
         readAt = 0;
-        if (activeRead) {
-            activeRead.running = false;
-            activeRead = null;
-        }
+        lastError = "";
         if (!configuredCommand) {
             events = [];
             first = null;
@@ -205,68 +203,45 @@ Singleton {
     // Survols répétés de l'horloge : une lecture par minute au plus, réussie ou non.
     function refresh(): void {
         if (!configuredCommand) {
-            ++requestToken;
-            if (activeRead) {
-                activeRead.running = false;
-                activeRead = null;
-            }
+            reader.cancel();
+            activeRequestId = 0;
+            activeCommand = "";
+            lastError = "";
             events = [];
             first = null;
             last = null;
             return;
         }
-        if (activeRead && activeRead.running)
+        if (reader.busy)
             return;
         if (readAt === 0 || Date.now() - readAt > 60 * 1000) {
             readAt = Date.now();
-            const token = ++requestToken;
             const cmd = configuredCommand;
-            const proc = readComponent.createObject(root, {
-                token: token,
-                cmd: cmd,
-                command: ["timeout", "30", "sh", "-c", cmd]
-            });
-            activeRead = proc;
-            proc.running = true;
+            activeCommand = cmd;
+            if (reader.runCommand(["timeout", "30", "sh", "-c", cmd]))
+                activeRequestId = reader.requestId;
+            else
+                activeCommand = "";
         }
     }
 
-    Component {
-        id: readComponent
-
-        Process {
-            id: proc
-
-            required property int token
-            required property string cmd
-            property bool streamDone: false
-            property bool exited: false
-
-            function maybeDestroy(): void {
-                if (streamDone && exited) {
-                    if (root.activeRead === proc)
-                        root.activeRead = null;
-                    proc.destroy();
-                }
+    CliRunner {
+        id: reader
+        program: "sh"
+        probe: false
+        onFinished: {
+            if (requestId !== root.activeRequestId || root.activeCommand !== root.configuredCommand)
+                return;
+            root.activeRequestId = 0;
+            root.activeCommand = "";
+            if (!succeeded) {
+                root.lastError = error || `agenda: exit code ${code}`;
+                return;
             }
-
-            onRunningChanged: {
-                if (!running) {
-                    if (root.activeRead === proc)
-                        root.activeRead = null;
-                    exited = true;
-                    maybeDestroy();
-                }
-            }
-
-            stdout: StdioCollector {
-                onStreamFinished: {
-                    if (proc.token === root.requestToken && proc.cmd === root.configuredCommand)
-                        root.applyPayload(text);
-                    proc.streamDone = true;
-                    proc.maybeDestroy();
-                }
-            }
+            if (root.applyPayload(output))
+                root.lastError = "";
+            else
+                root.lastError = "Invalid agenda payload";
         }
     }
 }

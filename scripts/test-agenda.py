@@ -77,6 +77,7 @@ ShellRoot {
                 titles: Agenda.events.map(e => e ? e.title : null),
                 calendars: Agenda.events.map(e => e ? e.calendar : -1),
                 days: byDay,
+                lastError: Agenda.lastError,
                 coversMay10: Agenda.covers(new Date(2026, 4, 10)),
                 coversMay09: Agenda.covers(new Date(2026, 4, 9)),
                 coversMay20: Agenda.covers(new Date(2026, 4, 20)),
@@ -96,6 +97,7 @@ def main() -> None:
         for d in ("services", "config"):
             (root / d).mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / "services/Agenda.qml", root / "services/Agenda.qml")
+        shutil.copy2(REPO / "services/CliRunner.qml", root / "services/CliRunner.qml")
         (root / "config/Settings.qml").write_text(
             'pragma Singleton\nimport QtQuick\nQtObject { property string agendaCommand: "" }\n'
         )
@@ -275,6 +277,69 @@ def main() -> None:
                 assert cur["count"] == 0 and not cur["first"], f"Stale payload leaked after disable: {cur}"
                 time.sleep(0.05)
 
+            # 6. Empty valid payload with non-zero exit code (7) MUST preserve existing 8 events;
+            # only exit code 0 with complete output may clear the view.
+            ev8 = {
+                "from": "2026-05-10",
+                "to": "2026-05-20",
+                "events": [
+                    {
+                        "title": f"Event{i}",
+                        "start": f"2026-05-{11 + i:02d}T10:00:00",
+                        "end": f"2026-05-{11 + i:02d}T11:00:00",
+                        "all_day": False,
+                        "calendar": i % 3,
+                    }
+                    for i in range(8)
+                ],
+            }
+            empty_valid = {"from": "2026-05-10", "to": "2026-05-20", "events": []}
+            f_ev8 = work / "ev8.json"
+            f_empty = work / "empty.json"
+            f_ev8.write_text(json.dumps(ev8))
+            f_empty.write_text(json.dumps(empty_valid))
+
+            ipc("setCommand", f"cat {f_ev8}")
+            ipc("refresh")
+            wait_for(lambda: st()["count"] == 8, "8 events loaded", proc=proc)
+            snap8 = st()
+            assert snap8["lastError"] == "", snap8
+
+            # Command prints valid empty JSON, closes stdout early, then exits with code 7 -> 8 events MUST stay!
+            ipc("setCommand", f"cat {f_empty}; exec >&-; sleep 0.1; exit 7")
+            ipc("refresh")
+            wait_for(lambda: st()["lastError"] != "", "exit-7 failure recorded", proc=proc)
+            cur = st()
+            assert cur["count"] == 8 and cur["titles"] == snap8["titles"] and cur["days"] == snap8["days"], cur
+
+            # Command prints valid empty JSON then dies from signal (CrashExit) -> 8 events MUST stay!
+            ipc("setCommand", f"cat {f_empty}; kill -TERM $$")
+            ipc("refresh")
+            wait_for(lambda: st()["lastError"] != "", "signal failure recorded", proc=proc)
+            time.sleep(0.25)
+            cur = st()
+            assert cur["count"] == 8 and cur["titles"] == snap8["titles"] and cur["days"] == snap8["days"], cur
+
+            # Command prints valid empty JSON and exits with code 0 -> view MUST be emptied!
+            ipc("setCommand", f"cat {f_empty}; exit 0")
+            ipc("refresh")
+            wait_for(lambda: st()["count"] == 0, "valid empty exit-0 clears view", proc=proc)
+            cur = st()
+            assert cur["count"] == 0 and cur["days"] == {} and cur["coversMay10"] and cur["lastError"] == "", cur
+
+            # 7. Stale request trapping SIGTERM and later exiting 0 MUST still be ignored once superseded!
+            ipc("setCommand", f"trap '' TERM; cat {f_a}; sleep 0.35; exit 0")
+            ipc("refresh")
+            time.sleep(0.1)
+            ipc("setCommand", f"sleep 0.55; cat {f_b}")
+            ipc("refresh")
+            deadline = time.monotonic() + 0.45
+            while time.monotonic() < deadline:
+                assert st()["titles"] != ["FromStaleA"], f"Stale exit-0 payload leaked: {st()}"
+                time.sleep(0.03)
+            wait_for(lambda: st()["titles"] == ["FromFreshB"], "FreshB supersedes trapping A", proc=proc)
+            assert st()["lastError"] == "", st()
+
             log = re.sub(r"\x1b\[[0-9;]*m", "", log_path.read_text(errors="replace"))
             bad = [
                 line for line in log.splitlines()
@@ -282,7 +347,7 @@ def main() -> None:
                 or re.search(r"^\s*(?:ERROR|CRITICAL|FATAL)\b", line)
             ]
             assert not bad, "Unexpected QML diagnostics:\n" + "\n".join(bad)
-            print("PASS Agenda validation: dates/coverage, intersections, all-day & exclusive-end, zero-duration, malformed/null safety, last-valid retention, stale command rejection, 0 warnings")
+            print("PASS Agenda validation: dates/coverage, intersections, all-day & exclusive-end, zero-duration, malformed/null safety, last-valid retention, exit-7 empty rejection vs exit-0 empty clear, stale/trapping command rejection, 0 warnings")
         finally:
             stop_proc_group(proc)
             unmount_portal_doc(rt)

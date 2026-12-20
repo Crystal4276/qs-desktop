@@ -796,6 +796,51 @@ Singleton {
         return mhz < 3000 ? "2.4 GHz" : mhz < 5925 ? "5 GHz" : "6 GHz";
     }
 
+    property bool apAgain: false
+    property bool linkAgain: false
+    property string apIface: ""
+    property string linkIface: ""
+
+    function readAp(): void {
+        const iface = wifi?.name ?? "";
+        if (iface === "")
+            return;
+        if (apQuery.busy) {
+            apAgain = true;
+            return;
+        }
+        apIface = iface;
+        apQuery.run(["-t", "-f", "IN-USE,FREQ,CHAN,BANDWIDTH,SIGNAL,SSID", "device", "wifi", "list", "ifname", iface, "--rescan", "no"]);
+    }
+
+    function readLink(): void {
+        const iface = wifi?.name ?? "";
+        if (iface === "")
+            return;
+        if (linkQuery.busy) {
+            linkAgain = true;
+            return;
+        }
+        linkIface = iface;
+        linkQuery.run(["-t", "-g", "CAPABILITIES.SPEED,IP4.ADDRESS", "device", "show", iface]);
+    }
+
+    onWifiChanged: {
+        apAgain = false;
+        linkAgain = false;
+        apQuery.cancel();
+        linkQuery.cancel();
+    }
+
+    onWifiDetailsPollingChanged: {
+        if (!wifiDetailsPolling) {
+            apAgain = false;
+            linkAgain = false;
+            apQuery.cancel();
+            linkQuery.cancel();
+        }
+    }
+
     Timer {
         id: wifiDetailsTimer
         running: root.wifiDetailsPolling
@@ -803,8 +848,8 @@ Singleton {
         interval: root.detailsInterval
         repeat: true
         onTriggered: {
-            apQuery.running = true;
-            linkQuery.running = true;
+            root.readAp();
+            root.readLink();
         }
     }
 
@@ -817,7 +862,7 @@ Singleton {
             return;
         wifiNames = names;
         if (networkPanelOpen && wifiUsable && names !== "")
-            apQuery.running = true;
+            readAp();
     }
 
     // Annule une connexion Wi-Fi en cours : désactive la connexion qui s'active (`nmcli connection down`), sans
@@ -832,15 +877,14 @@ Singleton {
             Quickshell.execDetached(["sh", "-c", 'u=$(nmcli -t -g GENERAL.CON-UUID device show "$1") && [ -n "$u" ] && nmcli connection down uuid "$u"', "sh", wifi.name]);
     }
 
-    // `running = true` pendant une lecture : Quickshell la relance à sa fin (Process.targetRunning), ce qu'il faut après un
-    // changement (autre réseau, réseaux apparus) pour ne pas laisser la lecture faite avant.
-    Process {
+    CliRunner {
         id: apQuery
-        command: ["nmcli", "-t", "-f", "IN-USE,FREQ,CHAN,BANDWIDTH,SIGNAL,SSID", "device", "wifi", "list", "ifname", root.wifi?.name ?? "", "--rescan", "no"]
-        stdout: StdioCollector {
-            onStreamFinished: {
+        program: "nmcli"
+        probe: false
+        onFinished: {
+            if (succeeded && root.wifi?.name === root.apIface) {
                 const aps = {};
-                for (const line of text.split("\n")) {
+                for (const line of output.split("\n")) {
                     const f = root.splitTerse(line);
                     if (f.length < 6 || f[5] === "")
                         continue;
@@ -857,18 +901,27 @@ Singleton {
                 }
                 root.wifiAccessPoints = aps;
             }
+            if (root.apAgain) {
+                root.apAgain = false;
+                Qt.callLater(root.readAp);
+            }
         }
     }
 
-    Process {
+    CliRunner {
         id: linkQuery
-        command: ["nmcli", "-t", "-g", "CAPABILITIES.SPEED,IP4.ADDRESS", "device", "show", root.wifi?.name ?? ""]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                const lines = text.split("\n");
+        program: "nmcli"
+        probe: false
+        onFinished: {
+            if (succeeded && root.wifi?.name === root.linkIface) {
+                const lines = output.split("\n");
                 const speed = lines[0] ?? "";
                 root.wifiBitrate = /^\d/.test(speed) ? speed : "";
                 root.wifiAddress = (lines[1] ?? "").split(" | ")[0].split("/")[0];
+            }
+            if (root.linkAgain) {
+                root.linkAgain = false;
+                Qt.callLater(root.readLink);
             }
         }
     }
@@ -891,14 +944,13 @@ Singleton {
     // Demandée pendant une lecture : refaite à sa fin (un câble qui vient de rejoindre son pont).
     property bool wiredAgain: false
     function readWired(): void {
-        if (wiredQuery.running) {
+        if (wiredQuery.busy) {
             wiredAgain = true;
             return;
         }
         if (wiredDevices.length === 0)
             return;
-        wiredQuery.command = ["sh", "-c", wiredScript, "sh", ...wiredDevices.map(d => d.name)];
-        wiredQuery.running = true;
+        wiredQuery.runCommand(["sh", "-c", wiredScript, "sh", ...wiredDevices.map(d => d.name)]);
     }
 
     // Câbles connectés : lus quand leur ensemble change (la liste est recalculée à chaque interface ajoutée : nordlynx, veth…).
@@ -926,18 +978,14 @@ Singleton {
         return splitTerse(value).join(":");
     }
 
-    Process {
+    CliRunner {
         id: wiredQuery
-        onRunningChanged: {
-            if (!running && root.wiredAgain) {
-                root.wiredAgain = false;
-                root.readWired();
-            }
-        }
-        stdout: StdioCollector {
-            onStreamFinished: {
+        program: "sh"
+        probe: false
+        onFinished: {
+            if (succeeded) {
                 const details = {};
-                for (const block of text.split("@@ ").slice(1)) {
+                for (const block of output.split("@@ ").slice(1)) {
                     const lines = block.split("\n");
                     const [device, ipIface] = lines[0].trim().split(" ");
                     const field = n => root.unescapeField(lines[n] ?? "").split(" | ").filter(v => v !== "");
@@ -953,6 +1001,10 @@ Singleton {
                     };
                 }
                 root.wiredDetails = details;
+            }
+            if (root.wiredAgain) {
+                root.wiredAgain = false;
+                Qt.callLater(root.readWired);
             }
         }
     }
