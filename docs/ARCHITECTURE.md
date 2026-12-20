@@ -773,6 +773,13 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
   1,5 s par écran entier) dans `Images/screenshot/AAAA-MM-JJ-HHMMSS.png`, copiée (`wl-copy`), annoncée par `notify-send` (aperçu en `image-path`, icône
   `accessories-screenshot` en repli) ; clic (action `default`) : `org.freedesktop.FileManager1.ShowItems` (Nemo : dossier ouvert,
   fichier sélectionné). Fermé au verrouillage. IPC `screenshot area|screen|window` ; test : `select x y w h`, `capture`, `isActive`.
+- Robustesse d'ouverture (saturation VRAM / échec EGL) : `ScreenshotTool` surveille la `QQuickWindow` réelle (`sceneGraphError`
+  et `Window.active`, c'est-à-dire `wl_keyboard.enter` que Wayland n'envoie qu'après mappage d'un buffer valide) ; l'écran de départ
+  n'est prêt qu'une fois l'image figée reçue **et** la couche activée. Un échec `sceneGraphError` ou l'absence d'activation
+  (800 ms après réception de l'image, ou 3 s + marge curseur côté service) sur l'écran de départ ferme proprement l'outil
+  (`active = false`, `Screenshot.failOpen`) et envoie une notification « Screenshot unavailable » afin de ne jamais bloquer `Print` ;
+  sur un écran secondaire, seul cet écran passe en `stalled`. `ShaderEffectSource` (`crop`) n'attache `view` que le temps de
+  `grabToImage`.
 - `ScreencopyView` ne reçoit aucune image en rendu logiciel : l'outil se teste sur de vrais écrans ou sur le banc Hyprland imbriqué
   (rendu GPU, écrans virtuels).
 

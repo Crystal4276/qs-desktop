@@ -21,6 +21,7 @@ LazyLoader {
             id: win
 
             required property ShellScreen modelData
+            property int sessionId: 0
             readonly property var output: Compositor.output(modelData?.name ?? "")
             readonly property bool home: (modelData?.name ?? "") === Screenshot.startScreen
             readonly property real ox: output?.x ?? 0
@@ -39,15 +40,46 @@ LazyLoader {
                 ? { x: Screenshot.selection.x - ox, y: Screenshot.selection.y - oy, width: Screenshot.selection.width, height: Screenshot.selection.height }
                 : null
             property var hovered: null      // écran ou fenêtre sous le pointeur (coordonnées de cet écran)
-            property bool stalled: false    // pas d'image figée au bout de 3 s : surface laissée transparente au pointeur
+            readonly property bool windowActive: windowProbe.qwin?.active ?? false
+            property bool presented: false  // écran de départ réellement mappé et activé par le compositeur (wl_keyboard.enter)
+            property bool renderFailed: false
+            property bool stalled: false    // pas d'image figée ou échec de rendu : surface laissée transparente au pointeur
+            readonly property bool ready: view.hasContent && !renderFailed && (!home || presented)
+
+            Component.onCompleted: sessionId = Screenshot.activeSessionId
+            onWindowActiveChanged: checkPresented()
+
+            function checkPresented(): void {
+                if (!home || renderFailed || presented || !view.hasContent || !windowActive)
+                    return;
+                presented = true;
+                Screenshot.markReady(sessionId);
+            }
+
+            function handleRenderFailure(reason: string): void {
+                if (renderFailed)
+                    return;
+                renderFailed = true;
+                if (home)
+                    Screenshot.failOpen(sessionId, reason);
+                else
+                    stalled = true;
+            }
+
+            function releaseCrop(): void {
+                crop.sourceItem = null;
+                crop.width = 0;
+                crop.height = 0;
+                crop.textureSize = Qt.size(0, 0);
+            }
 
             screen: modelData
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.namespace: "quickshell-screenshot"
-            // Clavier pris seulement une fois l'outil visible (image figée reçue). Pointeur pris dès l'ouverture : curseur vide
-            // (cursorHider) ; invisible, l'outil le bloque donc jusqu'à l'image figée de cet écran, 3 s au plus (stalled).
-            WlrLayershell.keyboardFocus: home && view.hasContent ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-            mask: view.hasContent || (Screenshot.hidesCursor && !stalled) ? null : noInput
+            // Clavier exclusif demandé dès l'image figée reçue sur l'écran de départ : Wayland n'envoie wl_keyboard.enter
+            // (Window.active) qu'une fois un buffer valide réellement mappé par le compositeur.
+            WlrLayershell.keyboardFocus: home && view.hasContent && !win.renderFailed ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+            mask: win.ready || (Screenshot.hidesCursor && !win.stalled && !win.renderFailed) ? null : noInput
             exclusionMode: ExclusionMode.Ignore
             anchors {
                 top: true
@@ -64,7 +96,7 @@ LazyLoader {
             MouseArea {
                 id: cursorHider
                 anchors.fill: parent
-                visible: Screenshot.hidesCursor && !view.hasContent && !win.stalled
+                visible: Screenshot.hidesCursor && !view.hasContent && !win.stalled && !win.renderFailed
                 hoverEnabled: true
                 cursorShape: Qt.BlankCursor
                 onContainsMouseChanged: if (containsMouse) Screenshot.pointerEntered()
@@ -75,41 +107,66 @@ LazyLoader {
                 id: noInput
             }
 
-            // Pas d'image figée 3 s après le début de la capture (capture refusée, écran éteint) : outil fermé si c'est l'écran de
-            // départ, sinon cet écran ne bloque plus le pointeur (pas de zone morte invisible).
-            Timer {
-                interval: 3000
-                running: Screenshot.cursorHidden && !view.hasContent
-                onTriggered: {
-                    if (win.home)
-                        Screenshot.close();
-                    else
-                        win.stalled = true;
+            // Surveille la QQuickWindow réelle : sous pression VRAM (EGL_BAD_ALLOC), Qt peut encore émettre frameSwapped()
+            // après un eglSwapBuffers échoué (surface: 0x0) sans jamais mapper la couche. On écoute sceneGraphError pour
+            // échouer immédiatement, et Window.active (wl_keyboard.enter) prouve le mappage réel côté compositeur.
+            Item {
+                id: windowProbe
+
+                property var qwin: Window.window
+
+                Connections {
+                    target: windowProbe.qwin
+                    function onSceneGraphError(error, message) {
+                        win.handleRenderFailure(message || "Failed to initialize graphics backend.");
+                    }
                 }
+            }
+
+            // Pas d'image figée ou pas d'activation 3 s après le début de la capture (capture refusée, écran éteint, EGL) :
+            // outil fermé et notifié si c'est l'écran de départ, sinon cet écran ne bloque plus le pointeur.
+            Timer {
+                interval: Screenshot.openTimeoutMs
+                running: Screenshot.cursorHidden && !win.ready && !win.stalled && !win.renderFailed
+                onTriggered: win.handleRenderFailure(
+                    !view.hasContent
+                        ? "Timed out waiting for screen capture."
+                        : "Could not display screenshot overlay (insufficient GPU memory)."
+                )
+            }
+
+            // Image Wayland déjà reçue mais couche jamais mappée/activée (surface EGL refusée) : sortie rapide sans attendre 3 s.
+            Timer {
+                interval: Screenshot.renderTimeoutMs
+                running: win.home && view.hasContent && !win.presented && !win.stalled && !win.renderFailed
+                onTriggered: win.handleRenderFailure("Could not display screenshot overlay (insufficient GPU memory).")
             }
 
             ScreencopyView {
                 id: view
                 anchors.fill: parent
-                captureSource: Screenshot.cursorHidden ? win.modelData : null
+                captureSource: Screenshot.cursorHidden && !win.renderFailed ? win.modelData : null
                 live: !hasContent
                 paintCursor: false
+                onHasContentChanged: win.checkPresented()
             }
 
-            // Capture de la sélection si elle touche cet écran (Screenshot.capture) : découpe de l'image figée à sa résolution
-            // réelle, remise au service (Screenshot.addPiece) ; image figée pas encore reçue : outil fermé sans capture.
+            // Capture de la sélection si elle touche cet écran (Screenshot.capture) : attaché uniquement le temps du découpage
+            // (sourceItem libéré dès la fin) pour éviter un FBO inutile pendant la sélection.
             ShaderEffectSource {
                 id: crop
                 z: -1
-                sourceItem: view
+                sourceItem: null
                 hideSource: false
             }
 
             Connections {
                 target: Screenshot
                 function onCapturingChanged() {
-                    if (!Screenshot.capturing)
+                    if (!Screenshot.capturing) {
                         stitch.places = [];
+                        win.releaseCrop();
+                    }
                 }
 
                 function onCaptureRequested(captureId, rect, screens) {
@@ -121,7 +178,7 @@ LazyLoader {
                     // Part de cet écran en pixels de son image figée, arrondie vers l'extérieur (copie 1:1, sans
                     // rééchantillonnage ; l'assemblage la recoupe au cadre de l'écran).
                     const scale = view.width > 0 ? view.sourceSize.width / view.width : 0;
-                    if (!win.output || !view.hasContent || view.width <= 0 || scale <= 0) {
+                    if (!win.output || !view.hasContent || win.renderFailed || view.width <= 0 || scale <= 0) {
                         Screenshot.abortCapture(captureId);
                         return;
                     }
@@ -137,6 +194,7 @@ LazyLoader {
                     // (hors de l'image : transparent) recadré à l'encodage.
                     const target = Qt.size(Math.ceil(pw / scale - 1e-9), Math.ceil(ph / scale - 1e-9));
                     const tw = Math.round(target.width * scale), th = Math.round(target.height * scale);
+                    crop.sourceItem = view;
                     crop.sourceRect = Qt.rect(px / scale, py / scale, tw / scale, th / scale);
                     crop.width = tw / scale;
                     crop.height = th / scale;
@@ -148,13 +206,16 @@ LazyLoader {
                     const started = crop.grabToImage(result => {
                         if (!Screenshot.isCurrentCapture(id, "grab"))
                             return;
+                        win.releaseCrop();
                         Screenshot.addPiece(id, {
                             grab: result, screen: screenName, scale, crop: pieceCrop,
                             x: pieceX, y: pieceY, width: pieceW, height: pieceH
                         });
                     }, target);
-                    if (!started)
+                    if (!started) {
+                        win.releaseCrop();
                         Screenshot.abortCapture(id);
+                    }
                 }
 
                 // Parts de plusieurs écrans : assemblées à l'échelle la plus haute S, par la fenêtre d'un écran de cette
@@ -242,7 +303,7 @@ LazyLoader {
                 id: ui
 
                 anchors.fill: parent
-                visible: view.hasContent
+                visible: view.hasContent && !win.renderFailed
                 focus: win.home
 
                 Keys.onEscapePressed: Screenshot.close()

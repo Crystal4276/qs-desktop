@@ -13,6 +13,11 @@ Singleton {
     id: root
 
     property bool active: false
+    property bool ready: false          // vrai dès que l'écran de départ a reçu son image figée et l'activation compositeur (Window.active)
+    property int nextSessionId: 0
+    property int activeSessionId: 0
+    property int openTimeoutMs: 3000    // délai maximal d'ouverture de l'overlay (capture + rendu)
+    property int renderTimeoutMs: 800   // délai maximal de rendu une fois l'image Wayland reçue (détection échec EGL/VRAM)
     property string mode: "area"        // "area" | "screen" | "window"
     // Rectangle choisi, en coordonnées logiques globales : { x, y, width, height } ou null.
     property var selection: null
@@ -56,6 +61,15 @@ Singleton {
         }
     }
     Timer {
+        id: openTimeout
+        // Marge au-dessus du minuteur de ScreenshotTool (+ 1,2 s sous Sway pour nudge/settle du curseur) :
+        // ScreenshotTool fournit d'abord son diagnostic précis, ce garde-fou couvre l'absence de fenêtre home.
+        interval: root.openTimeoutMs + (root.hidesCursor ? 1200 : 500)
+        running: root.active && !root.ready && !root.capturing
+        onTriggered: root.failOpen(root.activeSessionId, "Could not display screenshot overlay (GPU memory or compositor unavailable).")
+    }
+
+    Timer {
         id: captureTimeout
         interval: root.captureTimeoutMs
         onTriggered: {
@@ -64,13 +78,47 @@ Singleton {
         }
     }
 
+    function notifyError(body: string): void {
+        Quickshell.execDetached([
+            "notify-send",
+            `--app-name=${root.appName}`,
+            `--icon=${Theme.screenshot.notificationIcon}`,
+            "--",
+            "Screenshot unavailable",
+            body
+        ]);
+    }
+
+    function markReady(sessionId: int): void {
+        if (!active || activeSessionId === 0 || sessionId !== activeSessionId || ready)
+            return;
+        ready = true;
+    }
+
+    function failOpen(sessionId: int, message: string): void {
+        if (!active || activeSessionId === 0 || sessionId !== activeSessionId)
+            return;
+        const detail = message && message !== ""
+            ? message
+            : "Could not display screenshot overlay (GPU memory or compositor unavailable).";
+        console.warn("Screenshot: ouverture impossible :", detail);
+        close();
+        notifyError(detail);
+    }
+
     function open(startMode: string): void {
         if (active || capturing || Session.lockActive)
             return;
-        mode = startMode;
         // Écran focalisé, sinon le premier : barre d'outils et clavier (Échap) ont toujours un écran.
         const names = Quickshell.screens.map(s => s.name);
-        startScreen = names.includes(Compositor.focusedOutput) ? Compositor.focusedOutput : (names[0] ?? "");
+        if (names.length === 0) {
+            notifyError("No active screen available.");
+            return;
+        }
+        mode = startMode;
+        activeSessionId = ++nextSessionId;
+        ready = false;
+        startScreen = names.includes(Compositor.focusedOutput) ? Compositor.focusedOutput : names[0];
         const o = Compositor.output(startScreen);
         selection = mode === "screen" && o ? { x: o.x, y: o.y, width: o.width, height: o.height } : null;
         windows = [];
@@ -102,8 +150,11 @@ Singleton {
     function close(): void {
         const pendingRaw = rawPath;
         rawPath = "";
+        openTimeout.stop();
         captureTimeout.stop();
         active = false;
+        ready = false;
+        activeSessionId = 0;
         capturing = false;
         activeCaptureId = 0;
         capturePhase = "";
