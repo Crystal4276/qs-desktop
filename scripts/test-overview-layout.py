@@ -2,19 +2,21 @@
 """Unit tests for modules/overview/OverviewLayout.js and Compositor.boundsFor()
 under the real Qt 6 / Quickshell JS engine (QT_QPA_PLATFORM=offscreen, no compositor).
 """
-import json
-import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
-import time
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
-from tests.bench import assert_clean_log, stop_proc_group, unmount_portal_doc
+from tests.bench import (
+    assert_clean_log,
+    cleanup_bench,
+    isolated_env,
+    qs_ipc,
+    start_quickshell,
+)
 
 
 HARNESS = r'''import QtQuick
@@ -361,22 +363,6 @@ ShellRoot {
 '''
 
 
-def wait_for(fn, desc, timeout=10, proc=None):
-    end = time.monotonic() + timeout
-    last = None
-    while time.monotonic() < end:
-        if proc is not None and proc.poll() is not None:
-            raise RuntimeError(f"Process exited early ({proc.returncode}) while waiting for {desc}")
-        try:
-            v = fn()
-            if v:
-                return v
-        except Exception as exc:
-            last = exc
-        time.sleep(0.05)
-    raise AssertionError(f"Timed out waiting for {desc}: {last}")
-
-
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="qs-ov-unit-", dir="/tmp") as tmp:
         work = Path(tmp)
@@ -389,51 +375,12 @@ def main() -> None:
         (root / "assets").symlink_to(REPO / "assets")
         (root / "shell.qml").write_text(HARNESS)
 
-        rt = work / "r"
-        rt.mkdir(mode=0o700)
-        env = dict(
-            os.environ,
-            QT_QPA_PLATFORM="offscreen",
-            XDG_RUNTIME_DIR=str(rt),
-            XDG_STATE_HOME=str(work / "state"),
-            XDG_CACHE_HOME=str(work / "cache"),
-            QS_TEST="1",
-            NO_COLOR="1",
-            NO_AT_BRIDGE="1",
-            GIO_USE_VFS="local",
-            GVFS_DISABLE_FUSE="1",
-        )
-        for k in ("SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
-            env.pop(k, None)
-
+        env, rt = isolated_env(work, extra={"QT_QPA_PLATFORM": "offscreen"})
         log_path = work / "qs.log"
         proc = None
         try:
-            with log_path.open("w") as lf:
-                proc = subprocess.Popen(
-                    ["dbus-run-session", "--", "qs", "-p", str(root)],
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=lf,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-            pid = wait_for(
-                lambda: subprocess.check_output(["pgrep", "-P", str(proc.pid), "-x", "qs"], text=True).strip(),
-                "qs child pid",
-                proc=proc,
-            )
-            wait_for(
-                lambda: "target overview-unit" in subprocess.check_output(["qs", "ipc", "--pid", pid, "show"], env=env, text=True),
-                "overview-unit IPC",
-                proc=proc,
-            )
-            result = subprocess.check_output(
-                ["qs", "ipc", "--pid", pid, "call", "overview-unit", "runAll"],
-                env=env,
-                text=True,
-                timeout=10,
-            ).strip()
+            proc, pid = start_quickshell(root, env, log_path, ipc_target="overview-unit")
+            result = qs_ipc(pid, "overview-unit", "runAll", env=env, timeout=10)
             assert result == "PASS", f"Unexpected result: {result}\n{log_path.read_text()}"
             assert_clean_log(log_path)
             print(
@@ -446,8 +393,7 @@ def main() -> None:
                 print(log_path.read_text(), file=sys.stderr)
             raise
         finally:
-            stop_proc_group(proc)
-            unmount_portal_doc(rt)
+            cleanup_bench(rt, proc)
 
 
 if __name__ == "__main__":

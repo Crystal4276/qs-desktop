@@ -3,14 +3,16 @@
 import json
 import os
 from pathlib import Path
-import re
 import shutil
-import signal
 import subprocess
+import sys
 import tempfile
 import time
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO / 'scripts') not in sys.path:
+    sys.path.insert(0, str(REPO / 'scripts'))
+from tests.bench import assert_clean_log, cleanup_bench
 
 
 def run(*args, env):
@@ -92,13 +94,14 @@ ShellRoot {
     fake.chmod(0o755)
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), WLR_BACKENDS='headless', WLR_RENDERER='pixman',
         PATH=f"{work / 'bin'}:{os.environ['PATH']}", KBD_LOG=str(work / 'kbd.log'),
-        WLR_LIBINPUT_NO_DEVICES='1', QS_TEST='1', GIO_USE_VFS='local', GVFS_DISABLE_FUSE='1',
+        WLR_LIBINPUT_NO_DEVICES='1', QS_TEST='1', NO_AT_BRIDGE='1', GIO_USE_VFS='local', GVFS_DISABLE_FUSE='1',
         XDG_STATE_HOME=str(work / 'state'), XDG_CACHE_HOME=str(work / 'cache'))
     for key in ('SWAYSOCK', 'I3SOCK', 'HYPRLAND_INSTANCE_SIGNATURE', 'WAYLAND_DISPLAY', 'DISPLAY', 'QS_IDLE_SOCKET', 'QS_LOCK_STATE'):
         env.pop(key, None)
     config = work / 'sway.conf'
     config.write_text('xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode 800x600\n')
-    sway = subprocess.Popen(['sway', '-c', str(config)], env=env, stdout=(work / 'sway.log').open('w'), stderr=subprocess.STDOUT)
+    sway = subprocess.Popen(['sway', '-c', str(config)], env=env, stdout=(work / 'sway.log').open('w'),
+        stderr=subprocess.STDOUT, start_new_session=True)
     shell = None
     try:
         sock = runtime / f'sway-ipc.{os.getuid()}.{sway.pid}.sock'
@@ -193,17 +196,14 @@ ShellRoot {
             reset()
         before = state()['requests']; time.sleep(1.2)
         assert state()['requests'] == before and powered(), 'zero timeout locked'
-        log = re.sub(r'\x1b\[[0-9;]*m', '', (work / 'qs.log').read_text())   # Quickshell colours its log levels
-        unexpected = [line for line in log.splitlines() if re.search(r'\b(?:WARN|ERROR)\b', line)
-            and 'qt.qpa.services: Failed to register with host portal' not in line]
-        assert not unexpected, '\n'.join(unexpected)
+        assert_clean_log(
+            work / 'qs.log',
+            ignore_patterns=('qt.qpa.services: Failed to register with host portal',),
+            strict_warnings=True,
+        )
         print('PASS idle lock: native inactivity/secure lock/DPMS, keyboard backlight, policies, cancellation, failure, inhibitors, zero timeout')
     finally:
-        if shell:
-            try: os.killpg(shell.pid, signal.SIGTERM)
-            except ProcessLookupError: pass
-            shell.wait(timeout=5)
-        sway.terminate(); sway.wait(timeout=5)
+        cleanup_bench(runtime, shell, sway)
 
 
 if __name__ == '__main__':

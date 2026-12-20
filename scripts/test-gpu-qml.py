@@ -3,11 +3,15 @@
 import os
 from pathlib import Path
 import shutil
+import sys
 import time
 import subprocess
 import tempfile
 
 repo = Path(__file__).resolve().parents[1]
+if str(repo / 'scripts') not in sys.path:
+    sys.path.insert(0, str(repo / 'scripts'))
+from tests.bench import assert_clean_log
 with tempfile.TemporaryDirectory(prefix='qs-gpu-qml-') as tmp:
     work = Path(tmp)
     root = work / 'shell'
@@ -141,8 +145,11 @@ ShellRoot {
                 print(vendor, output)
                 assert 'GPU_QML_PASS' in output
                 # Quickshell may log its IPC disconnection during normal shutdown.
-                startup = output.replace('  WARN quickshell.I3.ipc: I3 event socket disconnected.', '')
-                assert 'WARN' not in startup and 'ERROR' not in startup
+                assert_clean_log(
+                    logpath,
+                    ignore_patterns=('quickshell.I3.ipc: I3 event socket disconnected.',),
+                    strict_warnings=True,
+                )
         finally:
             sway.terminate()
             sway.wait(timeout=5)

@@ -10,6 +10,9 @@ import tempfile
 import time
 
 repo = Path(__file__).resolve().parents[1]
+if str(repo / 'scripts') not in sys.path:
+    sys.path.insert(0, str(repo / 'scripts'))
+from tests.bench import assert_clean_log
 HARNESS = '''import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -176,8 +179,11 @@ with tempfile.TemporaryDirectory(prefix='qs-cpu-') as tmp:
                     if worker.poll() is None: worker.terminate();worker.wait()
         ipc('close')
         shell.terminate();shell.wait(timeout=5)
-        output=(work/'qs.log').read_text().replace('  WARN quickshell.I3.ipc: I3 event socket disconnected.','')
-        assert 'WARN' not in output and 'ERROR' not in output, output
+        assert_clean_log(
+            work / 'qs.log',
+            ignore_patterns=('quickshell.I3.ipc: I3 event socket disconnected.',),
+            strict_warnings=True,
+        )
     finally:
         if shell and shell.poll() is None: shell.terminate();shell.wait(timeout=5)
         sway.terminate();sway.wait(timeout=5)

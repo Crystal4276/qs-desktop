@@ -4,12 +4,8 @@ output disappearance, lock invalidation, temp file cleanup, and 1/3-screen mixed
 """
 import argparse
 import json
-import os
 from pathlib import Path
-import re
-import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -17,47 +13,19 @@ import time
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
-from tests.wayland_input import stop_proc_group, unmount_portal_doc
-
-
-def run(*args, **kwargs) -> str:
-    return subprocess.check_output(
-        args, text=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=15, **kwargs
-    ).strip()
-
-
-def wait_for(predicate, description: str, timeout: float = 15, proc=None):
-    deadline = time.monotonic() + timeout
-    last_err = None
-    while time.monotonic() < deadline:
-        if proc is not None and proc.poll() is not None:
-            raise RuntimeError(f"Process exited early ({proc.returncode}) while waiting for {description}")
-        try:
-            value = predicate()
-            if value:
-                return value
-        except (subprocess.SubprocessError, ValueError, AssertionError, KeyError, IndexError) as exc:
-            last_err = exc
-        time.sleep(0.05)
-    raise AssertionError(f"Timed out waiting for {description}" + (f": {last_err}" if last_err else ""))
-
-
-def assert_clean_log(log_path: Path) -> None:
-    log = re.sub(r"\x1b\[[0-9;]*m", "", log_path.read_text(errors="replace"))
-    bad = [
-        line
-        for line in log.splitlines()
-        if (
-            "WARN scene:" in line
-            or "Unable to assign" in line
-            or "TypeError" in line
-            or "ReferenceError" in line
-            or "Failed to load" in line
-            or re.search(r"\b[Bb]inding loop\b", line)
-            or re.search(r"^\s*(?:ERROR|CRITICAL|FATAL)\b", line)
-        )
-    ]
-    assert not bad, f"Unexpected QML diagnostics in {log_path.name}:\n" + "\n".join(bad)
+from tests.bench import (
+    SENSITIVE_STUBS,
+    assert_clean_log,
+    cleanup_bench,
+    copy_repo,
+    install_stubs as bench_install_stubs,
+    isolated_env,
+    qs_ipc,
+    run_cmd,
+    start_compositor,
+    start_quickshell,
+    wait_for,
+)
 
 
 def read_png_size(path: Path) -> tuple[int, int]:
@@ -68,11 +36,10 @@ def read_png_size(path: Path) -> tuple[int, int]:
     return w, h
 
 
-def install_stubs(bindir: Path) -> None:
-    for name in ("nordvpn", "wl-copy", "notify-send", "gdbus", "systemctl", "brightnessctl", "gammastep", "hyprsunset"):
-        p = bindir / name
-        p.write_text("#!/bin/sh\nexit 0\n" if name in ("wl-copy", "notify-send", "gdbus") else "#!/bin/sh\nexit 1\n")
-        p.chmod(0o755)
+def setup_stubs(bindir: Path) -> Path:
+    bench_install_stubs(bindir, names=(*SENSITIVE_STUBS, "gammastep", "hyprsunset"), exit_code=1)
+    bench_install_stubs(bindir, names=("wl-copy", "notify-send", "gdbus"), exit_code=0)
+    return bindir
 
 
 STATE_MACHINE_SHELL = r'''import QtQuick
@@ -225,47 +192,21 @@ QtObject {
         (root / "services/Screenshot.qml").write_text(ss_test)
         (root / "shell.qml").write_text(STATE_MACHINE_SHELL)
 
-        rt = work / "r"
-        rt.mkdir(mode=0o700)
-        home = work / "home"
-        home.mkdir()
-        bindir = work / "bin"
-        bindir.mkdir()
-        install_stubs(bindir)
-
-        env = dict(
-            os.environ,
-            HOME=str(home),
-            QT_QPA_PLATFORM="offscreen",
-            XDG_RUNTIME_DIR=str(rt),
-            XDG_STATE_HOME=str(work / "state"),
-            XDG_CACHE_HOME=str(work / "cache"),
-            QS_TEST="1",
-            NO_COLOR="1",
-            NO_AT_BRIDGE="1",
-            GIO_USE_VFS="local",
-            GVFS_DISABLE_FUSE="1",
-            PATH=f"{bindir}:{os.environ['PATH']}",
+        bindir = setup_stubs(work / "bin")
+        env, rt = isolated_env(
+            work,
+            bindir=bindir,
+            isolate_home=True,
+            extra={"QT_QPA_PLATFORM": "offscreen"},
         )
-        for k in ("SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
-            env.pop(k, None)
 
         log_path = work / "qs.log"
-        with log_path.open("w") as lf:
-            proc = subprocess.Popen(
-                ["dbus-run-session", "--", "qs", "-p", str(root)],
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=lf,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+        proc = None
         try:
-            pid = wait_for(lambda: run("pgrep", "-P", str(proc.pid), "-x", "qs"), "qs child pid", proc=proc)
-            wait_for(lambda: "target ss-unit" in run("qs", "ipc", "--pid", pid, "show", env=env), "ss-unit IPC", proc=proc)
+            proc, pid = start_quickshell(root, env, log_path, ipc_target="ss-unit")
 
             def ipc(method, *args):
-                return run("qs", "ipc", "--pid", pid, "call", "ss-unit", method, *map(str, args), env=env)
+                return qs_ipc(pid, "ss-unit", method, *args, env=env)
 
             def st():
                 return json.loads(ipc("state"))
@@ -379,8 +320,7 @@ QtObject {
             assert_clean_log(log_path)
             print("PASS Screenshot state machine: unique IDs, duplicate/stale rejection, screen loss, grab & stitch timeouts, lock invalidation, temp cleanup, 0 warnings")
         finally:
-            stop_proc_group(proc)
-            unmount_portal_doc(rt)
+            cleanup_bench(rt, proc)
 
 
 WAYLAND_BENCH_SHELL = r'''import QtQuick
@@ -425,139 +365,75 @@ def test_wayland_e2e(compositor: str = "sway") -> None:
     """Part B: real mixed-scale Wayland E2E bench (3-screen 1.5/1.0/1.5 Sway or 2-screen 1.0/1.5 nested Hyprland)."""
     with tempfile.TemporaryDirectory(prefix="qss-", dir="/tmp") as tmp:
         work = Path(tmp)
-        root = work / "shell"
-        shutil.copytree(REPO, root, ignore=shutil.ignore_patterns(".git", ".shots", ".agents", ".codex", ".aws", "__pycache__"))
+        root = copy_repo(work / "shell", repo=REPO)
         (root / "services/Session.qml").write_text("pragma Singleton\nimport QtQuick\nQtObject { property bool lockActive: false }\n")
         (root / "shell.qml").write_text(WAYLAND_BENCH_SHELL)
 
         # Short isolated runtime directory under /tmp (never touches host $XDG_RUNTIME_DIR; stays well under Hyprland's 108-byte socket limit).
-        rt = work / "r"
-        rt.mkdir(mode=0o700)
-        home = work / "home"
-        home.mkdir()
-        shots_dir = home / "Pictures/screenshot"
-        bindir = work / "bin"
-        bindir.mkdir()
-        install_stubs(bindir)
-
-        parent_env = dict(os.environ)
-        env = dict(
-            os.environ,
-            HOME=str(home),
-            XDG_RUNTIME_DIR=str(rt),
-            XDG_CONFIG_HOME=str(work / "config"),
-            XDG_DATA_HOME=str(work / "data"),
-            XDG_STATE_HOME=str(work / "state"),
-            XDG_CACHE_HOME=str(work / "cache"),
-            QS_TEST="1",
-            NO_COLOR="1",
-            NO_AT_BRIDGE="1",
-            GIO_USE_VFS="local",
-            GVFS_DISABLE_FUSE="1",
-            PATH=f"{bindir}:{os.environ['PATH']}",
-        )
-        for k in ("SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "WLR_RENDERER"):
-            env.pop(k, None)
+        bindir = setup_stubs(work / "bin")
+        env, rt = isolated_env(work, bindir=bindir, isolate_home=True)
+        env.pop("WLR_RENDERER", None)
+        shots_dir = Path(env["HOME"]) / "Pictures/screenshot"
 
         comp = None
         shell = None
         try:
             if compositor == "sway":
-                cfg = work / "sway.conf"
-                cfg.write_text("xwayland disable\noutput * bg #224466 solid_color\n")
-                sway_env = dict(env, WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="3", WLR_LIBINPUT_NO_DEVICES="1")
-                with (work / "comp.log").open("w") as sl:
-                    comp = subprocess.Popen(
-                        ["sway", "-c", str(cfg)],
-                        env=sway_env,
-                        stdin=subprocess.DEVNULL,
-                        stdout=sl,
-                        stderr=subprocess.STDOUT,
-                        start_new_session=True,
-                    )
-                sock = rt / f"sway-ipc.{os.getuid()}.{comp.pid}.sock"
-                wait_for(sock.exists, "Sway IPC socket", proc=comp)
-                env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))
-                run("swaymsg", "exec", f"echo $WAYLAND_DISPLAY > {shlex.quote(str(work / 'wayland'))}", env=env)
-                wl_name = wait_for(lambda: (work / "wayland").exists() and (work / "wayland").read_text().strip(), "Sway Wayland display", proc=comp)
-                env.update(WAYLAND_DISPLAY=wl_name, QT_QPA_PLATFORM="wayland")
-
-                outs = sorted(o["name"] for o in json.loads(run("swaymsg", "-r", "-t", "get_outputs", env=env)))
-                assert len(outs) == 3, outs
                 # 3 screens: scale 1.5 (logical 600x400), scale 1.0 (logical 800x400), scale 1.5 (logical 600x400)
-                run("swaymsg", f"output {outs[0]} mode 900x600 scale 1.5 pos 0 0", env=env)
-                run("swaymsg", f"output {outs[1]} mode 800x400 scale 1 pos 600 0", env=env)
-                run("swaymsg", f"output {outs[2]} mode 900x600 scale 1.5 pos 1400 0", env=env)
+                comp, _ = start_compositor(
+                    work,
+                    rt,
+                    env,
+                    compositor="sway",
+                    outputs=(
+                        {"mode": "900x600", "scale": 1.5, "x": 0, "y": 0},
+                        {"mode": "800x400", "scale": 1, "x": 600, "y": 0},
+                        {"mode": "900x600", "scale": 1.5, "x": 1400, "y": 0},
+                    ),
+                    renderer=None,
+                    swaybg_command=None,
+                    extra_sway_conf="output * bg #224466 solid_color",
+                    log_name="comp.log",
+                )
+                outs = sorted(o["name"] for o in json.loads(run_cmd("swaymsg", "-r", "-t", "get_outputs", env=env)))
+                assert len(outs) == 3, outs
                 expected_outputs = 3
                 single_rect = ("100", "100", "200", "100")
                 multi_rect = ("400", "50", "1200", "200")
                 multi_size = (1800, 300)
                 recap_rect = ("500", "50", "400", "120")
-                disable_output = lambda: run("swaymsg", f"output {outs[2]} disable", env=env)
+                disable_output = lambda: run_cmd("swaymsg", f"output {outs[2]} disable", env=env)
             else:
-                (work / "hyprland.lua").write_text(
-                    "hl.config({misc={disable_hyprland_logo=true,disable_splash_rendering=true,disable_autoreload=true},"
-                    "ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},cursor={no_warps=true}})\n"
-                )
-                parent_disp = str(Path(parent_env["XDG_RUNTIME_DIR"]) / parent_env["WAYLAND_DISPLAY"])
-                hypr_env = dict(env, AQ_BACKEND="wayland", WAYLAND_DISPLAY=parent_disp)
-                with (work / "comp.log").open("w") as hl:
-                    comp = subprocess.Popen(
-                        ["Hyprland", "-c", str(work / "hyprland.lua")],
-                        env=hypr_env,
-                        stdin=subprocess.DEVNULL,
-                        stdout=hl,
-                        stderr=subprocess.STDOUT,
-                        start_new_session=True,
-                    )
-                sig = wait_for(lambda: [p.parent.name for p in (rt / "hypr").glob("*/.socket.sock")] if (rt / "hypr").exists() else None, "Hyprland socket", proc=comp)[0]
-                wl_name = wait_for(lambda: [p.name for p in rt.glob("wayland-*") if p.is_socket()], "Hyprland Wayland display", proc=comp)[0]
-                env.update(HYPRLAND_INSTANCE_SIGNATURE=sig, WAYLAND_DISPLAY=wl_name, QT_QPA_PLATFORM="wayland")
-                time.sleep(0.8)
-                # Tuck the nested Hyprland window into a hidden special workspace on the host compositor.
-                if parent_env.get("HYPRLAND_INSTANCE_SIGNATURE"):
-                    for w in json.loads(run("hyprctl", "clients", "-j", env=parent_env)):
-                        if w.get("pid") == comp.pid:
-                            run("hyprctl", "dispatch", f'hl.dsp.window.move({{window="address:{w["address"]}",workspace="special:qs-screenshot-test",follow=false}})', env=parent_env)
-                run("hyprctl", "output", "create", "headless", env=env)
-                run("hyprctl", "output", "create", "headless", env=env)
-                time.sleep(0.4)
-                outs = sorted(m["name"] for m in json.loads(run("hyprctl", "monitors", "-j", env=env)) if m["name"].startswith("HEADLESS"))
-                assert len(outs) == 2, outs
                 # 2 screens: scale 1.0 (logical 800x400 at x=0) + scale 1.5 (logical 600x400 at x=800)
-                run(
-                    "hyprctl", "eval",
-                    f'hl.monitor({{output="{outs[0]}",mode="800x400@60",position="0x0",scale=1}}); '
-                    f'hl.monitor({{output="{outs[1]}",mode="900x600@60",position="800x0",scale=1.5}}); '
-                    f'hl.monitor({{output="WAYLAND-1",disabled=true}})',
-                    env=env,
+                comp, _ = start_compositor(
+                    work,
+                    rt,
+                    env,
+                    compositor="hyprland",
+                    outputs=(
+                        {"mode": "800x400", "scale": 1, "x": 0, "y": 0},
+                        {"mode": "900x600", "scale": 1.5, "x": 800, "y": 0},
+                    ),
+                    workspace_tag="qs-screenshot-test",
+                    log_name="comp.log",
                 )
-                time.sleep(0.4)
+                outs = sorted(m["name"] for m in json.loads(run_cmd("hyprctl", "monitors", "-j", env=env)) if m["name"].startswith("HEADLESS"))
+                assert len(outs) == 2, outs
                 expected_outputs = 2
                 single_rect = ("900", "100", "200", "100")
                 multi_rect = ("400", "50", "800", "200")
                 multi_size = (1200, 300)
                 recap_rect = ("600", "50", "400", "120")
-                disable_output = lambda: run("hyprctl", "eval", f'hl.monitor({{output="{outs[1]}",disabled=true}})', env=env)
+                disable_output = lambda: run_cmd("hyprctl", "eval", f'hl.monitor({{output="{outs[1]}",disabled=true}})', env=env)
 
             log_path = work / "qs.log"
-            with log_path.open("w") as ql:
-                shell = subprocess.Popen(
-                    ["dbus-run-session", "--", "qs", "-p", str(root)],
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    stdout=ql,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-            pid = wait_for(lambda: run("pgrep", "-P", str(shell.pid), "-x", "qs"), "qs pid", proc=shell)
-            wait_for(lambda: "target ss-bench" in run("qs", "ipc", "--pid", pid, "show", env=env), "ss-bench IPC", proc=shell)
+            shell, pid = start_quickshell(root, env, log_path, ipc_target="ss-bench")
 
             def ss_ipc(method, *args):
-                return run("qs", "ipc", "--pid", pid, "call", "screenshot", method, *map(str, args), env=env)
+                return qs_ipc(pid, "screenshot", method, *args, env=env)
 
             def bench_ipc(method, *args):
-                return run("qs", "ipc", "--pid", pid, "call", "ss-bench", method, *map(str, args), env=env)
+                return qs_ipc(pid, "ss-bench", method, *args, env=env)
 
             def st():
                 return json.loads(bench_ipc("state"))
@@ -635,9 +511,7 @@ def test_wayland_e2e(compositor: str = "sway") -> None:
                 f"1-screen PNG 300x150, stitched PNG {multi_size[0]}x{multi_size[1]}, rapid cancel+recapture 600x180, lock, output disable, 0 stray bmp, 0 warnings"
             )
         finally:
-            stop_proc_group(shell)
-            stop_proc_group(comp)
-            unmount_portal_doc(rt)
+            cleanup_bench(rt, shell, comp)
 
 
 if __name__ == "__main__":

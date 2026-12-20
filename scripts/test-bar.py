@@ -14,12 +14,9 @@ Zero real PipeWire, D-Bus system services, battery discharge, notifications, or 
 import argparse
 import json
 import math
-import os
 from pathlib import Path
 import re
-import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -27,9 +24,34 @@ import time
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
-from tests.wayland_input import stop_proc_group, unmount_portal_doc
+from tests.bench import (
+    SENSITIVE_STUBS,
+    assert_clean_log,
+    cleanup_bench,
+    copy_repo,
+    install_stubs,
+    isolated_env,
+    qs_ipc,
+    run_cmd,
+    start_compositor as bench_start_compositor,
+    start_quickshell,
+    wait_for,
+)
 
 ESSENTIAL_SLOTS = ("menu", "workspaces", "volume", "slider", "clockDate", "tray", "settings")
+BAR_STUBS = (
+    *SENSITIVE_STUBS,
+    "tailscale",
+    "zerotier-cli",
+    "openconnect",
+    "nmcli",
+    "systemd-inhibit",
+    "gdbus",
+    "nvidia-smi",
+    "udisksctl",
+    "gammastep",
+    "hyprsunset",
+)
 TRAY_ICON_STEP = 37  # Theme.bar.trayIconSize (32) + Theme.bar.traySpacing (5)
 BAR_MARGIN_BOTH = 20  # 2 * Theme.bar.marginSide (10)
 PILL_OVERHEAD = 12  # 2 * Theme.bar.pillBorder (1) + Theme.bar.spacing (10)
@@ -42,28 +64,6 @@ MEDIA_CASES = [
     ("Ren", "Hi Ren"),
     ("Deftones", "Around the Fur"),
 ]
-
-
-def run(*args, **kwargs):
-    return subprocess.check_output(
-        args, text=True, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=15, **kwargs
-    ).strip()
-
-
-def wait_for(predicate, description: str, timeout: float = 15, proc=None):
-    deadline = time.monotonic() + timeout
-    last_err = None
-    while time.monotonic() < deadline:
-        if proc is not None and proc.poll() is not None:
-            raise RuntimeError(f"Process exited early (code {proc.returncode}) while waiting for {description}")
-        try:
-            value = predicate()
-            if value:
-                return value
-        except (subprocess.SubprocessError, ValueError, AssertionError, KeyError, IndexError) as exc:
-            last_err = exc
-        time.sleep(0.05)
-    raise AssertionError(f"Timed out waiting for {description}" + (f": {last_err}" if last_err else ""))
 
 
 def slot_by_name(value: dict, name: str) -> dict:
@@ -175,12 +175,7 @@ def check_mock_isolation() -> None:
 
 def prepare_shell(work: Path) -> Path:
     check_mock_isolation()
-    root = work / "shell"
-    shutil.copytree(
-        REPO,
-        root,
-        ignore=shutil.ignore_patterns(".git", ".shots", ".agents", ".codex", ".aws", "__pycache__"),
-    )
+    root = copy_repo(work / "shell", repo=REPO)
     fixtures = REPO / "scripts/tests/bar"
     for source in fixtures.glob("*.qml"):
         shutil.copy2(source, root / "services" / source.name)
@@ -234,134 +229,20 @@ def prepare_shell(work: Path) -> Path:
     return root
 
 
-def start_compositor(work: Path, runtime: Path, env: dict, kind: str):
+def make_resizer(env: dict, kind: str):
     if kind == "hyprland":
-        parent = dict(os.environ)
-        parent_rt = parent.get("XDG_RUNTIME_DIR")
-        parent_wl = parent.get("WAYLAND_DISPLAY")
-        if not parent_rt or not parent_wl:
-            raise RuntimeError("Hyprland nested bench requires parent XDG_RUNTIME_DIR and WAYLAND_DISPLAY")
-        parent_sock = Path(parent_wl) if Path(parent_wl).is_absolute() else Path(parent_rt) / parent_wl
-        if not parent_sock.is_socket():
-            raise RuntimeError(f"Parent Wayland socket not found for nested Hyprland: {parent_sock}")
-
-        config = work / "hyprland.lua"
-        config.write_text(
-            "hl.config({misc={disable_hyprland_logo=true,disable_splash_rendering=true,disable_autoreload=true},"
-            "ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},cursor={no_warps=true}})\n"
-        )
-        parent_sig = parent.get("HYPRLAND_INSTANCE_SIGNATURE")
-        nested = dict(env, AQ_BACKEND="wayland", WAYLAND_DISPLAY=str(parent_sock))
-        with (work / "compositor.log").open("w") as comp_log:
-            proc = subprocess.Popen(
-                ["Hyprland", "-c", str(config)],
-                env=nested,
-                stdin=subprocess.DEVNULL,
-                stdout=comp_log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        try:
-            ipc_sock = wait_for(
-                lambda: next((runtime / "hypr").glob("*/.socket.sock"), None),
-                "Hyprland IPC socket",
-                proc=proc,
-            )
-            wait_for(lambda: (ipc_sock.parent / ".socket2.sock").is_socket(), "Hyprland event socket2", proc=proc)
-            wl_sock = wait_for(
-                lambda: next((p for p in runtime.glob("wayland-*") if p.is_socket()), None),
-                "Hyprland Wayland socket",
-                proc=proc,
-            )
-            sig = ipc_sock.parent.name
-            if parent_sig and sig == parent_sig:
-                raise RuntimeError("Refusing to target parent Hyprland instance")
-            env.update(HYPRLAND_INSTANCE_SIGNATURE=sig, WAYLAND_DISPLAY=wl_sock.name, QT_QPA_PLATFORM="wayland")
-            if parent_sig:
-                for _ in range(10):
-                    wins = json.loads(run("hyprctl", "clients", "-j", env=parent))
-                    moved = False
-                    for win in wins:
-                        if win["pid"] == proc.pid:
-                            run(
-                                "hyprctl",
-                                "dispatch",
-                                f'hl.dsp.window.move({{window="address:{win["address"]}",workspace="special:qs-bar-test",follow=false}})',
-                                env=parent,
-                            )
-                            moved = True
-                    if moved:
-                        break
-                    time.sleep(0.08)
-            monitors = json.loads(run("hyprctl", "monitors", "-j", env=env))
-            if any(not m["name"].startswith(("HEADLESS-", "WAYLAND-")) for m in monitors):
-                raise RuntimeError(f"Refusing to mutate physical monitors: {monitors}")
-            run("hyprctl", "output", "create", "headless", env=env)
-            wait_for(
-                lambda: any(m["name"] == "HEADLESS-1" for m in json.loads(run("hyprctl", "monitors", "-j", env=env))),
-                "Hyprland HEADLESS-1 output",
-                proc=proc,
-            )
-            run(
-                "hyprctl",
-                "eval",
-                'hl.monitor({output="HEADLESS-1",mode="1920x1200@60",position="0x0",scale=1}); hl.monitor({output="WAYLAND-1",disabled=true})',
-                env=env,
-            )
-            wait_for(
-                lambda: (
-                    lambda ms: len(ms) == 1
-                    and ms[0]["name"] == "HEADLESS-1"
-                    and ms[0]["width"] == 1920
-                    and ms[0]["height"] == 1200
-                )([m for m in json.loads(run("hyprctl", "monitors", "-j", env=env)) if not m.get("disabled")]),
-                "Hyprland single active HEADLESS-1 1920x1200",
-                proc=proc,
-            )
-        except BaseException:
-            stop_proc_group(proc)
-            raise
-
         def resize(width: int) -> None:
-            run(
+            run_cmd(
                 "hyprctl",
                 "eval",
                 f'hl.monitor({{output="HEADLESS-1",mode="{width}x1200@60",position="0x0",scale=1}})',
                 env=env,
             )
-
-        return proc, resize
-
-    config = work / "sway.conf"
-    config.write_text("xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode 1920x1200\n")
-    with (work / "compositor.log").open("w") as comp_log:
-        proc = subprocess.Popen(
-            ["sway", "-c", str(config)],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=comp_log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    try:
-        sock = runtime / f"sway-ipc.{os.getuid()}.{proc.pid}.sock"
-        wait_for(sock.exists, "Sway IPC socket", proc=proc)
-        env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))
-        run("swaymsg", "exec", f"echo $WAYLAND_DISPLAY > {shlex.quote(str(work / 'wayland'))}", env=env)
-        wl_name = wait_for(
-            lambda: (work / "wayland").exists() and (work / "wayland").read_text().strip(),
-            "Sway Wayland display",
-            proc=proc,
-        )
-        env.update(WAYLAND_DISPLAY=wl_name, QT_QPA_PLATFORM="wayland")
-    except BaseException:
-        stop_proc_group(proc)
-        raise
+        return resize
 
     def resize(width: int) -> None:
-        run("swaymsg", "output", "HEADLESS-1", "mode", f"{width}x1200", env=env)
-
-    return proc, resize
+        run_cmd("swaymsg", "output", "HEADLESS-1", "mode", f"{width}x1200", env=env)
+    return resize
 
 
 def run_deterministic_tests(ipc, state, set_width) -> None:
@@ -545,7 +426,7 @@ def run_resilience_tests(ipc, state, set_width, env, shots: Path | None, kind: s
                         assert media["text"] and media["textWidth"] > 550, value
             if shots is not None and profile_name == "desktop-4tray-gpu" and width not in captured_widths:
                 shots.mkdir(parents=True, exist_ok=True)
-                run("grim", "-g", f"0,0 {width}x65", str(shots / f"bar-{kind}-{width}.png"), env=env)
+                run_cmd("grim", "-g", f"0,0 {width}x65", str(shots / f"bar-{kind}-{width}.png"), env=env)
                 captured_widths.add(width)
 
     assert saw_ren_full, "Ren unelided short-title check never fired"
@@ -625,119 +506,36 @@ def run_resilience_tests(ipc, state, set_width, env, shots: Path | None, kind: s
     )
 
 
-def assert_clean_log(log_path: Path) -> None:
-    log = re.sub(r"\x1b\[[0-9;]*m", "", log_path.read_text(errors="replace"))
-    bad = [
-        line
-        for line in log.splitlines()
-        if (
-            "WARN scene:" in line
-            or "Unable to assign" in line
-            or "TypeError" in line
-            or "ReferenceError" in line
-            or "Failed to load" in line
-            or "quickshell.service.pipewire" in line
-            or re.search(r"\b[Bb]inding loop\b", line)
-            or re.search(r"^\s*(?:ERROR|CRITICAL|FATAL)\b", line)
-        )
-    ]
-    assert not bad, "Unexpected QML/PipeWire diagnostics in qs.log:\n" + "\n".join(bad)
-
-
 def test(work: Path, compositor: str = "sway", mode: str = "all", shots: Path | None = None) -> None:
     root = prepare_shell(work)
-    runtime = work / "r"
-    runtime.mkdir(mode=0o700)
-    (work / "home").mkdir()
-    bindir = work / "bin"
-    bindir.mkdir()
-    for name in (
-        "nordvpn",
-        "tailscale",
-        "zerotier-cli",
-        "openconnect",
-        "nmcli",
-        "systemctl",
-        "systemd-inhibit",
-        "gdbus",
-        "brightnessctl",
-        "notify-send",
-        "nvidia-smi",
-        "udisksctl",
-        "gammastep",
-        "hyprsunset",
-    ):
-        target = bindir / name
-        target.write_text("#!/bin/sh\nexit 1\n")
-        target.chmod(0o755)
-
-    env = dict(
-        os.environ,
-        HOME=str(work / "home"),
-        XDG_RUNTIME_DIR=str(runtime),
-        XDG_CONFIG_HOME=str(work / "config"),
-        XDG_DATA_HOME=str(work / "data"),
-        XDG_STATE_HOME=str(work / "state"),
-        XDG_CACHE_HOME=str(work / "cache"),
-        WLR_BACKENDS="headless",
-        WLR_RENDERER="pixman",
-        WLR_LIBINPUT_NO_DEVICES="1",
-        QS_TEST="1",
-        NO_COLOR="1",
-        NO_AT_BRIDGE="1",
-        LC_ALL="C.UTF-8",
-        LANG="C.UTF-8",
-        TZ="UTC",
-        GIO_USE_VFS="local",
-        GVFS_DISABLE_FUSE="1",
-        PATH=str(bindir) + ":" + os.environ["PATH"],
+    bindir = install_stubs(work / "bin", names=BAR_STUBS)
+    env, runtime = isolated_env(
+        work,
+        bindir=bindir,
+        isolate_home=True,
+        extra={"LC_ALL": "C.UTF-8", "LANG": "C.UTF-8", "TZ": "UTC"},
     )
-    for key in (
-        "SWAYSOCK",
-        "I3SOCK",
-        "HYPRLAND_INSTANCE_SIGNATURE",
-        "WAYLAND_DISPLAY",
-        "WAYLAND_SOCKET",
-        "DISPLAY",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "DBUS_SESSION_BUS_PID",
-        "DBUS_SESSION_BUS_WINDOWID",
-        "DBUS_SYSTEM_BUS_ADDRESS",
-        "PIPEWIRE_REMOTE",
-        "PIPEWIRE_RUNTIME_DIR",
-        "PULSE_SERVER",
-        "LANGUAGE",
-        "QS_IDLE_SOCKET",
-        "QS_LOCK_STATE",
-        "QS_REMINDERS_SOCKET",
-        "QS_DESKTOP_HOME",
-        "QS_GREETER_DIR",
-        "QS_HANDOFF_TEST",
-        "QS_AGENT_USAGE_SCRIPT",
-        "QS_SLEEP_ROOT",
-        "QS_SYSFS_ROOT",
-    ):
-        env.pop(key, None)
+    env.pop("LANGUAGE", None)
 
     comp_proc = None
     shell = None
     try:
-        comp_proc, resize = start_compositor(work, runtime, env, compositor)
-        with (work / "qs.log").open("w") as qs_log:
-            shell = subprocess.Popen(
-                ["dbus-run-session", "--", "qs", "-p", str(root)],
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=qs_log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        pid = wait_for(lambda: run("pgrep", "-P", str(shell.pid), "-x", "qs"), "qs child pid", proc=shell)
-        assert pid.isdigit(), f"Unexpected qs pid: {pid!r}"
-        wait_for(lambda: "target geometry" in run("qs", "ipc", "--pid", pid, "show", env=env), "geometry IPC", proc=shell)
+        comp_proc, _ = bench_start_compositor(
+            work,
+            runtime,
+            env,
+            compositor=compositor,
+            width=1920,
+            height=1200,
+            workspace_tag="qs-bar-test",
+            log_name="compositor.log",
+        )
+        resize = make_resizer(env, compositor)
+        qs_log = work / "qs.log"
+        shell, pid = start_quickshell(root, env, qs_log, ipc_target="geometry")
 
         def ipc(method, *args):
-            return run("qs", "ipc", "--pid", pid, "call", "geometry", method, *map(str, args), env=env)
+            return qs_ipc(pid, "geometry", method, *args, env=env)
 
         def raw_state() -> dict:
             return json.loads(ipc("state"))
@@ -769,18 +567,10 @@ def test(work: Path, compositor: str = "sway", mode: str = "all", shots: Path | 
         if mode in ("all", "resilience"):
             run_resilience_tests(ipc, state, set_width, env, shots, compositor)
 
-        assert_clean_log(work / "qs.log")
+        assert_clean_log(qs_log)
         print(f"PASS bar ({compositor}, mode={mode}): zero PipeWire errors, zero QML warnings")
     finally:
-        for step in (
-            lambda: stop_proc_group(shell),
-            lambda: stop_proc_group(comp_proc),
-            lambda: unmount_portal_doc(runtime),
-        ):
-            try:
-                step()
-            except BaseException:
-                pass
+        cleanup_bench(runtime, shell, comp_proc)
 
 
 if __name__ == "__main__":

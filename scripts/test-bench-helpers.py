@@ -2,6 +2,8 @@
 """Unit tests for the shared isolated bench library scripts/tests/bench.py."""
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 from pathlib import Path
 import stat
@@ -28,7 +30,7 @@ class BenchHelpersTest(unittest.TestCase):
                 saved[k] = os.environ.get(k)
                 os.environ[k] = v
             try:
-                env, rt = bench.isolated_env(work, bindir=bindir, extra={"CUSTOM_FLAG": "yes"})
+                env, rt = bench.isolated_env(work, bindir=bindir, isolate_home=True, extra={"CUSTOM_FLAG": "yes"})
             finally:
                 for k, old in saved.items():
                     if old is None:
@@ -38,15 +40,26 @@ class BenchHelpersTest(unittest.TestCase):
 
             self.assertEqual(rt, work / "r")
             self.assertEqual(stat.S_IMODE(rt.stat().st_mode), 0o700)
+            self.assertEqual(env["HOME"], str(work / "home"))
+            self.assertTrue((work / "home").is_dir())
             self.assertEqual(env["XDG_RUNTIME_DIR"], str(rt))
+            self.assertEqual(env["XDG_CONFIG_HOME"], str(work / "config"))
+            self.assertEqual(env["XDG_DATA_HOME"], str(work / "data"))
             self.assertEqual(env["XDG_STATE_HOME"], str(work / "state"))
             self.assertEqual(env["XDG_CACHE_HOME"], str(work / "cache"))
+            self.assertEqual(env["QT_QPA_PLATFORMTHEME"], "qt6ct")
             self.assertEqual(env["QS_TEST"], "1")
             self.assertEqual(env["NO_COLOR"], "1")
             self.assertEqual(env["GIO_USE_VFS"], "local")
             self.assertEqual(env["GVFS_DISABLE_FUSE"], "1")
             self.assertEqual(env["CUSTOM_FLAG"], "yes")
             self.assertTrue(env["PATH"].startswith(f"{bindir}:"))
+            qt6ct_conf = work / "config/qt6ct/qt6ct.conf"
+            self.assertTrue(qt6ct_conf.is_file())
+            self.assertIn(f"icon_theme={bench.DEFAULT_ICON_THEME}", qt6ct_conf.read_text())
+            gtk3_conf = work / "config/gtk-3.0/settings.ini"
+            self.assertTrue(gtk3_conf.is_file())
+            self.assertIn(f"gtk-icon-theme-name={bench.DEFAULT_ICON_THEME}", gtk3_conf.read_text())
             for k in poison:
                 self.assertNotIn(k, env)
             for name in bench.SENSITIVE_STUBS:
@@ -55,17 +68,74 @@ class BenchHelpersTest(unittest.TestCase):
                 res = subprocess.run([str(stub)], stdin=subprocess.DEVNULL, capture_output=True)
                 self.assertEqual(res.returncode, 1)
 
+    def test_isolated_env_icon_theme_override_and_real_quickshell_resolution(self) -> None:
+        probe_qml = (
+            "import QtQuick\n"
+            "import Quickshell\n"
+            "ShellRoot {\n"
+            '    Image { id: img; source: Quickshell.iconPath("blueman-tray-active", true) }\n'
+            "    Timer {\n"
+            "        interval: 120; running: true\n"
+            "        onTriggered: {\n"
+            '            console.log("ICON_PATH=" + Quickshell.iconPath("blueman-tray-active", true) + " STATUS=" + img.status);\n'
+            "            Qt.quit();\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+
+        def run_probe(theme: str | None) -> str:
+            with tempfile.TemporaryDirectory(prefix="qsbh-icon-", dir="/tmp") as tmp:
+                work = Path(tmp)
+                root = work / "shell"
+                root.mkdir()
+                (root / "shell.qml").write_text(probe_qml)
+                env, rt = bench.isolated_env(
+                    work,
+                    icon_theme=theme,
+                    extra={"QT_QPA_PLATFORM": "offscreen"},
+                )
+                try:
+                    res = subprocess.run(
+                        ["dbus-run-session", "--", "qs", "-p", str(root)],
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                    return res.stdout + res.stderr
+                finally:
+                    bench.cleanup_bench(rt)
+
+        # Default explicit Papirus-Dark resolves a Papirus-specific icon even without //@ pragma IconTheme.
+        out_papirus = run_probe(bench.DEFAULT_ICON_THEME)
+        self.assertIn("ICON_PATH=image://icon/blueman-tray-active STATUS=1", out_papirus)
+
+        # Counter-proof: switching the explicit bench theme to hicolor does not resolve the Papirus-only icon.
+        out_hicolor = run_probe("hicolor")
+        self.assertIn("ICON_PATH= STATUS=0", out_hicolor)
+
     def test_copy_repo_excludes_private_and_vcs_dirs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="qsbh-", dir="/tmp") as tmp:
             src = Path(tmp) / "src"
             dst = Path(tmp) / "dst"
-            for rel in ("services/Audio.qml", ".git/HEAD", ".shots/a.png", "__pycache__/x.pyc", ".codex/secret"):
+            for rel in (
+                "services/Audio.qml",
+                ".git/HEAD",
+                ".shots/a.png",
+                "__pycache__/x.pyc",
+                ".codex/secret",
+                ".superpowers/plan.md",
+                "archive.zip",
+            ):
                 p = src / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text("x")
             bench.copy_repo(dst, repo=src)
             self.assertTrue((dst / "services/Audio.qml").exists())
-            for excluded in (".git", ".shots", "__pycache__", ".codex"):
+            for excluded in (".git", ".shots", "__pycache__", ".codex", ".superpowers", "archive.zip"):
                 self.assertFalse((dst / excluded).exists(), excluded)
 
     def test_qs_ipc_rejects_non_numeric_pid(self) -> None:
@@ -73,21 +143,39 @@ class BenchHelpersTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bench.qs_ipc(bad, "outputs", "blocks")
 
-    def test_find_log_issues_strips_ansi_and_respects_filters(self) -> None:
+    def test_analyze_log_separates_qt_mismatch_and_detects_qml_errors(self) -> None:
         log = "\n".join([
+            "\x1b[33m  WARN\x1b[0m: Quickshell was built against Qt 6.12.0 but the system has updated to Qt 6.12.1",
             "\x1b[33m  WARN\x1b[0m: Quickshell was built against Qt 6.12.0 but the system has updated to Qt 6.12.1",
             "\x1b[33m  WARN\x1b[97m scene\x1b[0m: @modules/bar/Bar.qml[10:5]: Unable to assign [undefined] to bool",
             "\x1b[31m ERROR\x1b[0m quickshell.service.pipewire.loop: Failed to connect pipewire context",
+            "  WARN quickshell.service.pipewire.loop: Transient pipewire warning",
             "  WARN scene: Cannot open: /tmp/corrupt.png",
+            "  WARN qml: General non-scene warning",
             "  INFO: Configuration Loaded",
         ])
-        all_issues = bench.find_log_issues(log)
-        self.assertEqual(len(all_issues), 3, all_issues)
-        self.assertTrue(all("\x1b" not in line for line in all_issues))
+        analysis = bench.analyze_log(log)
+        self.assertEqual(len(analysis.qt_mismatches), 1, analysis.qt_mismatches)
+        self.assertIn("Quickshell was built against Qt 6.12.0", analysis.qt_mismatches[0])
+        self.assertNotIn("\x1b", analysis.qt_mismatches[0])
+        self.assertEqual(len(analysis.issues), 4, analysis.issues)
+        self.assertTrue(all("\x1b" not in line for line in analysis.issues))
 
-        filtered = bench.find_log_issues(log, ignore_patterns=("Cannot open:",), allow_pipewire=True)
-        self.assertEqual(len(filtered), 1, filtered)
-        self.assertIn("Unable to assign", filtered[0])
+        filtered = bench.analyze_log(log, ignore_patterns=("Cannot open:",), allow_pipewire=True)
+        self.assertEqual(len(filtered.qt_mismatches), 1)
+        self.assertEqual(len(filtered.issues), 1, filtered.issues)
+        self.assertIn("Unable to assign", filtered.issues[0])
+
+        strict = bench.analyze_log(log, ignore_patterns=("Cannot open:",), allow_pipewire=True, strict_warnings=True)
+        self.assertEqual(len(strict.qt_mismatches), 1)
+        self.assertEqual(len(strict.issues), 2, strict.issues)
+        self.assertTrue(any("General non-scene warning" in line for line in strict.issues))
+
+        # Backwards-compatible helper matches analyze_log().issues.
+        self.assertEqual(
+            bench.find_log_issues(log, ignore_patterns=("Cannot open:",), allow_pipewire=True),
+            list(filtered.issues),
+        )
 
     def test_wait_for_detects_early_process_exit(self) -> None:
         proc = subprocess.Popen(["sh", "-c", "exit 7"], stdin=subprocess.DEVNULL)
@@ -96,21 +184,40 @@ class BenchHelpersTest(unittest.TestCase):
             bench.wait_for(lambda: False, "never ready", timeout=2, proc=proc)
         self.assertIn("code 7", str(ctx.exception))
 
-    def test_assert_clean_log_raises_with_stripped_ansi_and_accepts_clean(self) -> None:
+    def test_assert_clean_log_reports_qt_mismatch_separately_and_still_fails_on_qml_error(self) -> None:
         with tempfile.TemporaryDirectory(prefix="qsbh-", dir="/tmp") as tmp:
             log = Path(tmp) / "qs.log"
             log.write_text(
-                "\x1b[33m  WARN\x1b[0m: Quickshell was built against Qt 6.12.0\n"
+                "\x1b[33m  WARN\x1b[0m: Quickshell was built against Qt 6.12.0 but the system has updated to Qt 6.12.1\n"
                 "  INFO: Configuration Loaded\n"
             )
-            bench.assert_clean_log(log)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                analysis = bench.assert_clean_log(log)
+            self.assertTrue(analysis.ok)
+            self.assertEqual(len(analysis.qt_mismatches), 1)
+            self.assertIn("NOTE (qs.log): known Qt version mismatch", buf.getvalue())
+            self.assertIn("Qt 6.12.0", buf.getvalue())
 
-            log.write_text("\x1b[31m  WARN\x1b[0m scene: Binding loop detected\n")
-            with self.assertRaises(AssertionError) as ctx:
-                bench.assert_clean_log(log)
+            # Qt mismatch banner alongside a real QML warning still reports the mismatch AND fails on the QML error.
+            log.write_text(
+                "\x1b[33m  WARN\x1b[0m: Quickshell was built against Qt 6.12.0\n"
+                "\x1b[31m  WARN\x1b[0m scene: Binding loop detected\n"
+            )
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                with self.assertRaises(AssertionError) as ctx:
+                    bench.assert_clean_log(log)
+            self.assertIn("NOTE (qs.log): known Qt version mismatch", buf2.getvalue())
             msg = str(ctx.exception)
             self.assertIn("Binding loop detected", msg)
+            self.assertNotIn("Quickshell was built against Qt", msg)
             self.assertNotIn("\x1b", msg)
+
+            # A real QML error mentioning the mismatch string must never be silently swallowed.
+            quoted = bench.analyze_log(f"  WARN scene: {bench.QT_MISMATCH_BANNER}6.12.0\n")
+            self.assertEqual(quoted.qt_mismatches, ())
+            self.assertEqual(len(quoted.issues), 1)
 
     def test_start_compositor_rejects_unknown_name(self) -> None:
         with tempfile.TemporaryDirectory(prefix="qsbh-", dir="/tmp") as tmp:

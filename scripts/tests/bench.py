@@ -1,11 +1,14 @@
 """Small internal helper library for isolated Quickshell / Wayland test benches.
 
-Covers only the shared lifecycle operations: isolated repo copy and environment,
-sensitive-command stubs, isolated Sway/Hyprland launch, Quickshell launch on a
-private D-Bus with verified PID, explicit-PID IPC, teardown, and log diagnostics.
+Covers only the shared lifecycle operations: isolated repo copy and environment
+(including explicit icon theme configuration), sensitive-command stubs, isolated
+Sway/Hyprland launch, Quickshell launch on a private D-Bus with verified PID,
+explicit-PID IPC, teardown, and log diagnostics (separating known Qt version
+mismatch banners from QML/runtime errors).
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -19,8 +22,9 @@ from typing import Callable, Iterable, Sequence
 from tests.wayland_input import stop_proc_group, unmount_portal_doc
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_IGNORE = (".git", ".shots", ".agents", ".codex", ".aws", "__pycache__")
-SENSITIVE_STUBS = ("nordvpn", "systemctl", "brightnessctl", "notify-send")
+DEFAULT_IGNORE = (".git", ".shots", ".agents", ".codex", ".aws", ".superpowers", "__pycache__", "*.zip")
+DEFAULT_ICON_THEME = "Papirus-Dark"
+SENSITIVE_STUBS = ("nordvpn", "systemctl", "brightnessctl", "notify-send", "agy", "codex", "claude", "grok")
 HOST_SESSION_VARS = (
     "SWAYSOCK",
     "I3SOCK",
@@ -29,14 +33,35 @@ HOST_SESSION_VARS = (
     "WAYLAND_SOCKET",
     "DISPLAY",
     "DBUS_SESSION_BUS_ADDRESS",
+    "DBUS_SESSION_BUS_PID",
+    "DBUS_SESSION_BUS_WINDOWID",
+    "DBUS_SYSTEM_BUS_ADDRESS",
     "QS_IDLE_SOCKET",
     "QS_LOCK_STATE",
+    "QS_REMINDERS_SOCKET",
+    "QS_DESKTOP_HOME",
+    "QS_GREETER_DIR",
+    "QS_HANDOFF_TEST",
+    "QS_AGENT_USAGE_SCRIPT",
+    "QS_SLEEP_ROOT",
+    "QS_SYSFS_ROOT",
     "PIPEWIRE_REMOTE",
+    "PIPEWIRE_RUNTIME_DIR",
     "PULSE_SERVER",
     "PULSE_PROP",
 )
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 QT_MISMATCH_BANNER = "Quickshell was built against Qt "
+
+
+@dataclass(frozen=True)
+class LogAnalysis:
+    issues: tuple[str, ...]
+    qt_mismatches: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        return not self.issues
 
 
 def run_cmd(*args: str, timeout: float = 15, **kwargs) -> str:
@@ -99,19 +124,38 @@ def install_stubs(
     return bindir
 
 
+def configure_icon_theme(config_dir: Path, theme: str = DEFAULT_ICON_THEME) -> Path:
+    """Write isolated qt6ct and GTK3 configs selecting an explicit icon theme for the bench."""
+    qt6ct_dir = config_dir / "qt6ct"
+    qt6ct_dir.mkdir(parents=True, exist_ok=True)
+    conf = qt6ct_dir / "qt6ct.conf"
+    conf.write_text(f"[Appearance]\nicon_theme={theme}\n")
+    gtk3_dir = config_dir / "gtk-3.0"
+    gtk3_dir.mkdir(parents=True, exist_ok=True)
+    (gtk3_dir / "settings.ini").write_text(f"[Settings]\ngtk-icon-theme-name={theme}\n")
+    return conf
+
+
 def isolated_env(
     work: Path,
     runtime: Path | None = None,
     bindir: Path | None = None,
     extra: dict[str, str] | None = None,
+    *,
+    isolate_home: bool = False,
+    icon_theme: str | None = DEFAULT_ICON_THEME,
 ) -> tuple[dict[str, str], Path]:
-    """Build a scrubbed isolated XDG/test environment and ensure runtime dir exists (0700)."""
+    """Build a scrubbed isolated XDG/test environment with an explicit icon theme."""
     rt = runtime if runtime is not None else work / "r"
     rt.mkdir(parents=True, exist_ok=True)
     rt.chmod(0o700)
+    config_dir = work / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
     env = dict(
         os.environ,
         XDG_RUNTIME_DIR=str(rt),
+        XDG_CONFIG_HOME=str(config_dir),
+        XDG_DATA_HOME=str(work / "data"),
         XDG_STATE_HOME=str(work / "state"),
         XDG_CACHE_HOME=str(work / "cache"),
         QS_TEST="1",
@@ -120,6 +164,13 @@ def isolated_env(
         GIO_USE_VFS="local",
         GVFS_DISABLE_FUSE="1",
     )
+    if isolate_home:
+        home = work / "home"
+        home.mkdir(parents=True, exist_ok=True)
+        env["HOME"] = str(home)
+    if icon_theme:
+        configure_icon_theme(config_dir, icon_theme)
+        env["QT_QPA_PLATFORMTHEME"] = "qt6ct"
     if bindir is not None:
         env["PATH"] = f"{bindir}:{os.environ.get('PATH', '')}"
     for key in HOST_SESSION_VARS:
@@ -140,28 +191,41 @@ def start_compositor(
     workspace_tag: str = "qs-bench-test",
     renderer: str | None = "pixman",
     extra_sway_conf: str = "",
+    swaybg_command: str | None = "-",
+    extra_hypr_misc: str = "",
+    outputs: Sequence[dict[str, object]] | None = None,
     log_name: str = "sway.log",
 ) -> tuple[subprocess.Popen, Path]:
     """Start an isolated headless Sway or nested Hyprland compositor and populate env in place."""
     if compositor not in ("sway", "hyprland"):
         raise ValueError(f"Unsupported compositor: {compositor!r}")
+    if outputs is not None and len(outputs) == 0:
+        raise ValueError("outputs must not be empty")
     log_path = work / log_name
     phys_w = round(width * scale)
     phys_h = round(height * scale)
 
     if compositor == "hyprland":
+        misc_fields = "disable_hyprland_logo=true,disable_splash_rendering=true,disable_autoreload=true"
+        if extra_hypr_misc:
+            misc_fields += f",{extra_hypr_misc.strip().strip(',')}"
         config = work / "hyprland.lua"
         config.write_text(
-            "hl.config({misc={disable_hyprland_logo=true,disable_splash_rendering=true,disable_autoreload=true},"
+            f"hl.config({{misc={{{misc_fields}}},"
             "ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},cursor={no_warps=true}})\n"
         )
         parent = dict(os.environ)
-        if not parent.get("XDG_RUNTIME_DIR") or not parent.get("WAYLAND_DISPLAY"):
+        parent_rt = parent.get("XDG_RUNTIME_DIR")
+        parent_wl = parent.get("WAYLAND_DISPLAY")
+        if not parent_rt or not parent_wl:
             raise RuntimeError("Nested Hyprland requires a parent Wayland session")
+        parent_sock = Path(parent_wl) if Path(parent_wl).is_absolute() else Path(parent_rt) / parent_wl
+        if not parent_sock.is_socket():
+            raise RuntimeError(f"Parent Wayland socket not found for nested Hyprland: {parent_sock}")
         nested = dict(
             env,
             AQ_BACKEND="wayland",
-            WAYLAND_DISPLAY=str(Path(parent["XDG_RUNTIME_DIR"]) / parent["WAYLAND_DISPLAY"]),
+            WAYLAND_DISPLAY=str(parent_sock),
         )
         with log_path.open("w") as comp_log:
             proc = subprocess.Popen(
@@ -187,54 +251,94 @@ def start_compositor(
                 return (ipcs[0].parent.name, socks[0].name) if ipcs and socks else None
 
             sig, wl_name = wait_for(_hypr_ready, "nested Hyprland sockets", timeout=15, interval=0.1, proc=proc)
-            time.sleep(0.4)
-            if parent.get("HYPRLAND_INSTANCE_SIGNATURE"):
-                for window in json.loads(run_cmd("hyprctl", "clients", "-j", env=parent)):
-                    if window.get("pid") == proc.pid:
-                        run_cmd(
-                            "hyprctl",
-                            "dispatch",
-                            f'hl.dsp.window.move({{window="address:{window["address"]}",workspace="special:{workspace_tag}",follow=false}})',
-                            env=parent,
-                        )
+            parent_sig = parent.get("HYPRLAND_INSTANCE_SIGNATURE")
+            if parent_sig and sig == parent_sig:
+                raise RuntimeError("Refusing to target parent Hyprland instance")
             env.update(
                 HYPRLAND_INSTANCE_SIGNATURE=sig,
                 WAYLAND_DISPLAY=wl_name,
                 QT_QPA_PLATFORM="wayland",
             )
-            run_cmd("hyprctl", "output", "create", "headless", env=env)
+            if parent_sig:
+                for _ in range(10):
+                    moved = False
+                    for window in json.loads(run_cmd("hyprctl", "clients", "-j", env=parent)):
+                        if window.get("pid") == proc.pid:
+                            run_cmd(
+                                "hyprctl",
+                                "dispatch",
+                                f'hl.dsp.window.move({{window="address:{window["address"]}",workspace="special:{workspace_tag}",follow=false}})',
+                                env=parent,
+                            )
+                            moved = True
+                    if moved:
+                        break
+                    time.sleep(0.08)
+
+            initial_monitors = json.loads(run_cmd("hyprctl", "monitors", "-j", env=env))
+            if any(not m["name"].startswith(("HEADLESS-", "WAYLAND-")) for m in initial_monitors):
+                raise RuntimeError(f"Refusing to mutate physical monitors: {initial_monitors}")
+
+            out_specs = (
+                list(outputs)
+                if outputs is not None
+                else [{"mode": f"{phys_w}x{phys_h}", "scale": scale, "x": 0, "y": 0}]
+            )
+            for _ in out_specs:
+                run_cmd("hyprctl", "output", "create", "headless", env=env)
 
             def _headless_outputs():
-                return sorted(
+                names = sorted(
                     m["name"]
                     for m in json.loads(run_cmd("hyprctl", "monitors", "-j", env=env))
                     if m["name"].startswith("HEADLESS")
                 )
+                return names if len(names) >= len(out_specs) else None
 
-            outs = wait_for(_headless_outputs, "nested Hyprland HEADLESS output", timeout=10, interval=0.1, proc=proc)
-            run_cmd(
-                "hyprctl",
-                "eval",
-                f'hl.monitor({{output="{outs[0]}",mode="{phys_w}x{phys_h}@60",position="0x0",scale={scale}}}); '
-                f'hl.monitor({{output="WAYLAND-1",disabled=true}})',
-                env=env,
+            outs = wait_for(
+                _headless_outputs,
+                f"nested Hyprland {len(out_specs)} HEADLESS output(s)",
+                timeout=10,
+                interval=0.1,
+                proc=proc,
             )
-            time.sleep(0.5)
+            rules = [
+                f'hl.monitor({{output="{name}",mode="{spec["mode"]}@60",'
+                f'position="{spec.get("x", 0)}x{spec.get("y", 0)}",scale={spec.get("scale", 1)}}})'
+                for name, spec in zip(outs, out_specs)
+            ]
+            rules.append('hl.monitor({output="WAYLAND-1",disabled=true})')
+            run_cmd("hyprctl", "eval", "; ".join(rules), env=env)
+
+            def _monitors_configured():
+                active = [
+                    m for m in json.loads(run_cmd("hyprctl", "monitors", "-j", env=env)) if not m.get("disabled")
+                ]
+                return (
+                    active
+                    if len(active) == len(out_specs) and all(m["name"].startswith("HEADLESS-") for m in active)
+                    else None
+                )
+
+            wait_for(_monitors_configured, "nested Hyprland configured HEADLESS outputs", timeout=10, interval=0.1, proc=proc)
+            time.sleep(0.35)
         except BaseException:
             stop_proc_group(proc)
             raise
         return proc, log_path
 
     config = work / "sway.conf"
-    sway_lines = [
-        "xwayland disable",
-        "swaybg_command -",
-        f"output HEADLESS-1 mode {phys_w}x{phys_h} scale {scale}",
-    ]
+    sway_lines = ["xwayland disable"]
+    if swaybg_command is not None:
+        sway_lines.append(f"swaybg_command {swaybg_command}")
+    if outputs is None:
+        sway_lines.append(f"output HEADLESS-1 mode {phys_w}x{phys_h} scale {scale}")
     if extra_sway_conf:
         sway_lines.append(extra_sway_conf.strip())
     config.write_text("\n".join(sway_lines) + "\n")
     sway_env = dict(env, WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1")
+    if outputs is not None:
+        sway_env["WLR_HEADLESS_OUTPUTS"] = str(len(outputs))
     if renderer:
         sway_env["WLR_RENDERER"] = renderer
     else:
@@ -263,6 +367,18 @@ def start_compositor(
             proc=proc,
         )
         env.update(WAYLAND_DISPLAY=wl_name, QT_QPA_PLATFORM="wayland")
+        if outputs is not None:
+            def _sway_outputs():
+                names = sorted(o["name"] for o in json.loads(run_cmd("swaymsg", "-r", "-t", "get_outputs", env=env)))
+                return names if len(names) == len(outputs) else None
+
+            out_names = wait_for(_sway_outputs, f"{len(outputs)} Sway headless outputs", timeout=10, interval=0.1, proc=proc)
+            for out_name, spec in zip(out_names, outputs):
+                run_cmd(
+                    "swaymsg",
+                    f"output {out_name} mode {spec['mode']} scale {spec.get('scale', 1)} pos {spec.get('x', 0)} {spec.get('y', 0)}",
+                    env=env,
+                )
     except BaseException:
         stop_proc_group(proc)
         raise
@@ -273,7 +389,7 @@ def start_quickshell(
     root: Path,
     env: dict[str, str],
     log_path: Path,
-    ipc_target: str | None = None,
+    ipc_target: str | Sequence[str] | None = None,
     bus_file: Path | None = None,
     append_log: bool = False,
     timeout: float = 15,
@@ -283,6 +399,8 @@ def start_quickshell(
     Updates `env["DBUS_SESSION_BUS_ADDRESS"]` in place when `bus_file` is supplied
     (and removes any stale `DBUS_SESSION_BUS_ADDRESS` when `bus_file` is None).
     """
+    launch_env = dict(env)
+    launch_env.pop("DBUS_SESSION_BUS_ADDRESS", None)
     if bus_file is not None:
         bus_file.unlink(missing_ok=True)
         cmd = [
@@ -303,7 +421,7 @@ def start_quickshell(
     with log_path.open(mode) as qs_log:
         proc = subprocess.Popen(
             cmd,
-            env=env,
+            env=launch_env,
             stdin=subprocess.DEVNULL,
             stdout=qs_log,
             stderr=subprocess.STDOUT,
@@ -330,10 +448,13 @@ def start_quickshell(
             if addr == os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
                 raise RuntimeError("Refusing to use the inherited session bus")
             env["DBUS_SESSION_BUS_ADDRESS"] = addr
-        if ipc_target is not None:
+        targets = (ipc_target,) if isinstance(ipc_target, str) else tuple(ipc_target or ())
+        if targets:
             wait_for(
-                lambda: f"target {ipc_target}" in run_cmd("qs", "ipc", "--pid", str(pid), "show", env=env),
-                f"IPC target {ipc_target}",
+                lambda: (
+                    lambda out: all(f"target {t}" in out for t in targets)
+                )(run_cmd("qs", "ipc", "--pid", str(pid), "show", env=env)),
+                f"IPC target(s) {', '.join(targets)}",
                 timeout=timeout,
                 interval=0.1,
                 proc=proc,
@@ -393,42 +514,82 @@ def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
 
 
-def find_log_issues(
+def analyze_log(
     log_text: str,
     ignore_patterns: Sequence[str] = (),
     allow_pipewire: bool = False,
-) -> list[str]:
-    """Return unexpected QML warnings or runtime errors from a Quickshell log."""
+    strict_warnings: bool = False,
+) -> LogAnalysis:
+    """Separate known Qt version mismatch banners from unexpected QML/runtime diagnostics."""
     clean = strip_ansi(log_text)
     issues: list[str] = []
+    qt_mismatches: list[str] = []
     for line in clean.splitlines():
-        if QT_MISMATCH_BANNER in line:
+        if f"WARN: {QT_MISMATCH_BANNER}" in line:
+            stripped = line.strip()
+            if stripped not in qt_mismatches:
+                qt_mismatches.append(stripped)
             continue
         if any(pat in line for pat in ignore_patterns):
             continue
-        if allow_pipewire and "quickshell.service.pipewire.loop:" in line:
+        if allow_pipewire and "quickshell.service.pipewire" in line:
             continue
-        if (
+        is_pipewire = not allow_pipewire and "quickshell.service.pipewire" in line
+        is_strict = strict_warnings and bool(re.search(r"\b(?:WARN|ERROR|CRITICAL|FATAL)\b", line))
+        is_qml_or_error = (
             "WARN scene:" in line
             or "TypeError" in line
             or "ReferenceError" in line
             or "Failed to load" in line
             or "Unable to assign" in line
-            or re.search(r"\b[Bb]inding loop\b", line)
-            or re.search(r"^\s*(?:ERROR|CRITICAL|FATAL)\b", line)
-        ):
+            or bool(re.search(r"\b[Bb]inding loop\b", line))
+            or bool(re.search(r"^\s*(?:ERROR|CRITICAL|FATAL)\b", line))
+        )
+        if is_pipewire or is_strict or is_qml_or_error:
             issues.append(line)
-    return issues
+    return LogAnalysis(issues=tuple(issues), qt_mismatches=tuple(qt_mismatches))
+
+
+def find_log_issues(
+    log_text: str,
+    ignore_patterns: Sequence[str] = (),
+    allow_pipewire: bool = False,
+    strict_warnings: bool = False,
+) -> list[str]:
+    """Return unexpected QML warnings or runtime errors from a Quickshell log."""
+    return list(
+        analyze_log(
+            log_text,
+            ignore_patterns=ignore_patterns,
+            allow_pipewire=allow_pipewire,
+            strict_warnings=strict_warnings,
+        ).issues
+    )
+
+
+def format_qt_mismatch_note(analysis: LogAnalysis, source: str = "qs.log") -> str | None:
+    """Format a separate notice for the known Qt version mismatch banner, or None if absent."""
+    if not analysis.qt_mismatches:
+        return None
+    return f"NOTE ({source}): known Qt version mismatch (separated) — {analysis.qt_mismatches[0]}"
 
 
 def assert_clean_log(
     log_path: Path,
     ignore_patterns: Sequence[str] = (),
     allow_pipewire: bool = False,
-) -> None:
-    issues = find_log_issues(
+    strict_warnings: bool = False,
+    report_qt_mismatch: bool = True,
+) -> LogAnalysis:
+    analysis = analyze_log(
         log_path.read_text(errors="replace"),
         ignore_patterns=ignore_patterns,
         allow_pipewire=allow_pipewire,
+        strict_warnings=strict_warnings,
     )
-    assert not issues, f"Unexpected diagnostics in {log_path.name}:\n" + "\n".join(issues)
+    if report_qt_mismatch:
+        note = format_qt_mismatch_note(analysis, source=log_path.name)
+        if note:
+            print(note)
+    assert analysis.ok, f"Unexpected diagnostics in {log_path.name}:\n" + "\n".join(analysis.issues)
+    return analysis

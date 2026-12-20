@@ -6,7 +6,6 @@ import os
 import re
 import shutil
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
@@ -16,7 +15,19 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / 'scripts') not in sys.path:
     sys.path.insert(0, str(REPO / 'scripts'))
-from tests.wayland_input import attach_virtual_devices, compile_keymap, disconnect_display, stop_proc_group, unmount_portal_doc
+from tests.bench import (
+    assert_clean_log,
+    cleanup_bench,
+    copy_repo as bench_copy_repo,
+    install_stubs,
+    isolated_env,
+    qs_ipc,
+    run_cmd,
+    start_compositor,
+    start_quickshell,
+    wait_for,
+)
+from tests.wayland_input import attach_virtual_devices, compile_keymap, disconnect_display, stop_proc_group
 
 SERVICE_SHELL_QML = """import QtQuick
 import Quickshell
@@ -858,30 +869,8 @@ class FakeReminderServer:
                 pass
 
 
-def run(*args, **kwargs):
-    return subprocess.check_output(args, text=True, stderr=subprocess.PIPE, timeout=10, **kwargs).strip()
-
-
-def wait_for(predicate, description='condition', timeout=15):
-    deadline = time.monotonic() + timeout
-    last_err = None
-    while time.monotonic() < deadline:
-        try:
-            value = predicate()
-            if value:
-                return value
-        except (subprocess.SubprocessError, ValueError, AssertionError) as exc:
-            last_err = exc
-        time.sleep(0.08)
-    raise AssertionError(f'Timed out waiting for {description}' + (f': {last_err}' if last_err else ''))
-
-
 def copy_repo(dest: Path) -> None:
-    shutil.copytree(
-        REPO,
-        dest,
-        ignore=shutil.ignore_patterns('.git', '.shots', '.agents', '.codex', '.aws', '.superpowers', '__pycache__', 'qs-grub-horizon-kit.zip'),
-    )
+    bench_copy_repo(dest, repo=REPO)
 
 
 def stub_services(root: Path) -> None:
@@ -893,14 +882,7 @@ def stub_services(root: Path) -> None:
 
 
 def start_bench(work: Path, width: int = 1280, height: int = 800):
-    runtime = work / 'r'
-    runtime.mkdir(mode=0o700, exist_ok=True)
-    bindir = work / 'bin'
-    bindir.mkdir(exist_ok=True)
-    for name in ('nordvpn', 'systemctl', 'brightnessctl', 'notify-send', 'agy', 'codex', 'claude', 'grok'):
-        p = bindir / name
-        p.write_text('#!/bin/sh\nexit 1\n')
-        p.chmod(0o755)
+    bindir = install_stubs(work / 'bin')
     xdg_log = work / 'xdg-open.jsonl'
     xdg_stub = bindir / 'xdg-open'
     xdg_stub.write_text(
@@ -910,80 +892,20 @@ def start_bench(work: Path, width: int = 1280, height: int = 800):
         '    f.write(json.dumps({"argv": sys.argv[1:]}) + "\\n")\n'
     )
     xdg_stub.chmod(0o755)
-
-    env = dict(
-        os.environ,
-        XDG_RUNTIME_DIR=str(runtime),
-        XDG_STATE_HOME=str(work / 'state'),
-        XDG_CACHE_HOME=str(work / 'cache'),
-        WLR_BACKENDS='headless',
-        WLR_RENDERER='pixman',
-        WLR_LIBINPUT_NO_DEVICES='1',
-        QS_TEST='1',
-        GIO_USE_VFS='local',
-        GVFS_DISABLE_FUSE='1',
-        QS_TEST_XDG_OPEN_LOG=str(xdg_log),
-        PATH=str(bindir) + ':' + os.environ['PATH'],
-        NO_COLOR='1',
-        NO_AT_BRIDGE='1',
-    )
-    for key in (
-        'SWAYSOCK',
-        'I3SOCK',
-        'HYPRLAND_INSTANCE_SIGNATURE',
-        'WAYLAND_DISPLAY',
-        'DISPLAY',
-        'QS_IDLE_SOCKET',
-        'QS_LOCK_STATE',
-        'QS_REMINDERS_SOCKET',
-    ):
-        env.pop(key, None)
-
-    config = work / 'sway.conf'
-    config.write_text(f'xwayland disable\nswaybg_command -\noutput HEADLESS-1 mode {width}x{height}\n')
-    with (work / 'sway.log').open('w') as sway_log:
-        sway = subprocess.Popen(
-            ['sway', '-c', str(config)],
-            env=env,
-            stdout=sway_log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    try:
-        sock = runtime / f'sway-ipc.{os.getuid()}.{sway.pid}.sock'
-        wait_for(sock.exists, 'isolated Sway socket')
-        env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))
-        run('swaymsg', 'exec', f'echo $WAYLAND_DISPLAY > {work}/wayland', env=env)
-        wait_for(lambda: (work / 'wayland').exists() and (work / 'wayland').read_text().strip(), 'Wayland display')
-        env.update(WAYLAND_DISPLAY=(work / 'wayland').read_text().strip(), QT_QPA_PLATFORM='wayland')
-    except BaseException:
-        stop_proc_group(sway)
-        raise
+    env, runtime = isolated_env(work, bindir=bindir, extra={'QS_TEST_XDG_OPEN_LOG': str(xdg_log)})
+    sway, _ = start_compositor(work, runtime, env, compositor='sway', width=width, height=height)
     return sway, env, runtime, xdg_log
 
 
 def start_qs(root: Path, env: dict, log_path: Path, expected_target: str = 'reminder-test'):
-    bus_file = log_path.parent / f'{log_path.stem}.bus'
-    with log_path.open('w') as qs_log:
-        bus_proc = subprocess.Popen(
-            ['dbus-run-session', '--', 'sh', '-c', 'printf "%s" "$DBUS_SESSION_BUS_ADDRESS" > "$1"; exec qs -p "$2"', 'sh', str(bus_file), str(root)],
-            env=env,
-            stdout=qs_log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    try:
-        pid = wait_for(lambda: run('pgrep', '-P', str(bus_proc.pid), 'qs'), 'qs child pid')
-        wait_for(lambda: f'target {expected_target}' in run('qs', 'ipc', '--pid', pid, 'show', env=env), f'{expected_target} IPC')
-        wait_for(lambda: 'target reminders' in run('qs', 'ipc', '--pid', pid, 'show', env=env), 'reminders IPC')
-        wait_for(lambda: bus_file.exists() and bus_file.read_text().strip(), 'private D-Bus address')
-        env['DBUS_SESSION_BUS_ADDRESS'] = bus_file.read_text().strip()
-        if env['DBUS_SESSION_BUS_ADDRESS'] == os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
-            raise RuntimeError('Refusing to use inherited session D-Bus')
-    except BaseException:
-        stop_proc_group(bus_proc)
-        raise
-    return bus_proc, pid
+    targets = (expected_target,) if expected_target == 'reminders' else (expected_target, 'reminders')
+    return start_quickshell(
+        root,
+        env,
+        log_path,
+        ipc_target=targets,
+        bus_file=log_path.parent / f'{log_path.stem}.bus',
+    )
 
 
 def attach_virtual_keyboard(work: Path, runtime: Path, env: dict, keymap: bytes | None = None):
@@ -1026,12 +948,6 @@ def make_reminder(
         'calendarName': 'Work' if calendar == 0 else 'Personal',
         'canSnooze': can_snooze,
     }
-
-
-def assert_clean_log(log_path: Path) -> None:
-    log = re.sub(r'\x1b\[[0-9;]*m', '', log_path.read_text())
-    bad = re.findall(r'^.*(?:WARN scene:|Unable to assign|ERROR|TypeError|ReferenceError|Failed to load|[Bb]inding loop).*$', log, re.M)
-    assert not bad, f'Unexpected QML diagnostics in {log_path.name}:\n' + '\n'.join(bad)
 
 
 def test_service_only(work: Path) -> None:
@@ -1081,10 +997,10 @@ def test_service_only(work: Path) -> None:
         decoy = FakeReminderServer(runtime / 'mcp-thunderbird.sock', mode='v012')
         decoy.start()
         qs_proc, pid = start_qs(root, dict(base_env), sub / 'qs-decoy.log')
-        got_sock = run('qs', 'ipc', '--pid', pid, 'call', 'reminder-test', 'settingsSocket', env=base_env)
+        got_sock = qs_ipc(pid, 'reminder-test', 'settingsSocket', env=base_env)
         assert got_sock == 'mcp-thunderbird.sock', repr(got_sock)
         time.sleep(0.5)
-        st = json.loads(run('qs', 'ipc', '--pid', pid, 'call', 'reminders', 'state', env=base_env))
+        st = json.loads(qs_ipc(pid, 'reminders', 'state', env=base_env))
         assert st == {'connected': False, 'count': 0, 'popupCount': 0, 'tuckedCount': 0, 'lastError': ''}, st
         assert decoy.connections == 0, f'Decoy socket received {decoy.connections} connections under QS_TEST=1'
         assert_clean_log(sub / 'qs-decoy.log')
@@ -1099,10 +1015,10 @@ def test_service_only(work: Path) -> None:
         qs_proc, pid = start_qs(root, env, sub / 'qs.log')
 
         def ipc(method, *args):
-            return run('qs', 'ipc', '--pid', pid, 'call', 'reminder-test', method, *map(str, args), env=env)
+            return qs_ipc(pid, 'reminder-test', method, *args, env=env)
 
         def rem_ipc(method, *args):
-            return run('qs', 'ipc', '--pid', pid, 'call', 'reminders', method, *map(str, args), env=env)
+            return qs_ipc(pid, 'reminders', method, *args, env=env)
 
         def svc():
             return json.loads(ipc('serviceState'))
@@ -1153,7 +1069,7 @@ def test_service_only(work: Path) -> None:
         qml = root / 'shell.qml'
         qml.write_text(qml.read_text() + '\n// reload\n')
         wait_for(lambda: (sub / 'qs.log').read_text().count('Configuration Loaded') > loaded_count, 'hot-reload')
-        wait_for(lambda: 'target reminder-test' in run('qs', 'ipc', '--pid', pid, 'show', env=env), 'IPC after reload')
+        wait_for(lambda: 'target reminder-test' in run_cmd('qs', 'ipc', '--pid', pid, 'show', env=env), 'IPC after reload')
         wait_for(lambda: server.disconnects > prev_disc, 'old socket release on reload')
         wait_for(lambda: server.subscriptions > prev_subs and svc()['connected'], 'reconnect after reload', timeout=4.5)
         wait_for(lambda: rstate()['count'] == 2, 'immediate snapshot after reload')
@@ -1169,7 +1085,7 @@ def test_service_only(work: Path) -> None:
         qml.write_text(qml.read_text() + '\n// reload-drop\n')
         wait_for(lambda: (sub / 'qs.log').read_text().count('Configuration Loaded') > loaded_count, 'hot-reload drop')
         wait_for(lambda: server.connections > prev_conns, 'drop connection attempt', timeout=4.5)
-        wait_for(lambda: 'target reminder-test' in run('qs', 'ipc', '--pid', pid, 'show', env=env), 'IPC after reload drop')
+        wait_for(lambda: 'target reminder-test' in run_cmd('qs', 'ipc', '--pid', pid, 'show', env=env), 'IPC after reload drop')
         time.sleep(0.2)
         assert rstate()['tuckedCount'] == 2, f'tuckedCount wiped on early disconnect: {rstate()}'
         server.set_mode('v012')
@@ -1635,25 +1551,26 @@ def test_service_only(work: Path) -> None:
         prev_subs = server.subscriptions
         qs_proc, full_pid = start_qs(full_root, env, sub / 'qs-full.log', expected_target='reminders')
         wait_for(lambda: server.subscriptions > prev_subs, 'full shell connected to reminders socket', timeout=4.5)
-        full_st = json.loads(run('qs', 'ipc', '--pid', full_pid, 'call', 'reminders', 'state', env=env))
+        full_st = json.loads(qs_ipc(full_pid, 'reminders', 'state', env=env))
         assert full_st['connected'] is True and full_st['lastError'] == '', full_st
         server.push_json(snap1)
-        wait_for(lambda: json.loads(run('qs', 'ipc', '--pid', full_pid, 'call', 'reminders', 'state', env=env))['popupCount'] == 2, 'full shell displays 2 reminders')
+        wait_for(lambda: json.loads(qs_ipc(full_pid, 'reminders', 'state', env=env))['popupCount'] == 2, 'full shell displays 2 reminders')
         loaded_full = (sub / 'qs-full.log').read_text().count('Configuration Loaded')
         full_qml = full_root / 'shell.qml'
         full_qml.write_text(full_qml.read_text() + '\n// full reload\n')
         wait_for(lambda: (sub / 'qs-full.log').read_text().count('Configuration Loaded') > loaded_full, 'full shell hot-reload')
-        wait_for(lambda: 'target reminders' in run('qs', 'ipc', '--pid', full_pid, 'show', env=env), 'full shell IPC after reload')
+        wait_for(lambda: 'target reminders' in run_cmd('qs', 'ipc', '--pid', full_pid, 'show', env=env), 'full shell IPC after reload')
         server.push_json(snap1)
-        wait_for(lambda: json.loads(run('qs', 'ipc', '--pid', full_pid, 'call', 'reminders', 'state', env=env))['popupCount'] == 2, 'full shell restores 2 reminders after reload')
+        wait_for(lambda: json.loads(qs_ipc(full_pid, 'reminders', 'state', env=env))['popupCount'] == 2, 'full shell restores 2 reminders after reload')
         time.sleep(0.25)
-        full_log = re.sub(r'\x1b\[[0-9;]*m', '', (sub / 'qs-full.log').read_text())
-        full_bad = re.findall(
-            r'^.*(?:Failed to load|TypeError|ReferenceError|Unable to assign|[Bb]inding loop|(?:WARN scene:|ERROR).*(?:Reminders|SnoozePicker|NotificationPopups|NotificationsPanel|MediaCard|Mpris|Tray|Settings|shell\.qml)).*$',
-            full_log,
-            re.M,
+        assert_clean_log(
+            sub / 'qs-full.log',
+            allow_pipewire=True,
+            ignore_patterns=(
+                'quickshell.wayland.buffer.dmabuf:',
+                '@services/Gammastep.qml[35:5]: Cannot write file',
+            ),
         )
-        assert not full_bad, 'Unexpected diagnostics in qs-full.log:\n' + '\n'.join(full_bad)
 
         print('PASS service-only: decoy isolation, reconnect/backoff/no-churn, 0.11.0 compat, malformed & oversized lines, UTF-8 split, tuck/hot-reload immediate snapshot/drop, path switch, dedupe, proto/__all__ keys, disconnect-in-flight, timeout & stale reply, error reply, openUrl, chunked bulk actions, full shell startup/reload, 0 warnings')
     finally:
@@ -1663,9 +1580,7 @@ def test_service_only(work: Path) -> None:
             server.stop()
         if decoy is not None:
             decoy.stop()
-        stop_proc_group(qs_proc)
-        stop_proc_group(sway)
-        unmount_portal_doc(sub / 'r')
+        cleanup_bench(sub / 'r', qs_proc, sway)
 
 
 def test_ui_interactions(work: Path, shots: Path | None) -> None:
@@ -1703,13 +1618,13 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         wait_for(lambda: server.subscriptions >= 1, 'UI bench connected to reminder server', timeout=5)
 
         def ipc(method, *args):
-            return run('qs', 'ipc', '--pid', pid, 'call', 'reminder-test', method, *map(str, args), env=env)
+            return qs_ipc(pid, 'reminder-test', method, *args, env=env)
 
         def ui():
             return json.loads(ipc('uiState'))
 
         # Verify isolated session D-Bus ownership for native notification coexistence tests.
-        owner = run(
+        owner = run_cmd(
             '/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.DBus',
             '--object-path', '/org/freedesktop/DBus', '--method', 'org.freedesktop.DBus.GetConnectionUnixProcessID',
             'org.freedesktop.Notifications', env=env,
@@ -2148,7 +2063,7 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         wait_for(lambda: ui()['remindersPopupCount'] == 2, 'k1 re-tucked')
 
         # 5. Right-click reminder popup while normal D-Bus notification is also shown -> closes normal popup & tucks reminders only.
-        run(
+        run_cmd(
             '/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.Notifications',
             '--object-path', '/org/freedesktop/Notifications', '--method', 'org.freedesktop.Notifications.Notify',
             'CalendarTest', '0', 'dialog-information', 'Normal popup', 'Body text', '[]', '{}', '10000',
@@ -2177,7 +2092,7 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         prev_subs = server.subscriptions
         ui_qml.write_text(ui_text + '\n// ui reload\n')
         wait_for(lambda: (sub / 'qs-ui.log').read_text().count('Configuration Loaded') > loaded_ui, 'UI hot-reload')
-        wait_for(lambda: 'target reminder-test' in run('qs', 'ipc', '--pid', pid, 'show', env=env), 'UI IPC after reload')
+        wait_for(lambda: 'target reminder-test' in run_cmd('qs', 'ipc', '--pid', pid, 'show', env=env), 'UI IPC after reload')
         wait_for(lambda: server.subscriptions > prev_subs, 'UI reconnect after reload', timeout=5)
         server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': [r4]})
         wait_for(lambda: ui()['remindersCount'] == 1, 'r4 restored after UI reload')
@@ -2204,7 +2119,7 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         wait_for(lambda: server.subscriptions > prev_subs, '720p clean shell connected', timeout=5)
 
         def ipc720(method, *args):
-            return run('qs', 'ipc', '--pid', pid, 'call', 'reminder-test', method, *map(str, args), env=env720)
+            return qs_ipc(pid, 'reminder-test', method, *args, env=env720)
 
         def ui720():
             return json.loads(ipc720('uiState'))
@@ -2228,7 +2143,7 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
 
         # Send 4 native D-Bus notifications alongside the 6 reminders + open Snooze all picker.
         for i in range(4):
-            run(
+            run_cmd(
                 '/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.Notifications',
                 '--object-path', '/org/freedesktop/Notifications', '--method', 'org.freedesktop.Notifications.Notify',
                 'Overflow720', '0', 'dialog-information', f'Overflow Notif {i}', f'Body line for overflow notification {i}', '[]', '{}', '15000',
@@ -2287,13 +2202,13 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         server.push_json({'kind': 'reminders', 'defaultSnoozeMinutes': 5, 'maxSnoozeMonths': 1, 'reminders': []})
         wait_for(lambda: ui720()['remindersCount'] == 0, 'reminders cleared for notifications-only overflow')
         for i in range(7):
-            run(
+            run_cmd(
                 '/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.Notifications',
                 '--object-path', '/org/freedesktop/Notifications', '--method', 'org.freedesktop.Notifications.Notify',
                 'Burst720', '0', 'dialog-information', f'Burst {i}', f'Body {i}', '[]', '{}', '15000',
                 env=env720,
             )
-        run(
+        run_cmd(
             '/usr/bin/gdbus', 'call', '--session', '--dest', 'org.freedesktop.Notifications',
             '--object-path', '/org/freedesktop/Notifications', '--method', 'org.freedesktop.Notifications.Notify',
             'Burst720', '0', 'dialog-warning', 'Critical Top', 'Urgent body', '[]', '{"urgency": <byte 2>}', '0',
@@ -2390,10 +2305,8 @@ def test_ui_interactions(work: Path, shots: Path | None) -> None:
         disconnect_display(kb_display)
         kb_display = None
         _kb_handle = None
-        stop_proc_group(qs_proc)
-        stop_proc_group(sway)
-        unmount_portal_doc(sub / 'r')
-        unmount_portal_doc(work / 'ui720/r')
+        cleanup_bench(sub / 'r', qs_proc, sway)
+        cleanup_bench(work / 'ui720/r')
 
 
 def main():

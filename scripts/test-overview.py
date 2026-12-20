@@ -5,34 +5,34 @@ Fenêtres GTK factices, clavier et pointeur virtuels : Super seul / Super+W, rec
 centre), clic sur une fenêtre, clic sur le vide d'un espace, Tab, Échap ; captures dans le dossier donné.
 Usage : scripts/test-overview.py [sway|hyprland] [dossier des captures]
 Dépendances : sway ou hyprland, quickshell, dbus, grim, python-pywayland, python-gobject + gtk3, xkbcommon (`xkbcli`)."""
-import json, os, shlex, shutil, subprocess, sys, tempfile, time
+import json, shlex, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TESTS = REPO / "scripts/tests"
 if str(REPO / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO / "scripts"))
-from tests.wayland_input import attach_virtual_devices, compile_keymap, disconnect_display, stop_proc_group, unmount_portal_doc
+from tests.bench import (
+    analyze_log,
+    cleanup_bench,
+    copy_repo,
+    format_qt_mismatch_note,
+    install_stubs,
+    isolated_env,
+    qs_ipc,
+    run_cmd,
+    start_compositor,
+    start_quickshell,
+    wait_for,
+)
+from tests.wayland_input import attach_virtual_devices, compile_keymap, disconnect_display
 
 kind = sys.argv[1] if len(sys.argv) > 1 else "sway"
 shots = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 
 
-def run(*a, **k):
-    return subprocess.run(a, check=True, capture_output=True, text=True, **k).stdout.strip()
-
-
-def until(check, timeout=15):
-    end = time.time() + timeout
-    while time.time() < end:
-        try:
-            value = check()
-            if value:
-                return value
-        except Exception:
-            pass
-        time.sleep(.1)
-    raise TimeoutError(getattr(check, "__name__", "attente"))
+def until(predicate, timeout=15):
+    return wait_for(predicate, getattr(predicate, "__name__", "attente"), timeout=timeout, interval=0.1, proc=shell)
 
 
 results = []
@@ -47,56 +47,44 @@ client_procs = []
 try:
     # Compiler la disposition avant d'ouvrir le compositeur ou les ressources Wayland.
     keymap = compile_keymap()
-    work = Path(tempfile.mkdtemp(prefix="qs-overview-"))
-    copy = work / "shell"
-    shutil.copytree(REPO, copy, ignore=shutil.ignore_patterns(".git", ".shots", "__pycache__"))
-    # Dossier d'exécution court : Hyprland refuse un chemin de socket de plus de 108 caractères.
-    runtime = Path(tempfile.mkdtemp(prefix="q", dir=os.environ.get("XDG_RUNTIME_DIR") or "/tmp"))
-    runtime.chmod(0o700)
-    env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), QS_TEST="1", GIO_USE_VFS="local", GVFS_DISABLE_FUSE="1",
-               XDG_STATE_HOME=str(work / "state"), XDG_CACHE_HOME=str(work / "cache"), GDK_BACKEND="wayland")
-    for k in ("SWAYSOCK", "I3SOCK", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "QS_IDLE_SOCKET", "QS_LOCK_STATE"):
-        env.pop(k, None)
+    # Dossier court sous /tmp : Hyprland refuse un chemin de socket de plus de 108 caractères.
+    work = Path(tempfile.mkdtemp(prefix="qso-", dir="/tmp"))
+    copy = copy_repo(work / "shell", repo=REPO)
+    bindir = install_stubs(work / "bin")
+    env, runtime = isolated_env(work, bindir=bindir, extra={"GDK_BACKEND": "wayland"})
     if kind == "sway":
-        (work / "sway.conf").write_text("xwayland disable\nswaybg_command -\n")
-        with (work / "session.log").open("w") as session_log:
-            session = subprocess.Popen(["sway", "-c", str(work / "sway.conf")], stdout=session_log,
-                                       env=dict(env, WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="3", WLR_RENDERER="pixman",
-                                                WLR_LIBINPUT_NO_DEVICES="1"), stderr=subprocess.STDOUT, start_new_session=True)
-        sock = runtime / f"sway-ipc.{os.getuid()}.{session.pid}.sock"
-        until(sock.exists)
-        env.update(SWAYSOCK=str(sock), I3SOCK=str(sock))   # les deux : Quickshell.I3 lit I3SOCK d'abord
-        c = lambda *a: run("swaymsg", *a, env=env)
-        c("exec", f"echo $WAYLAND_DISPLAY > {shlex.quote(str(work / 'wayland'))}")
-        env["WAYLAND_DISPLAY"] = until(lambda: (work / "wayland").read_text().strip())
+        session, _ = start_compositor(
+            work,
+            runtime,
+            env,
+            compositor="sway",
+            outputs=(
+                {"mode": "3840x2160", "scale": 1.5, "x": 500, "y": 0},
+                {"mode": "3440x1440", "scale": 1, "x": 3060, "y": 0},
+                {"mode": "3840x2160", "scale": 1.5, "x": 6500, "y": 0},
+            ),
+            log_name="session.log",
+        )
+        c = lambda *a: run_cmd("swaymsg", *a, env=env)
         outs = sorted(o["name"] for o in json.loads(c("-r", "-t", "get_outputs")))
-        for name, mode, scale, pos in zip(outs, ["3840x2160", "3440x1440", "3840x2160"], [1.5, 1, 1.5], ["500 0", "3060 0", "6500 0"]):
-            c(f"output {name} mode {mode} scale {scale} pos {pos}")
         workspaces = (1, 4, 7, 3)   # premier, deuxième, troisième (2 fenêtres), vide
     else:
-        (work / "hyprland.lua").write_text("hl.config({misc={disable_hyprland_logo=true,disable_splash_rendering=true,"
-            "disable_autoreload=true,on_focus_under_fullscreen=0},ecosystem={no_update_news=true,no_donation_nag=true},animations={enabled=false},"
-            "cursor={no_warps=true}})\n")   # on_focus_under_fullscreen=0 et no_warps : comme la vraie config
-        parent = dict(os.environ)
-        with (work / "session.log").open("w") as session_log:
-            session = subprocess.Popen(["Hyprland", "-c", str(work / "hyprland.lua")], stdout=session_log,
-                                       env=dict(env, AQ_BACKEND="wayland", WAYLAND_DISPLAY=str(Path(parent["XDG_RUNTIME_DIR"]) / parent["WAYLAND_DISPLAY"])),
-                                       stderr=subprocess.STDOUT, start_new_session=True)
-        signature = until(lambda: list((runtime / "hypr").glob("*/.socket.sock")))[0].parent.name
-        env.update(HYPRLAND_INSTANCE_SIGNATURE=signature, WAYLAND_DISPLAY=until(lambda: [p for p in runtime.glob("wayland-*") if p.is_socket()])[0].name)
-        time.sleep(1)
-        for w in json.loads(run("hyprctl", "clients", "-j", env=parent)) if parent.get("HYPRLAND_INSTANCE_SIGNATURE") else []:
-            if w["pid"] == session.pid:
-                run("hyprctl", "dispatch", f'hl.dsp.window.move({{window="address:{w["address"]}",workspace="special:qs-overview-test",follow=false}})', env=parent)
-        c = lambda *a: run("hyprctl", *a, env=env)
-        c("output", "create", "headless"); c("output", "create", "headless"); time.sleep(.5)
+        session, _ = start_compositor(
+            work,
+            runtime,
+            env,
+            compositor="hyprland",
+            outputs=(
+                {"mode": "3440x1440", "scale": 1, "x": 0, "y": 0},
+                {"mode": "2560x1440", "scale": 1.5, "x": 3440, "y": 0},
+            ),
+            extra_hypr_misc="on_focus_under_fullscreen=0",   # on_focus_under_fullscreen=0 et no_warps : comme la vraie config
+            workspace_tag="qs-overview-test",
+            log_name="session.log",
+        )
+        c = lambda *a: run_cmd("hyprctl", *a, env=env)
         outs = sorted(m["name"] for m in json.loads(c("monitors", "-j")) if m["name"].startswith("HEADLESS"))
-        modes = [("3440x1440@60", "0x0", 1), ("2560x1440@60", "3440x0", 1.5)]
-        c("eval", "; ".join(f'hl.monitor({{output="{n}",mode="{m}",position="{p}",scale={s}}})' for n, (m, p, s) in zip(outs, modes))
-          + '; hl.monitor({output="WAYLAND-1",disabled=true})')
-        time.sleep(.5)
         workspaces = (1, 4, 6, 2)
-    env["QT_QPA_PLATFORM"] = "wayland"
 
     # Clavier et pointeur virtuels (focus clavier réel de la surface Overlay ; mouvements et clics du pointeur).
     display, keyboard, pointer = attach_virtual_devices(work, runtime / env["WAYLAND_DISPLAY"], with_pointer=True, keymap=keymap)
@@ -130,11 +118,9 @@ try:
     def move(dx):
         pointer.motion(ms(), dx, 0); pointer.frame(); display.roundtrip(); time.sleep(.3)
 
-    with (work / "qs.log").open("w") as qs_log:
-        shell = subprocess.Popen(["dbus-run-session", "--", "qs", "-p", str(copy)], env=env, stdout=qs_log,
-                                 stderr=subprocess.STDOUT, start_new_session=True)
-    pid = until(lambda: run("pgrep", "-P", str(shell.pid), "-x", "qs"))
-    ipc = lambda *a: run("qs", "ipc", "--pid", pid, "call", *a, env=env)
+    qs_log = work / "qs.log"
+    shell, pid = start_quickshell(copy, env, qs_log, ipc_target=("outputs", "overview"), timeout=20)
+    ipc = lambda target, method, *a: qs_ipc(pid, target, method, *a, env=env)
     until(lambda: set(json.loads(ipc("outputs", "blocks"))) == set(outs), 20)   # garde-fou : l'instance voit le banc
     time.sleep(1.5)
     # Liaisons réelles chargées directement depuis les dotfiles du dépôt, visant l'instance du banc.
@@ -247,7 +233,7 @@ try:
         if shots:
             shots.mkdir(parents=True, exist_ok=True)
             screen = json.loads(ipc("overview", "rects")).get("screen") or outs[0]
-            run("grim", "-o", screen, str(shots / f"overview-{kind}-{name}.png"), env=env)
+            run_cmd("grim", "-o", screen, str(shots / f"overview-{kind}-{name}.png"), env=env)
     first, second, third, empty = workspaces
     for n, title in [(first, "Terminal alpha"), (first, "Notes beta"), (second, "Outlook Inbox"),
                      (third, "Left pane"), (third, "Windows 11 on QEMU")]:
@@ -436,7 +422,7 @@ try:
     try:
         until(lambda: any(w["title"] == "Late window" for w in view()["windows"]), 8)
         check("vue ouverte : fenêtre nouvelle ajoutée", True)
-    except TimeoutError:
+    except AssertionError:
         check("vue ouverte : fenêtre nouvelle ajoutée", False, "absente")
     ipc("overview", "close"); time.sleep(.3)
 
@@ -546,7 +532,7 @@ try:
         try:
             until(lambda: len(view()["missingPreviews"]) == 0, 3)
             check("glisser-déposer (animations) : tous les aperçus affichés", True)
-        except TimeoutError:
+        except AssertionError:
             check("glisser-déposer (animations) : tous les aperçus affichés", False, view()["missingPreviews"])
     shoot("after-drag")
     check("glisser-déposer (espace existant) : vue reste ouverte", is_open())
@@ -579,7 +565,7 @@ try:
         try:
             until(lambda: len(view()["missingPreviews"]) == 0, 3)
             check("glisser-déposer (espace vide, même écran) : tous les aperçus affichés", True)
-        except TimeoutError:
+        except AssertionError:
             check("glisser-déposer (espace vide, même écran) : tous les aperçus affichés", False, view()["missingPreviews"])
     check("glisser-déposer (espace vide, même écran) : vue reste ouverte", is_open())
     check("glisser-déposer (espace vide, même écran) : fenêtre déplacée",
@@ -634,7 +620,7 @@ try:
         try:
             until(lambda: len(view()["missingPreviews"]) == 0, 3)
             check("échange dans la miniature (animations) : tous les aperçus affichés", True)
-        except TimeoutError:
+        except AssertionError:
             check("échange dans la miniature (animations) : tous les aperçus affichés", False, view()["missingPreviews"])
     shoot("after-swap")
     r1_after, r2_after = rect("Terminal alpha"), rect("Late window")
@@ -677,7 +663,7 @@ try:
         try:
             until(lambda: len(view()["missingPreviews"]) == 0, 3)
             check("échange asymétrique 3 fenêtres (animations) : tous les aperçus affichés", True)
-        except TimeoutError:
+        except AssertionError:
             check("échange asymétrique 3 fenêtres (animations) : tous les aperçus affichés", False, view()["missingPreviews"])
         check("échange asymétrique 3 fenêtres : tailles et places échangées",
               rect(big_w["title"]) == small_r0 and rect(small_w["title"]) == big_r0,
@@ -755,7 +741,7 @@ try:
         try:
             until(lambda: len(view()["missingPreviews"]) == 0, 3)
             check("fermeture par croix (animations) : tous les aperçus voisins affichés", True)
-        except TimeoutError:
+        except AssertionError:
             check("fermeture par croix (animations) : tous les aperçus voisins affichés", False, view()["missingPreviews"])
         sc_close_after = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
         check("fermeture par croix (animations) : aucune coupure screencopy",
@@ -919,7 +905,7 @@ try:
         try:
             until(lambda: len(view()["missingPreviews"]) == 0, 3)
             check("glisser-déposer (fenêtre maximisée) : tous les aperçus affichés", True)
-        except TimeoutError:
+        except AssertionError:
             check("glisser-déposer (fenêtre maximisée) : tous les aperçus affichés", False, view()["missingPreviews"])
         check("glisser-déposer (fenêtre maximisée) : fenêtre déplacée", window_workspace("Left pane") == empty, window_workspace("Left pane"))
         sc_max_after = (work / "qs.log").read_text().count("Ending recording due to screencopy failure")
@@ -1057,8 +1043,17 @@ try:
               f"ws={window_workspace('Terminal alpha')} open={is_open()}")
         key("esc"); time.sleep(.3)
 
+    analysis = analyze_log(
+        qs_log.read_text(errors="replace"),
+        allow_pipewire=True,
+        ignore_patterns=("quickshell.wayland.buffer.dmabuf:",),
+    )
+    qt_note = format_qt_mismatch_note(analysis, source=qs_log.name)
+    if qt_note:
+        print(qt_note)
+    check("journal Quickshell : 0 avertissement/erreur QML", analysis.ok, "\n".join(analysis.issues))
     print("--- WARN / ERROR de Quickshell ---")
-    print("\n".join(l for l in (work / "qs.log").read_text().splitlines() if " WARN" in l or "ERROR" in l) or "(aucun)")
+    print("\n".join(l for l in qs_log.read_text(errors="replace").splitlines() if " WARN" in l or "ERROR" in l) or "(aucun)")
 finally:
     disconnect_display(display)
     display = None
@@ -1073,11 +1068,7 @@ finally:
                     proc.wait(timeout=2)
                 except Exception:
                     pass
-    stop_proc_group(shell)
-    stop_proc_group(session)
-    unmount_portal_doc(runtime)
-    if runtime is not None:
-        shutil.rmtree(runtime, ignore_errors=True)
+    cleanup_bench(runtime, shell, session)
     if work is not None:
         shutil.rmtree(work, ignore_errors=True)
 print(f"{results.count(True)}/{len(results)} PASS")
