@@ -459,6 +459,7 @@ FloatingWindow {
 
 
         Text {
+            objectName: "monitor-stop-error"
             visible: Monitor.stopError !== ""
             Layout.fillWidth: true
             wrapMode: Text.Wrap
@@ -592,25 +593,30 @@ FloatingWindow {
             }
 
             PanelButton {
+                objectName: "monitor-end-btn"
                 visible: root.confirm === "" && root.selectedProcess !== null && root.selectedProcess.user === Monitor.me
-                enabled: !root.selectedProcess?.blocked
+                enabled: !root.selectedProcess?.blocked && !root.selectedProcess?.sharingUnverified
                 text: root.applicationView ? "End application" : "End process"
                 onClicked: { root.confirmedApplication = root.selectedProcess; root.confirm = "end"; }
             }
 
             PanelButton {
+                objectName: "monitor-force-btn"
                 visible: root.confirm === "" && root.selectedProcess !== null && root.selectedProcess.user === Monitor.me
-                enabled: !root.selectedProcess?.blocked
+                enabled: !root.selectedProcess?.blocked && !root.selectedProcess?.sharingUnverified
                 text: "Force quit"
                 onClicked: { root.confirmedApplication = root.selectedProcess; root.confirm = "force"; }
             }
         }
 
         Text {
-            visible: root.applicationView && (root.selectedProcess?.blocked ?? false)
+            objectName: "monitor-group-warning"
+            visible: root.applicationView && ((root.selectedProcess?.blocked ?? false) || (root.selectedProcess?.sharingUnverified ?? false))
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: "This process hosts multiple applications. Use Processes to inspect it."
+            text: (root.selectedProcess?.blocked ?? false)
+                ? "This process hosts multiple applications. Use Processes to inspect it."
+                : "Unable to verify whether processes are shared across applications; grouped termination is unavailable. Use Processes to inspect it."
             color: Theme.panel.warning
             font.family: Theme.font.text
             font.pixelSize: Theme.panel.smallFontSize

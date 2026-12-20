@@ -48,9 +48,19 @@ Singleton {
     property var processes: []         // [{ pid, name, user, cpu (%), memory (octets), gpu (Mio) }]
     property var applicationGroups: []
     property var membership: ({})
+    property bool windowsVerified: true
     property string stopError: ""
     property var stopRequest: null
+    property string gpuQueryKind: ""
     readonly property var catalog: DesktopEntries.applications.values.map(e => ({ id: e.id, name: e.name, startupClass: e.startupClass, command: Array.from(e.command) }))
+    // Indexé par clé `PID:démarrage` à chaque relevé pour éviter un parcours O(A × P) dans `applications`.
+    readonly property var processByKey: {
+        const index = new Map();
+        for (const p of processes)
+            if (p?.key)
+                index.set(p.key, p);
+        return index;
+    }
     function gpuMemory(members): real {
         const clients = {};
         for (const p of members)
@@ -58,12 +68,36 @@ Singleton {
         return Object.keys(clients).length ? Object.values(clients).reduce((n, v) => n + v, 0)
             : members.reduce((n, p) => n + p.gpu, 0);
     }
-    readonly property var applications: applicationGroups.map(g => {
-        const members = processes.filter(p => g.members.includes(p.key));
-        return { key: g.id, id: g.id, name: g.name, count: members.length, user: me,
-            cpu: members.reduce((n, p) => n + p.cpu, 0), memory: members.reduce((n, p) => n + p.memory, 0),
-            gpu: gpuMemory(members), members: g.members, roots: g.roots, blocked: g.blocked };
-    }).filter(g => g.count > 0)
+    readonly property var applications: {
+        const index = processByKey;
+        const result = [];
+        for (const g of applicationGroups) {
+            const members = [];
+            const seen = new Set();
+            let cpu = 0, memory = 0;
+            for (const key of g.members) {
+                if (seen.has(key))
+                    continue;
+                seen.add(key);
+                const p = index.get(key);
+                if (!p)
+                    continue;
+                members.push(p);
+                cpu += p.cpu;
+                memory += p.memory;
+            }
+            if (members.length === 0)
+                continue;
+            result.push({
+                key: g.id, id: g.id, name: g.name, count: members.length, user: me,
+                cpu: cpu, memory: memory, gpu: gpuMemory(members),
+                members: g.members, roots: g.roots,
+                blocked: Boolean(g.blocked),
+                sharingUnverified: Boolean(g.sharingUnverified)
+            });
+        }
+        return result;
+    }
     property var previousTimes: ({})   // PID + start time → CPU ticks
     property real previousTotal: 0     // tics de tous les cœurs
     readonly property string me: Quickshell.env("USER") ?? ""
@@ -71,9 +105,19 @@ Singleton {
     // Arrêt d'un de tes processus : SIGTERM (`force` : SIGKILL). Pas d'élévation de droits. Relevé peu après : le processus quitte
     // la liste s'il est vraiment parti ; s'il survit (SIGTERM ignoré), il reste choisi, prêt à être forcé.
     function requestData(): var {
-        return { entries: catalog, previous: membership, windows: Compositor.isHyprland
-            ? Hyprland.toplevels.values.map(t => ({ pid: t.lastIpcObject.pid ?? -1,
-                appId: t.wayland?.appId || t.lastIpcObject.class || "" })).filter(w => w.pid > 0 && w.appId !== "") : [] };
+        if (Compositor.isHyprland) {
+            const toplevels = Hyprland.toplevels.values;
+            const incomplete = toplevels.some(t => !t?.lastIpcObject || t.lastIpcObject.pid === undefined);
+            return {
+                entries: catalog,
+                previous: membership,
+                windows: incomplete ? null : toplevels.map(t => ({
+                    pid: t.lastIpcObject.pid ?? -1,
+                    appId: t.wayland?.appId || t.lastIpcObject.class || ""
+                })).filter(w => w.pid > 0 && w.appId !== "")
+            };
+        }
+        return { entries: catalog, previous: membership, windows: [] };
     }
 
     function stop(pid: int, force: bool): void {
@@ -82,7 +126,7 @@ Singleton {
     }
 
     function stopProcess(key: string, force: bool): void {
-        const p = processes.find(p => p.key === key);
+        const p = processByKey.get(key);
         if (!p || p.user !== me)
             return;
         executeStop({ members: [key], roots: [key], force: force });
@@ -95,34 +139,48 @@ Singleton {
     }
 
     function executeStop(request: var): void {
-        if (stopper.running)
+        if (stopper.busy)
             return;
         stopError = "";
         stopRequest = Object.assign(requestData(), request, { action: "stop" });
-        stopper.running = true;
+        stopper.runWithInput(["python", Quickshell.shellPath("scripts/monitor-processes.py")], JSON.stringify(stopRequest));
     }
 
-    Process {
+    CliRunner {
         id: stopper
-        command: ["python", Quickshell.shellPath("scripts/monitor-processes.py")]
-        stdinEnabled: true
-        onStarted: { write(JSON.stringify(root.stopRequest)); stdinEnabled = false; }
-        onRunningChanged: if (!running) stdinEnabled = true
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try { root.stopError = JSON.parse(text).errors.join("; "); }
-                catch (e) { root.stopError = "Unable to stop the selected application or process"; }
-                secondSample.restart();
+        program: "python"
+        probe: false
+        onFinished: {
+            if (!succeeded) {
+                root.stopError = "Unable to stop the selected application or process";
+            } else {
+                try {
+                    const reply = JSON.parse(output);
+                    root.stopError = Array.isArray(reply?.errors)
+                        ? reply.errors.join("; ")
+                        : "Unable to stop the selected application or process";
+                } catch (e) {
+                    root.stopError = "Unable to stop the selected application or process";
+                }
             }
+            if (root.active)
+                secondSample.restart();
         }
     }
 
     // Panneau fermé : relevés précédents oubliés, sinon le premier % CPU à la réouverture serait une moyenne sur toute la fermeture.
     onActiveChanged: {
         if (!active) {
+            secondSample.stop();
+            cpuTemp.cancel();
+            processList.cancel();
+            gpuProcessList.cancel();
+            gpuQuery.cancel();
+            diskList.cancel();
             previousCores = [];
             previousTimes = {};
             previousTotal = 0;
+            windowsVerified = true;
             gpu = null;
             intelProcessMemory = {};
             lastIntelSample = 0;
@@ -151,9 +209,9 @@ Singleton {
         repeat: true
         triggeredOnStart: true
         onTriggered: {
-            if (!processList.running) {
+            if (!processList.busy) {
                 if (Compositor.isHyprland) Hyprland.refreshToplevels();
-                processList.running = true;
+                processList.runWithInput(["python", Quickshell.shellPath("scripts/monitor-processes.py")], JSON.stringify(root.requestData()));
             }
         }
     }
@@ -209,18 +267,27 @@ Singleton {
 
     // GPU au rythme de la liste des processus, juste après elle : ces commandes n'y figurent pas.
     function sampleGpu(): void {
+        if (!active)
+            return;
         if (Gpu.vendor === "intel" && Gpu.intelStats) { applyIntel(); return; }
-        if (!gpuQuery.running && (Gpu.useSmi || Gpu.cardPath !== "")) {
+        if (!gpuQuery.busy && (Gpu.useSmi || Gpu.cardPath !== "")) {
             // Intel exposes frequency/memory here: avoid rescanning descriptors every 2.6 s.
             const now = Date.now();
             const elapsed = now - lastIntelSample;
             if (Gpu.vendor !== "intel" || lastIntelSample === 0 || elapsed < 0 || elapsed >= 10000) {
                 lastIntelSample = now;
-                gpuQuery.running = true;
+                if (Gpu.vendor === "nvidia" && Gpu.useSmi) {
+                    gpuQueryKind = "nvidia";
+                    gpuQuery.runCommand(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,fan.speed,clocks.gr", "--format=csv,noheader,nounits"]);
+                } else {
+                    gpuQueryKind = "script";
+                    gpuQuery.runWithInput(["python", Quickshell.shellPath("scripts/gpu-stats.py"), Gpu.cardPath, Gpu.vendor],
+                        JSON.stringify({ processes: root.processes.map(p => ({ pid: p.pid, key: p.key })) }));
+                }
             }
         }
-        if (!gpuProcessList.running && Gpu.vendor === "nvidia" && Gpu.useSmi)
-            gpuProcessList.running = true;
+        if (!gpuProcessList.busy && Gpu.vendor === "nvidia" && Gpu.useSmi)
+            gpuProcessList.run(["pmon", "-c", "1", "-s", "m"]);
     }
 
     Timer {
@@ -229,8 +296,9 @@ Singleton {
         repeat: true
         triggeredOnStart: true
         onTriggered: {
-            if (!diskList.running)
-                diskList.running = true;
+            if (!diskList.busy)
+                diskList.run(["-B1", "-l", "--output=target,size,used", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay",
+                    "-x", "squashfs"]);
         }
     }
 
@@ -271,6 +339,8 @@ Singleton {
         id: mem
         path: "/proc/meminfo"
         onLoaded: {
+            if (!root.active)
+                return;
             const kib = {};
             for (const line of text().split("\n")) {
                 const m = line.match(/^(\w+):\s+(\d+)/);
@@ -290,140 +360,141 @@ Singleton {
         running: root.active
         repeat: true
         triggeredOnStart: true
-        onTriggered: cpuTemp.running = true
+        onTriggered: cpuTemp.runCommand(["sh", "-c", 'for h in /sys/class/hwmon/hwmon*; do case "$(cat "$h/name" 2>/dev/null)" in coretemp|k10temp|zenpower) cat "$h/temp1_input"; exit 0;; esac; done; exit 0'])
     }
 
-    Process {
+    CliRunner {
         id: cpuTemp
-        command: ["sh", "-c", 'for h in /sys/class/hwmon/hwmon*; do case "$(cat "$h/name" 2>/dev/null)" in coretemp|k10temp|zenpower) cat "$h/temp1_input"; exit 0;; esac; done; exit 0']
-        stdout: StdioCollector {
-            onStreamFinished: root.cpuTemperature = text.trim() !== "" ? Math.round(Number(text) / 1000) : -1
+        program: "sh"
+        probe: false
+        onFinished: {
+            if (!root.active || !succeeded)
+                return;
+            root.cpuTemperature = output.trim() !== "" ? Math.round(Number(output) / 1000) : -1;
         }
     }
 
     // One snapshot supplies raw CPU times and stable application membership.
-    Process {
+    CliRunner {
         id: processList
-        command: ["python", Quickshell.shellPath("scripts/monitor-processes.py")]
-        stdinEnabled: true
-        onStarted: { write(JSON.stringify(root.requestData())); stdinEnabled = false; }
-        onRunningChanged: if (!running) stdinEnabled = true
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (!root.active)
-                    return;
-                let data;
-                try { data = JSON.parse(text); }
-                catch (e) { console.warn("Monitor: invalid process snapshot", e); return; }
-                const elapsed = data.total - root.previousTotal;
-                const count = Math.max(1, root.cores.length);
-                const times = {}, membership = {};
-                const previousGpu = {};
-                for (const old of root.processes) previousGpu[old.key] = old;
-                const list = data.processes.map(p => {
-                    const before = root.previousTimes[p.key];
-                    times[p.key] = p.ticks;
-                    return Object.assign(p, { cpu: before !== undefined && elapsed > 0
-                        ? Math.max(0, Math.round(1000 * (p.ticks - before) / (elapsed / count)) / 10) : 0,
-                        gpu: previousGpu[p.key]?.gpu ?? root.gpuProcesses[p.pid] ?? 0,
-                        gpuClients: previousGpu[p.key]?.gpuClients ?? {} });
-                });
-                for (const g of data.applications)
-                    for (const key of g.members)
-                        membership[key] = { id: g.id, name: g.name };
-                const first = root.previousTotal === 0;
-                root.previousTimes = times;
-                root.previousTotal = data.total;
-                root.membership = membership;
-                root.processes = list;
-                root.applicationGroups = data.applications;
-                root.sampleGpu();
-                if (first)
-                    secondSample.start();
+        program: "python"
+        probe: false
+        onFinished: {
+            if (!root.active || !succeeded)
+                return;
+            let data;
+            try { data = JSON.parse(output); }
+            catch (e) { console.warn("Monitor: invalid process snapshot", e); return; }
+            if (!data || typeof data.total !== "number" || !Array.isArray(data.processes) || !Array.isArray(data.applications)) {
+                console.warn("Monitor: invalid process snapshot");
+                return;
             }
+            const elapsed = data.total - root.previousTotal;
+            const count = Math.max(1, root.cores.length);
+            const times = {}, membership = {};
+            const previousIndex = root.processByKey;
+            const list = data.processes.map(p => {
+                const before = root.previousTimes[p.key];
+                const old = previousIndex.get(p.key);
+                times[p.key] = p.ticks;
+                return Object.assign(p, {
+                    cpu: before !== undefined && elapsed > 0
+                        ? Math.max(0, Math.round(1000 * (p.ticks - before) / (elapsed / count)) / 10) : 0,
+                    gpu: old?.gpu ?? root.gpuProcesses[p.pid] ?? 0,
+                    gpuClients: old?.gpuClients ?? {}
+                });
+            });
+            for (const g of data.applications)
+                for (const key of g.members)
+                    membership[key] = { id: g.id, name: g.name };
+            const first = root.previousTotal === 0;
+            root.previousTimes = times;
+            root.previousTotal = data.total;
+            root.windowsVerified = data.windowsVerified !== false;
+            root.membership = membership;
+            root.processes = list;
+            root.applicationGroups = data.applications;
+            root.sampleGpu();
+            if (first)
+                secondSample.start();
         }
     }
 
     // Mémoire vidéo par processus (nvidia-smi). Relevée après la liste des processus : mise à jour ici, seulement si une valeur a changé.
-    Process {
+    CliRunner {
         id: gpuProcessList
-        command: ["nvidia-smi", "pmon", "-c", "1", "-s", "m"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (!root.active)
-                    return;
-                const procs = {};
-                for (const line of text.split("\n")) {
-                    if (line.startsWith("#"))
-                        continue;
-                    const c = line.trim().split(/\s+/);
-                    if (c.length >= 4 && /^\d+$/.test(c[1]))
-                        procs[c[1]] = Number(c[3]) || 0;   // colonne fb (Mio)
-                }
-                if (JSON.stringify(procs) === JSON.stringify(root.gpuProcesses))
-                    return;
-                root.gpuProcesses = procs;
-                root.processes = root.processes.map(p => Object.assign({}, p, { gpu: procs[p.pid] ?? 0 }));
+        program: "nvidia-smi"
+        probe: false
+        onFinished: {
+            if (!root.active || !succeeded)
+                return;
+            const procs = {};
+            for (const line of output.split("\n")) {
+                if (line.startsWith("#"))
+                    continue;
+                const c = line.trim().split(/\s+/);
+                if (c.length >= 4 && /^\d+$/.test(c[1]))
+                    procs[c[1]] = Number(c[3]) || 0;   // colonne fb (Mio)
             }
+            if (JSON.stringify(procs) === JSON.stringify(root.gpuProcesses))
+                return;
+            root.gpuProcesses = procs;
+            root.processes = root.processes.map(p => Object.assign({}, p, { gpu: procs[p.pid] ?? 0 }));
         }
     }
 
     // GPU : NVIDIA conserve nvidia-smi ; autres cartes : mesures sysfs et mémoire DRM déclarée.
-    Process {
+    CliRunner {
         id: gpuQuery
-        command: Gpu.vendor === "nvidia" && Gpu.useSmi
-            ? ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,fan.speed,clocks.gr", "--format=csv,noheader,nounits"]
-            : ["python", Quickshell.shellPath("scripts/gpu-stats.py"), Gpu.cardPath, Gpu.vendor]
-        stdinEnabled: !(Gpu.vendor === "nvidia" && Gpu.useSmi)
-        onStarted: {
-            if (stdinEnabled) {
-                write(JSON.stringify({ processes: root.processes.map(p => ({pid: p.pid, key: p.key})) }));
-                stdinEnabled = false;
-            }
-        }
-        onRunningChanged: if (!running) stdinEnabled = !(Gpu.vendor === "nvidia" && Gpu.useSmi)
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (!root.active)
+        program: "python"
+        probe: false
+        onFinished: {
+            if (!root.active)
+                return;
+            if (Gpu.vendor === "intel" && Gpu.intelStats) { root.applyIntel(); return; }
+            if (root.gpuQueryKind === "nvidia") {
+                if (!succeeded) {
+                    root.gpu = null;
                     return;
-                if (Gpu.vendor === "intel" && Gpu.intelStats) { root.applyIntel(); return; }
-                if (Gpu.vendor === "nvidia" && Gpu.useSmi) {
-                    const f = text.split("\n")[0].split(",").map(s => s.trim());
-                    if (f.length < 8) {   // nvidia-smi en échec : message d'erreur à la place des valeurs
-                        root.gpu = null;
-                        return;
-                    }
-                    const num = s => isNaN(Number(s)) ? -1 : Number(s);
-                    root.gpu = { name: f[0] ?? "", load: num(f[1]), memUsed: num(f[2]), memTotal: num(f[3]), temperature: num(f[4]),
-                        power: num(f[5]), fan: num(f[6]), clock: num(f[7]) };
-                } else {
-                    try {
-                        const data = JSON.parse(text);
-                        root.gpu = data.gpu;
-                        root.gpuProcesses = {};
-                        root.processes = root.processes.map(p => {
-                            const clients = data.clients[p.key] ?? {};
-                            return Object.assign({}, p, { gpuClients: clients,
-                                gpu: Object.values(clients).reduce((n, v) => n + v, 0) });
-                        });
-                    } catch (error) {
-                        root.gpu = null;
-                        root.gpuProcesses = {};
-                        root.processes = root.processes.map(p => Object.assign({}, p, {gpu: 0, gpuClients: {}}));
-                        console.warn("Monitor: invalid GPU snapshot", error);
-                    }
+                }
+                const f = output.split("\n")[0].split(",").map(s => s.trim());
+                if (f.length < 8) {   // nvidia-smi en échec : message d'erreur à la place des valeurs
+                    root.gpu = null;
+                    return;
+                }
+                const num = s => isNaN(Number(s)) ? -1 : Number(s);
+                root.gpu = { name: f[0] ?? "", load: num(f[1]), memUsed: num(f[2]), memTotal: num(f[3]), temperature: num(f[4]),
+                    power: num(f[5]), fan: num(f[6]), clock: num(f[7]) };
+            } else {
+                if (!succeeded)
+                    return;
+                try {
+                    const data = JSON.parse(output);
+                    if (!data || typeof data !== "object" || !data.clients || typeof data.clients !== "object")
+                        throw new Error("missing clients");
+                    root.gpu = data.gpu;
+                    root.gpuProcesses = {};
+                    root.processes = root.processes.map(p => {
+                        const clients = data.clients[p.key] ?? {};
+                        return Object.assign({}, p, { gpuClients: clients,
+                            gpu: Object.values(clients).reduce((n, v) => n + v, 0) });
+                    });
+                } catch (error) {
+                    console.warn("Monitor: invalid GPU snapshot", error);
                 }
             }
         }
     }
 
-    Process {
+    CliRunner {
         id: diskList
-        command: ["df", "-B1", "-l", "--output=target,size,used", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay",
-            "-x", "squashfs"]
-        stdout: StdioCollector {
-            onStreamFinished: root.disks = text.split("\n").slice(1).map(l => l.trim().split(/\s+/)).filter(c => c.length === 3)
-                .map(c => ({ mount: c[0], size: Number(c[1]), used: Number(c[2]) }))
+        program: "df"
+        probe: false
+        onFinished: {
+            if (!root.active || !succeeded)
+                return;
+            root.disks = output.split("\n").slice(1).map(l => l.trim().split(/\s+/)).filter(c => c.length === 3)
+                .map(c => ({ mount: c[0], size: Number(c[1]), used: Number(c[2]) }));
         }
     }
 

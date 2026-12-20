@@ -267,11 +267,11 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Audio` | sortie et entrées, volumes, coupure « ne pas déranger » | `Quickshell.Services.Pipewire` ; `pw-dump`, `wpctl` (profils Bluetooth) |
 | `Media` | lecteur suivi par le module média et les touches | `Quickshell.Services.Mpris` |
 | `SystemStats` | CPU, mémoire (5 s) | `/proc` (`FileView`) |
-| `Gpu` | utilisation et température (5 s) | `nvidia-smi` ou sysfs (§ 7.16) |
-| `Monitor` | statistiques détaillées, panneau ouvert seulement | `/proc`, `/sys`, `nvidia-smi`, `df` |
-| `Network` | coordination NetworkManager, visibilité des panneaux, façade de débit | `NetworkTraffic` (`/proc/net`, débit sur temps écoulé, re-base propre), `Quickshell.Networking`, `nmcli` (détails, création des profils Wi-Fi entreprise) |
-| `Tailscale`, `ZeroTier` | onglets du panneau VPN | `tailscale`, `zerotier-cli` ; `Poller`, `CliRunner` |
-| `Vpn` | NordVPN | `nordvpn` (une seule file de commandes) |
+| `Gpu` | utilisation et température (5 s) | `nvidia-smi` (`CliRunner`) ou sysfs (§ 7.16) |
+| `Monitor` | statistiques détaillées, panneau ouvert seulement (processus indexés `PID:démarrage`, annulation à la fermeture) | `/proc`, `/sys`, `nvidia-smi`, `df`, `scripts/monitor-processes.py` (`CliRunner`) |
+| `Network` | coordination NetworkManager, visibilité des panneaux, façade de débit | `NetworkTraffic` (`/proc/net`, débit sur temps écoulé, re-base propre), `Quickshell.Networking`, `nmcli` (`CliRunner` pour détails Wi-Fi/filaire, création des profils Wi-Fi entreprise) |
+| `Tailscale`, `ZeroTier` | onglets du panneau VPN | `tailscale`, `zerotier-cli`, `ip` ; `Poller`, `CliRunner` |
+| `Vpn` | NordVPN | `nordvpn` (une seule file de commandes, `CliRunner`) |
 | `OpenConnect` | profils OpenConnect (onglet VPN du panneau VPN) | `openconnect --authenticate` sans droits, `pkexec` + outil root `openconnect-tunnel`, interface du tunnel (`Network`), `ip` |
 | `NmVpn` | VPN de NetworkManager (onglet VPN) | `nmcli` ; `Poller`, `CliRunner` |
 | `Bluez` | Bluetooth | `Quickshell.Bluetooth` ; `bluetoothctl` (appairage) |
@@ -279,7 +279,7 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Notifs` | serveur de notifications (files actives, actions, ordre, délais, rétention d'images `RetainableLock`, sérialisation groupée `Qt.callLater` + cache JSON par entrée pour le rechargement) | `Quickshell.Services.Notifications`, `NotifsCodec.js` (texte/markup/liens/rendu, URI/icônes sûres et confinement `pruneIcons`, préparation/sérialisation/restauration) |
 | `Reminders` | rappels calendrier Thunderbird en direct (instantanés, replis gardés au rechargement, actions *Snooze* / *Dismiss* / *Details* / lien) (§ 7.2) | socket Unix `Settings.remindersSocket` (`Quickshell.Io.Socket` + `SplitParser`), `mcp-thunderbird` |
 | `FileOps` | fin et questions des copies de Nemo, notifiées | `ToplevelManager` (titres des fenêtres de Nemo), `notify-send`, `gettext` (traduction de Nemo), fichiers ouverts en écriture par Nemo (`/proc`, dossier d'arrivée) |
-| `Updates` | mises à jour en attente | `checkupdates` |
+| `Updates` | mises à jour en attente | `checkupdates` (`CliRunner`) |
 | `AgentUsage` | limites 5 h / semaine des agents de code (relève 10 s après le démarrage, puis centre de notifications ouvert ou en aperçu seulement ; jeton expiré : dès que son fichier change, `FileView`) | `scripts/agent-usage.py` : `codex app-server`, `agy -p /usage`, API d'usage de Claude Code et de Grok (jeton lu, jamais réécrit) |
 | `Snapcast` | clients multiroom (connecté/hors ligne, muet, volume ; pièce locale liée 1:1 à son sink matériel PipeWire ; serveur local ou distant via propriété `snapcast.url` d'un sink tunnel ; panneau audio ouvert sur sortie Multiroom seulement) | HTTP JSON-RPC (`127.0.0.1:1780/jsonrpc` ou `snapcast.url`, `XMLHttpRequest` natif, aucun script externe) |
 | `MultiroomHandoff` | décision de transfert et coordination des lecteurs : bascule auto AirPlay (`ShairportSync`) → `Multiroom` au démarrage de la lecture ; au passage `Multiroom` → sortie locale, coupe AirPlay (`systemctl --user restart shairport-sync`) et transfère Spotify Connect en local si Spotify est ouvert et en cours sur un autre appareil ; à la reprise AirPlay depuis l'iPhone juste après Spotify local, relance la lecture distante si iOS l'a laissée en pause ; relaie les contrôles média (`Media.qml` : pause/lecture/suivant/précédent) sur AirPlay 2 avec tolérance post-saut 5 s et repli coupure AirPlay sur pause (`IpcHandler` `handoff`) | `SpotifyClient` (`services/SpotifyClient.qml`, `Scope` interne non-singleton : API Web Spotify OAuth PKCE via `XMLHttpRequest`, identifiants dans `~/.config/qs-desktop.local/spotify.json` créés une fois par `scripts/spotify-auth.py`, rotation atomique dans `$XDG_STATE_HOME/qs-desktop/spotify-token.json`, suivi unique d'opération active, 1 seul réessai 401, délais, annulation et rejet des réponses périmées), `Audio`, `Quickshell.Services.Mpris`, `systemctl --user restart shairport-sync` (borné par `timeout 5s`), `busctl --user get-property` (`org.gnome.ShairportSync.Active`) |
@@ -287,7 +287,7 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Charging` | préservation / départ, détails de batterie | API UPower par client Gio ponctuel (`batteryctl.py`), confirmation sysfs ; aucun démon ajouté |
 | `SleepMode` | veille puis hibernation (`suspend-then-hibernate`) et délai depuis `BatteryPanel` | `gdbus` (`CanSuspendThenHibernate`), drop-ins `logind`/`sleep`, helper root + polkit (`scripts/hibernate-setup.sh`) ; aucun démon ajouté |
 | `Profiles` | profils d'énergie | `PowerProfiles` (power-profiles-daemon) |
-| `Rfkill` | mode avion | `rfkill` |
+| `Rfkill` | mode avion | `rfkill` (`CliRunner` + écoute `rfkill event`) |
 | `NightLight` | veilleuse : état, horaire (`Schedule`), température | `Hyprsunset` sous Hyprland (`hyprsunset`, `hyprctl`), `Gammastep` sous Sway (`gammastep`) |
 | `Idle` | veille des écrans | `IdleMonitor`, `systemd-inhibit`, `gdbus monitor` (`PrepareForSleep`) |
 | `Polkit` | agent polkit | `Quickshell.Services.Polkit` |
@@ -295,10 +295,12 @@ Singletons de `services/`. Les widgets ne lisent que les services ; aucun `Proce
 | `Screenshot` | outil de capture | `ScreencopyView`, `Toplevel`, `wl-copy` |
 | `Wallpapers` | fonds d'écran | `FileView`, cache |
 | `Apps` | applications (lanceur, menu), historique, favoris | `DesktopEntries` + filtres `find`/`awk` |
-| `Windows` | fenêtres ouvertes, géométrie (vue d'ensemble), focus et pointeur | `Quickshell.Hyprland` ; `swaymsg -t get_tree` ; `DesktopEntries` |
+| `Windows` | fenêtres ouvertes, géométrie (vue d'ensemble), focus et pointeur | `Quickshell.Hyprland` ; `swaymsg -t get_tree` (`CliRunner`) ; `DesktopEntries` |
 | `Places` | dossiers XDG, fichiers récents | `xdg-user-dir`, `recently-used.xbel`, `xdg-open` |
 | `Icons` | icônes du tray et des types MIME, choisies comme GTK | thème Papirus-Dark |
 | `Launch` | lancement d'applications sans l'environnement propre au processus (`qs-env.sh`) | `Quickshell.execDetached` |
+| `Agenda` | rendez-vous Thunderbird de la carte calendrier (§ 7.17) | `Settings.agendaCommand` via `CliRunner` (remplacement après succès normal 0, flux complets et jeton courant) |
+| `CliRunner` | lanceur partagé des commandes ponctuelles (`run`, `runCommand`, `runWithInput`, `cancel`) | `Process` par requête avec jeton monotone (`requestId`), attente fin de processus + `stdout`/`stderr` complets (`normalExit`, `succeeded`) |
 | `WidthTexts` | largeurs fixes des modules, mesurées une fois pour toutes les barres | — |
 
 Restent hors Quickshell, faute d'équivalent : `nvidia-smi`, `checkupdates`, `agent-usage.py` (ni client HTTP ni JSON-RPC sur stdin en QML), `nordvpn`, `tailscale`, `zerotier-cli`, `openconnect`, `busctl` / `gdbus` /
@@ -807,10 +809,15 @@ Façon « Activités » de GNOME, tout dans Quickshell (conception : `docs/super
   à gauche de la recherche vers Processes (clic sur toute la pilule : inversion, pastille animée sur 250 ms). CPU/RSS/VRAM additionnés par application et nombre de processus à la place du PID.
   `Monitor.applications`, `stopApplication(id, force, confirmation)` ; `stopProcess(key, force)` garde l’identité choisie,
   `stop(pid, force)` conservé pour les appelants existants.
-- `scripts/monitor-processes.py` : catalogue natif DesktopEntries transmis sur stdin JSON, relevé `/proc` (PID + starttime),
+- `scripts/monitor-processes.py` : catalogue natif DesktopEntries transmis sur stdin JSON et indexé par exécutable et nom de processus (et par `appId`/`startupClass` pour les fenêtres), relevé `/proc` (PID + starttime),
   fenêtres Hyprland natives / arbre IPC Sway pour les lanceurs indirects. Les applications reconnues forment des frontières dans
   l’arbre ; appartenance des orphelins conservée. Chromium : profils des lanceurs avant le nom d’exécutable, rapports de plantage
-  rattachés par profil ; une webapp inconnue reste séparée par profil. Plusieurs app_id sur un même hôte : arrêt groupé désactivé.
+  rattachés par profil ; une webapp inconnue reste séparée par profil. Une liste de fenêtres vide (`[]`) est distinguée d’une lecture
+  compositeur échouée (`None` sous Sway ou métadonnées incomplètes sous Hyprland) : plusieurs `app_id` sur un même hôte ou un
+  partage invérifiable (`sharingUnverified`) désactivent et refusent l’arrêt groupé avec une erreur explicite (`Monitor.stopError`),
+  tout en conservant les contrôles d’identité UID + `PID:starttime` via `pidfd` avant tout signal. Côté QML (`services/Monitor.qml`),
+  les processus sont indexés par clé `PID:démarrage` (`processByKey`) à chaque relevé avec déduplication mémoire GPU par client DRM,
+  et les commandes ponctuelles (`CliRunner`) sont annulées dès la fermeture du panneau.
 - Confirmation : instances figées, descendants actuels de ces instances inclus ; nouvelles instances indépendantes exclues.
   UID et starttime revérifiés, signaux par pidfd, erreurs affichées ; aucun droit supplémentaire. Mémoire = somme des RSS,
   donc les pages partagées peuvent être comptées plusieurs fois. Processus non attribuables : vue Processes.
@@ -833,7 +840,7 @@ Rendez-vous de Thunderbird (`CalendarEventRow.qml`, `services/Agenda.qml`) : `Se
 `mcp-thunderbird` (`python3 -m mcp_thunderbird.agenda`), qui lit déjà le cache du calendrier de Thunderbird (copie privée, récurrences,
 fuseaux) : rien n'est réécrit ici. Tous les calendriers activés, 30 jours avant et après ; annulés et refusés écartés. Chaque
 calendrier a sa couleur de la palette, par son rang dans l'agenda. Au-dessus du mois (ta demande du 2026-12-15), la section `Today` affiche les rendez-vous en cours et à venir d'aujourd'hui (`Agenda.end(e) > minutes.date`, relus chaque minute ; heure seule, `All day` ou `Until HH:mm` ; `Nothing planned` s'il n'y en a aucun), séparée du mois par un filet fin `Theme.panel.border` en `Theme.panel.borderColor` et masquée tant qu'aucun agenda chargé ne couvre aujourd'hui. Sous chaque jour occupé, un point par calendrier (`Agenda.days` : du jour de début à celui de fin, fin à minuit exclue). Sous le mois (séparés par le même filet, masqué s'il n'y a rien à afficher), les trois prochains rendez-vous commençant à partir de demain (`Agenda.start(e) >= tomorrowStart`, sans doublonner un événement multi-jours déjà affiché dans `Today`), au format jour abrégé `ddd d` (sans `Tomorrow`) et heure (ou jour seul pour une journée entière). Clic sur un jour : ses rendez-vous complets (y compris déjà terminés si l'on clique aujourd'hui) remplacent la liste du bas sans déplacer la grille (« Nothing planned » s'il n'y en a pas) ; nouveau clic, changement de mois, clic sur le titre ou fermeture : retour aux prochains. Rendez-vous commencé avant le jour affiché : « Until HH:mm » s'il y finit, sinon « All day ». Lecture une fois par minute au plus (survols répétés, réussie ou non), arrêtée
-au bout de 30 s ; lecture ratée : les précédents restent. La commande donne aussi les jours lus : hors d'eux, un jour n'est pas cliquable (la carte n'en sait rien). Un calendrier CalDAV n'est en cache qu'avec « Support
+au bout de 30 s ; exécutée via `CliRunner`, une lecture ne remplace les rendez-vous existants qu’après sortie normale 0, réception complète des données et validation du jeton de demande courante (une sortie non nulle imprimant `events: []` conserve les rendez-vous précédents ; un changement ou retrait de commande annule toute lecture en vol). La commande donne aussi les jours lus : hors d'eux, un jour n'est pas cliquable (la carte n'en sait rien). Un calendrier CalDAV n'est en cache qu'avec « Support
 hors ligne » coché dans Thunderbird. Titre en `Text.PlainText` (donnée d'une invitation). Sans commande, ou si elle échoue : rien.
 
 ## 8. Choix structurants

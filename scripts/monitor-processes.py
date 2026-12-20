@@ -72,86 +72,139 @@ def snapshot():
 
 def identify(rows, entries, previous, windows=()):
     """Specific launch arguments outrank executable matches; ambiguity never merges apps."""
-    catalog = []
-    for entry in entries:
+    by_exe = {}
+    for idx, entry in enumerate(entries):
         args = entry.get('command', [])
         exe = executable(args)
-        if exe:
-            catalog.append((entry, exe, options(args)))
+        if not exe:
+            continue
+        flags = options(args)
+        discriminants = tuple(k for k in ('--user-data-dir', '--class', '--name', '--app-id', '--app') if k in flags)
+        # The URL may change (deep links); profile is the webapp identity.
+        if '--user-data-dir' in flags:
+            discriminants = ('--user-data-dir',)
+        by_exe.setdefault(exe, []).append((idx, entry, flags, discriminants))
+    current_uid = os.getuid()
     assigned = {}
     bypid = {p['pid']: p for p in rows}
     labels = {}
+    proc_opts = {}
+    proc_exe = {}
     for p in rows:
-        if p['uid'] != os.getuid():
+        if p['uid'] != current_uid:
             continue
-        args, opts = p['args'], options(p['args'])
+        key = p['key']
+        args = p['args']
+        opts = options(args)
         exe = executable(args)
+        proc_opts[key] = opts
+        proc_exe[key] = exe
         # A worker's launch command must not make it an independent application.
         if '--type' in opts:
             continue
-        candidates = []
-        for entry, wanted, flags in catalog:
-            if exe != wanted and p['name'] != wanted:
-                continue
-            discriminants = [k for k in ('--user-data-dir', '--class', '--name', '--app-id', '--app') if k in flags]
-            # The URL may change (deep links); profile is the webapp identity.
-            if '--user-data-dir' in flags:
-                discriminants = ['--user-data-dir']
-            if any(opts.get(k) != flags[k] for k in discriminants):
-                continue
-            # Generic Chromium launcher cannot claim an unknown webapp/profile.
-            if not discriminants and any(k in opts for k in ('--app', '--app-id', '--user-data-dir')):
-                continue
-            candidates.append((len(discriminants), entry))
-        if candidates:
-            score = max(c[0] for c in candidates)
-            best = [e for s, e in candidates if s == score]
-            ids = {e['id'] for e in best}
-            if len(ids) == 1:
-                entry = best[0]
-                assigned[p['key']] = entry['id']
-                labels[entry['id']] = entry['name']
-        if p['key'] not in assigned and ('--app' in opts or '--app-id' in opts) and opts.get('--user-data-dir'):
+        pool_exe = by_exe.get(exe)
+        pool_name = by_exe.get(p['name']) if p['name'] != exe else None
+        if pool_exe or pool_name:
+            has_profile_opt = '--app' in opts or '--app-id' in opts or '--user-data-dir' in opts
+            best_score = -1
+            best_id = None
+            best_idx = None
+            best_entry = None
+            ambiguous = False
+            for pool in (pool_exe, pool_name):
+                if not pool:
+                    continue
+                for idx, entry, flags, discriminants in pool:
+                    if discriminants:
+                        if any(opts.get(k) != flags[k] for k in discriminants):
+                            continue
+                    elif has_profile_opt:
+                        # Generic Chromium launcher cannot claim an unknown webapp/profile.
+                        continue
+                    score = len(discriminants)
+                    if score > best_score:
+                        best_score = score
+                        best_id = entry['id']
+                        best_idx = idx
+                        best_entry = entry
+                        ambiguous = False
+                    elif score == best_score:
+                        if entry['id'] != best_id:
+                            ambiguous = True
+                        elif idx < best_idx:
+                            best_idx = idx
+                            best_entry = entry
+            if best_entry is not None and not ambiguous:
+                assigned[key] = best_id
+                labels[best_id] = best_entry['name']
+        if key not in assigned and ('--app' in opts or '--app-id' in opts) and opts.get('--user-data-dir'):
             identity = 'profile:' + opts['--user-data-dir']
-            assigned[p['key']] = identity
+            assigned[key] = identity
             labels[identity] = 'Web app (' + os.path.basename(opts['--user-data-dir']) + ')'
+    verified = windows is not None
+    window_list = windows if verified else ()
     # Window PID is authoritative for wrappers (terminal server, Steam, scripts).
-    for window in windows:
-        p = bypid.get(window['pid'])
-        if not p or p['uid'] != os.getuid() or p['key'] in assigned:
-            continue
-        app = window['appId']
-        matches = [e for e in entries if app.lower() in
-                   (e['id'].removesuffix('.desktop').lower(), e.get('startupClass', '').lower())]
-        identity = matches[0]['id'] if len(matches) == 1 else 'window:' + app
-        assigned[p['key']] = identity
-        labels[identity] = matches[0]['name'] if len(matches) == 1 else app
+    if window_list:
+        by_app_id = {}
+        for entry in entries:
+            id_key = entry['id'].removesuffix('.desktop').lower()
+            by_app_id.setdefault(id_key, []).append(entry)
+            cls_key = entry.get('startupClass', '').lower()
+            if cls_key != id_key:
+                by_app_id.setdefault(cls_key, []).append(entry)
+        for window in window_list:
+            p = bypid.get(window['pid'])
+            if not p or p['uid'] != current_uid or p['key'] in assigned:
+                continue
+            app = window['appId']
+            matches = by_app_id.get(app.lower(), ())
+            identity = matches[0]['id'] if len(matches) == 1 else 'window:' + app
+            assigned[p['key']] = identity
+            labels[identity] = matches[0]['name'] if len(matches) == 1 else app
     # Crash handlers may be reparented before the very first sample.
     profiles = {}
+    default_chromium_profile = str(Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'chromium')
     for p in rows:
-        profile = options(p['args']).get('--user-data-dir')
-        if not profile and executable(p['args']) == 'chromium':
-            profile = str(Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'chromium')
-        if profile and p['key'] in assigned:
-            profiles[profile] = assigned[p['key']]
-    for p in rows:
-        opts = options(p['args'])
-        matches = {identity for profile, identity in profiles.items()
-                   if opts.get('--user-data-dir') == profile
-                   or opts.get('--database', '').startswith(profile.rstrip('/') + '/')}
-        if len(matches) == 1 and p['uid'] == os.getuid() and p['key'] not in assigned:
-            assigned[p['key']] = matches.pop()
+        key = p['key']
+        if key not in assigned:
+            continue
+        profile = proc_opts[key].get('--user-data-dir')
+        if not profile and proc_exe[key] == 'chromium':
+            profile = default_chromium_profile
+        if profile:
+            profiles[profile] = assigned[key]
+    if profiles:
+        profile_prefixes = [(profile.rstrip('/') + '/', identity) for profile, identity in profiles.items()]
+        for p in rows:
+            key = p['key']
+            if p['uid'] != current_uid or key in assigned:
+                continue
+            opts = proc_opts[key]
+            udir = opts.get('--user-data-dir')
+            db = opts.get('--database', '')
+            if not udir and not db:
+                continue
+            matches = set()
+            if udir in profiles:
+                matches.add(profiles[udir])
+            if db:
+                for prefix, identity in profile_prefixes:
+                    if db.startswith(prefix):
+                        matches.add(identity)
+            if len(matches) == 1:
+                assigned[key] = matches.pop()
     # Recover known orphans, preserving start time as part of their identity.
     for p in rows:
-        old = previous.get(p['key'])
-        if old and p['uid'] == os.getuid() and p['key'] not in assigned:
-            assigned[p['key']] = old['id']
+        key = p['key']
+        old = previous.get(key)
+        if old and p['uid'] == current_uid and key not in assigned:
+            assigned[key] = old['id']
             labels.setdefault(old['id'], old['name'])
     def owner(p, seen):
         key = p['key']
         if key in assigned:
             return assigned[key]
-        if key in seen or p['uid'] != os.getuid():
+        if key in seen or p['uid'] != current_uid:
             return None
         parent = bypid.get(p['ppid'])
         result = owner(parent, seen | {key}) if parent else None
@@ -162,20 +215,22 @@ def identify(rows, entries, previous, windows=()):
         owner(p, set())
     groups = {}
     for p in rows:
-        identity = assigned.get(p['key'])
+        key = p['key']
+        identity = assigned.get(key)
         if not identity:
             continue
         group = groups.setdefault(identity, dict(id=identity, name=labels[identity], members=[], roots=[]))
-        group['members'].append(p['key'])
+        group['members'].append(key)
         parent = bypid.get(p['ppid'])
         if not parent or assigned.get(parent['key']) != identity:
-            group['roots'].append(p['key'])
+            group['roots'].append(key)
     window_apps = {}
-    for window in windows:
+    for window in window_list:
         window_apps.setdefault(window['pid'], set()).add(window['appId'])
+    shared_pids = {pid for pid, apps in window_apps.items() if len(apps) > 1}
     for group in groups.values():
-        group['blocked'] = any(len(window_apps.get(bypid[int(key.split(':')[0])]['pid'], set())) > 1
-                               for key in group['members'])
+        group['blocked'] = any(int(key.split(':')[0]) in shared_pids for key in group['members'])
+        group['sharingUnverified'] = not verified
     return list(groups.values())
 
 
@@ -191,11 +246,15 @@ def send_one(member, force):
         os.close(fd)
 
 
-def stop(request, rows, groups):
+def stop(request, rows, groups, windows_verified=True):
     allowed = {p['key'] for p in rows if p['uid'] == os.getuid()}
     targets = set(request['members']) & allowed
     if request.get('application'):
+        if not windows_verified:
+            return ['Unable to verify whether processes are shared across applications; grouped termination is unavailable']
         group = next((g for g in groups if g['id'] == request['application']), None)
+        if group and group.get('sharingUnverified'):
+            return ['Unable to verify whether processes are shared across applications; grouped termination is unavailable']
         if group and group.get('blocked'):
             return ['This process hosts multiple applications; grouped termination is unavailable']
         targets &= set(group['members']) if group else set()
@@ -227,18 +286,24 @@ def windows(request):
     if os.environ.get('SWAYSOCK'):
         try:
             result = subprocess.run(['swaymsg', '-t', 'get_tree', '-r'], capture_output=True, timeout=2, check=True)
+            tree = json.loads(result.stdout)
+            if not isinstance(tree, dict):
+                return None
             found = []
             def walk(node):
+                if not isinstance(node, dict):
+                    return
                 app = node.get('app_id') or (node.get('window_properties') or {}).get('class')
                 if app and node.get('pid'):
                     found.append(dict(pid=node['pid'], appId=app))
-                for child in node.get('nodes', []) + node.get('floating_nodes', []):
+                for child in (node.get('nodes') or []) + (node.get('floating_nodes') or []):
                     walk(child)
-            walk(json.loads(result.stdout))
+            walk(tree)
             return found
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return []
-    return request.get('windows', [])
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+            return None
+    provided = request.get('windows', [])
+    return provided if isinstance(provided, list) else None
 
 
 def cpu_total(text):
@@ -249,13 +314,16 @@ def cpu_total(text):
 def main():
     request = json.load(sys.stdin)
     rows = snapshot()
-    groups = identify(rows, request.get('entries', []), request.get('previous', {}), windows(request))
+    win = windows(request)
+    groups = identify(rows, request.get('entries', []), request.get('previous', {}), win)
     if request.get('action') == 'stop':
-        print(json.dumps(dict(errors=stop(request, rows, groups))))
+        print(json.dumps(dict(errors=stop(request, rows, groups, windows_verified=win is not None))))
     else:
         total = cpu_total(Path('/proc/stat').read_text())
         # Raw arguments never leave the helper.
-        print(json.dumps(dict(total=total, processes=[{k:v for k,v in p.items() if k != 'args'} for p in rows], applications=groups)))
+        print(json.dumps(dict(total=total, windowsVerified=win is not None,
+                              processes=[{k: v for k, v in p.items() if k != 'args'} for p in rows],
+                              applications=groups)))
 
 
 if __name__ == '__main__':
