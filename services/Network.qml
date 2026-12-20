@@ -133,7 +133,7 @@ Singleton {
         wifiBitrate = "";
         wifiAddress = "";
         if (networkPanelOpen && connectedWifi)
-            linkQuery.running = true;
+            readLink();
     }
 
     // Niveau de signal 0 (aucun) … 4 (excellent) : seuils de GNOME Shell (signalToIcon, alignés sur GNOME Settings) — 20, 40,

@@ -22,6 +22,7 @@ Scope {
     property int requestId: 0     // jeton monotone de la demande courante (incrémenté à chaque lancement ou annulation)
     property bool lastLineError: false   // message : dernière ligne de la sortie (nordvpn : sa progression précède l'erreur)
     property bool killedIsTimeout: false   // SIGKILL compté comme 124 (commandes lancées par `timeout -k`)
+    property int streamGraceMs: 300   // délai borné laissé aux collecteurs stdout/stderr après `exited`
     property string noAnswer: `${program}: no answer (sign-in needed?)`   // arrêtée par `timeout` (124)
     signal finished
 
@@ -93,8 +94,13 @@ Scope {
         const old = _activeProc;
         _activeProc = null;
         busy = false;
-        if (old)
-            old.running = false;
+        if (old) {
+            old.streamGrace.stop();
+            if (old.running)
+                old.running = false;
+            else
+                old.destroy();
+        }
     }
 
     Component.onDestruction: cancel()
@@ -141,11 +147,23 @@ Scope {
                 }
             }
 
+            readonly property Timer streamGrace: Timer {
+                interval: Math.max(10, root.streamGraceMs)
+                repeat: false
+                onTriggered: {
+                    if (!proc.settled && !proc.running && proc.exited)
+                        proc.complete(proc.exitCode, proc.exitStatus, proc.stdoutText, proc.stderrText,
+                            false, !proc.stdoutDone || !proc.stderrDone);
+                }
+            }
+
             onExited: (rawCode, rawStatus) => {
                 proc.exited = true;
                 proc.exitCode = rawCode;
                 proc.exitStatus = rawStatus;
                 proc.trySettle();
+                if (!proc.settled && !proc.running && !streamGrace.running)
+                    streamGrace.start();
             }
 
             // Commande qui ne démarre pas (programme retiré pendant une mise à jour) : Quickshell n'émet pas `exited`,
@@ -166,21 +184,30 @@ Scope {
             function settleIfStopped(): void {
                 if (settled || running)
                     return;
-                if (exited)
-                    complete(exitCode, exitStatus, stdoutText, stderrText, false, !stdoutDone || !stderrDone);
-                else
+                if (!exited) {
                     complete(-1, -1, "", "", true, false);
+                    return;
+                }
+                if (stdoutDone && stderrDone)
+                    complete(exitCode, exitStatus, stdoutText, stderrText, false, false);
+                else if (!streamGrace.running)
+                    streamGrace.start();
             }
 
             // Tuée par SIGKILL (`timeout -k` : commande qui ignorait SIGTERM ; `timeout` est tué avec elle, statut 1 : CrashExit) :
             // comme 124, pas de réponse (`killedIsTimeout`).
             function complete(rawCode: int, rawStatus: int, outText: string, errText: string, startFailed: bool, incomplete: bool): void {
+                if (settled)
+                    return;
                 settled = true;
+                streamGrace.stop();
                 const current = token === root.requestId && root._activeProc === proc;
                 if (root._activeProc === proc)
                     root._activeProc = null;
                 if (current) {
                     root.busy = false;
+                    const timedOut = !startFailed && ((root.killedIsTimeout && rawStatus === 1 && rawCode === 9)
+                        || (rawStatus === 0 && rawCode === 124));
                     if (startFailed) {
                         root.code = -1;
                         root.normalExit = false;
@@ -188,6 +215,13 @@ Scope {
                         root.output = "";
                         root.stderrOutput = "";
                         root.error = `${root.program}: could not start`;
+                    } else if (timedOut) {
+                        root.code = 124;
+                        root.normalExit = false;
+                        root.succeeded = false;
+                        root.output = incomplete ? "" : outText;
+                        root.stderrOutput = incomplete ? "" : errText;
+                        root.error = root.noAnswer;
                     } else if (incomplete) {
                         root.code = -1;
                         root.normalExit = false;
@@ -196,19 +230,13 @@ Scope {
                         root.stderrOutput = "";
                         root.error = `${root.program}: incomplete output`;
                     } else {
-                        const effectiveCode = root.killedIsTimeout && rawStatus === 1 && rawCode === 9 ? 124
-                            : (rawStatus === 0 ? rawCode : (rawCode !== 0 ? rawCode : -1));
+                        const effectiveCode = rawStatus === 0 ? rawCode : (rawCode !== 0 ? rawCode : -1);
                         root.code = effectiveCode;
                         root.normalExit = rawStatus === 0;
                         root.succeeded = root.normalExit && effectiveCode === 0;
                         root.output = outText;
                         root.stderrOutput = errText;
-                        // 124 : arrêtée par `timeout` (sa sortie, ex. « To authenticate, visit: » sans l'adresse, n'est pas le message).
-                        // Sinon la première ligne non vide (une option refusée est suivie de toute l'aide de la commande), ou la dernière
-                        // (`lastLineError`).
-                        if (effectiveCode === 124) {
-                            root.error = root.noAnswer;
-                        } else if (!root.succeeded) {
+                        if (!root.succeeded) {
                             // Retours chariot de l'indicateur de progression (« \r-\r\\\r ») : segments séparés, ceux du seul indicateur ôtés ;
                             // stderr d'abord, s'il reste quelque chose.
                             const clean = t => t.split(/[\r\n]+/).map(l => l.trim()).filter(l => l !== "" && !/^[-\\|\/]+$/.test(l));

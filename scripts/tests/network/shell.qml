@@ -139,6 +139,7 @@ ShellRoot {
                 vpnPanelOpen: Network.vpnPanelOpen, vpnTab: Network.vpnTab,
                 monitorPanelOpen: Network.monitorPanelOpen, trafficPanelOpen: Network.trafficPanelOpen,
                 wifiDetailsPolling: Network.wifiDetailsPolling, wiredDetailsPolling: Network.wiredDetailsPolling,
+                wifiBitrate: Network.wifiBitrate, wifiAddress: Network.wifiAddress,
                 openPanelsCount: Network.openPanels.length});
         }
         function openPanel(): void {

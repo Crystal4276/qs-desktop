@@ -36,13 +36,22 @@ Singleton {
         probe: false
         onFinished: {
             if (succeeded) {
-                try {
-                    // { "rfkilldevices": [...] } (util-linux 2.40 ; "" dans les versions plus anciennes)
-                    const parsed = JSON.parse(output);
-                    const arr = parsed && typeof parsed === "object" ? Object.values(parsed)[0] : null;
-                    if (Array.isArray(arr))
-                        root.devices = arr;
-                } catch (e) {}
+                const trimmed = output.trim();
+                if (trimmed === "") {
+                    root.devices = [];
+                } else {
+                    try {
+                        // { "rfkilldevices": [...] } (util-linux 2.40 ; "" ou {} quand aucune radio n'est présente)
+                        const parsed = JSON.parse(trimmed);
+                        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                            const values = Object.values(parsed);
+                            if (values.length === 0)
+                                root.devices = [];
+                            else if (Array.isArray(values[0]))
+                                root.devices = values[0];
+                        }
+                    } catch (e) {}
+                }
             }
             if (root.listAgain) {
                 root.listAgain = false;

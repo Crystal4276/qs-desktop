@@ -1214,9 +1214,14 @@ QtObject {
         stub.write_text('#!/bin/sh\nexit 1\n')
         stub.chmod(0o755)
     # `nmcli connection …` : arguments enregistrés (séparés par \x1f) ; `add` lent (0,3 s), sortie traduite, échec si
-    # l'identifiant est « bogus ».
+    # l'identifiant est « bogus ». `nmcli -t -g CAPABILITIES.SPEED,IP4.ADDRESS device show …` renvoie `nmcli-link` si présent.
     nmcli_log = work / 'nmcli.log'
+    nmcli_link = work / 'nmcli-link'
     (bindir / 'nmcli').write_text(f'''#!/bin/sh
+if [ "$1" = "-t" ] && [ "$2" = "-g" ] && [ "$3" = "CAPABILITIES.SPEED,IP4.ADDRESS" ] && [ "$4" = "device" ] && [ "$5" = "show" ]; then
+    [ -f {shlex.quote(str(nmcli_link))} ] && cat {shlex.quote(str(nmcli_link))}
+    exit 0
+fi
 [ "$1" = "connection" ] || exit 0
 (IFS=$(printf '\\037'); echo "$*") >> {shlex.quote(str(nmcli_log))}
 [ "$2" = "add" ] || exit 0
@@ -1328,6 +1333,14 @@ echo "Connexion « Campus » ajoutée avec succès."
             ipc('panels', 'false', '1'); time.sleep(0.04)
             ipc('panels', 'true', '1'); time.sleep(0.04)
             assert snap()['checks'] > before
+            # Changement de Wi-Fi connecté panneau réseau ouvert : onConnectedWifiChanged doit appeler readLink()
+            # (pas linkQuery.running) et rafraîchir wifiBitrate / wifiAddress immédiatement (< 1,5 s, bien avant detailsInterval 5 s).
+            config(joined=False)
+            nmcli_link.write_text('866 Mbit/s\n192.168.1.42/24\n')
+            config(joined=True)
+            s = wait_for(lambda cur: cur['wifiBitrate'] == '866 Mbit/s' and cur['wifiAddress'] == '192.168.1.42', timeout=1.5)
+            assert s['wifiBitrate'] == '866 Mbit/s' and s['wifiAddress'] == '192.168.1.42', s
+            nmcli_link.unlink()
             ipc('panels', 'true', '2')
             config(connectivity=2)
             before = snap()['checks']; time.sleep(0.32)
