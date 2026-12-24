@@ -116,6 +116,7 @@ class ConfigAndRenderTest(unittest.TestCase):
             ("name-newline", {"airplay": {"enabled": True, "interface": "eth0", "name": "Bad\nName"}}),
             ("waitService-bad", {"remoteIp": "198.51.100.10", "waitService": "bad;rm -rf /"}),
             ("waitService-leading-dash", {"remoteIp": "198.51.100.10", "waitService": "-q.service"}),
+            ("waitService-bad-without-remoteIp", {"waitService": "bad;rm -rf /"}),
         ]
         with tempfile.TemporaryDirectory() as td:
             for label, payload in invalid_cases:
@@ -519,8 +520,9 @@ class InstallEngineTest(unittest.TestCase):
                 elif cmd[:3] == ["systemctl", "--user", "start"] or cmd[:3] == ["systemctl", "--user", "restart"]:
                     for u in cmd[3:]:
                         active_units.add(u)
-                elif cmd[:4] == ["systemctl", "--user", "disable", "--now"]:
+                elif cmd[:3] == ["systemctl", "--user", "disable"]:
                     enabled_units.discard(cmd[-1])
+                elif cmd[:3] == ["systemctl", "--user", "stop"]:
                     active_units.discard(cmd[-1])
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -585,15 +587,19 @@ class InstallEngineTest(unittest.TestCase):
                 minimal, home=home, runtime_dir=runtime, explicit_home=True,
                 dry_run=False, activate_only=True, apply_runtime=True, runner=fake_run,
             )
-            dis_ap = ["systemctl", "--user", "disable", "--now", "shairport-sync.service"]
-            dis_sock = ["systemctl", "--user", "disable", "--now", "pipewire-pulse-multiroom.socket"]
+            dis_ap = ["systemctl", "--user", "disable", "shairport-sync.service"]
+            stop_ap = ["systemctl", "--user", "stop", "shairport-sync.service"]
+            dis_sock = ["systemctl", "--user", "disable", "pipewire-pulse-multiroom.socket"]
+            stop_sock = ["systemctl", "--user", "stop", "pipewire-pulse-multiroom.socket"]
             self.assertIn(dis_ap, commands)
+            self.assertIn(stop_ap, commands)
             self.assertIn(dis_sock, commands)
+            self.assertIn(stop_sock, commands)
             self.assertIn(["systemctl", "--user", "stop", "pipewire-pulse-multiroom.service"], commands)
             self.assertIn(pw_restart, commands)
             self.assertLess(commands.index(["systemctl", "--user", "daemon-reload"]), commands.index(dis_ap))
-            self.assertLess(commands.index(dis_ap), commands.index(pw_restart))
-            self.assertLess(commands.index(dis_sock), commands.index(pw_restart))
+            self.assertLess(commands.index(stop_ap), commands.index(pw_restart))
+            self.assertLess(commands.index(stop_sock), commands.index(pw_restart))
 
     def test_dry_run_without_avahi_conf_and_all_or_nothing_prereqs(self):
         with tempfile.TemporaryDirectory() as td:
@@ -775,6 +781,294 @@ class InstallEngineTest(unittest.TestCase):
             )
             self.assertEqual(r_diff.returncode, 1)
             self.assertIn("DIFF", r_diff.stdout)
+
+    def test_user_activation_partial_failure_tracks_units_and_recovers(self):
+        with tempfile.TemporaryDirectory() as td:
+            root, home, runtime = self._make_sandbox(td)
+            cfg = self.mod.load_config(EXAMPLE)
+            state_path = home / ".local/state/qs-desktop/multiroom/state.json"
+
+            # Inactive user session fails BEFORE adding untouched units to state["units"]
+            def inactive_run(cmd, check=True):
+                if cmd[:3] == ["systemctl", "--user", "show-environment"]:
+                    return subprocess.CompletedProcess(cmd, 1, "", "no bus")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with self.assertRaises(self.mod.SetupError):
+                self.mod.apply_user(
+                    cfg, home=home, runtime_dir=runtime, explicit_home=True,
+                    dry_run=False, apply_runtime=True, runner=inactive_run,
+                )
+            st_inactive = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(st_inactive["units"], [])
+            self.assertTrue(st_inactive["pending_changed"])
+
+            # Mid-activation failure on shairport-sync restart (via --activate-only)
+            fail_once = {"shairport": True}
+            commands: list[list[str]] = []
+
+            def flaky_run(cmd, check=True):
+                commands.append(list(cmd))
+                if cmd[:3] == ["systemctl", "--user", "show-environment"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if cmd[:3] in (["systemctl", "--user", "is-enabled"], ["systemctl", "--user", "is-active"]):
+                    return subprocess.CompletedProcess(cmd, 1, "", "")
+                if cmd == ["systemctl", "--user", "restart", "shairport-sync.service"] and fail_once["shairport"]:
+                    fail_once["shairport"] = False
+                    raise self.mod.SetupError("shairport failed")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with self.assertRaises(self.mod.SetupError):
+                self.mod.apply_user(
+                    cfg, home=home, runtime_dir=runtime, explicit_home=True,
+                    dry_run=False, activate_only=True, apply_runtime=True, runner=flaky_run,
+                )
+            st_mid = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                set(st_mid["units"]),
+                {"snapserver.service", "snapclient.service", "shairport-sync.service", "pipewire-pulse-multiroom.socket"},
+            )
+            self.assertTrue(st_mid["pending_changed"])
+            self.assertEqual(
+                self.mod.check_status(cfg, home=home, root=root, runtime_dir=runtime, explicit_home=True, scope="user"),
+                1,
+            )
+
+            # Retry succeeds, replays restarts, and clears pending_changed
+            commands.clear()
+            self.mod.apply_user(
+                cfg, home=home, runtime_dir=runtime, explicit_home=True,
+                dry_run=False, activate_only=True, apply_runtime=True, runner=flaky_run,
+            )
+            self.assertIn(["systemctl", "--user", "restart", "shairport-sync.service"], commands)
+            st_ok = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(st_ok["pending_changed"], [])
+            self.assertEqual(
+                self.mod.check_status(cfg, home=home, root=root, runtime_dir=runtime, explicit_home=True, scope="user"),
+                0,
+            )
+
+            # Fresh single-step partial failure followed by uninstall rollback disables & stops already-enabled units
+            shutil.rmtree(home)
+            home.mkdir()
+            fail_once["shairport"] = True
+            with self.assertRaises(self.mod.SetupError):
+                self.mod.apply_user(
+                    cfg, home=home, runtime_dir=runtime, explicit_home=True,
+                    dry_run=False, apply_runtime=True, runner=flaky_run,
+                )
+            commands.clear()
+            self.mod.uninstall_user(
+                home=home, explicit_home=True, dry_run=False, apply_runtime=True, runner=flaky_run,
+            )
+            for unit in ("snapserver.service", "snapclient.service", "shairport-sync.service", "pipewire-pulse-multiroom.socket"):
+                self.assertIn(["systemctl", "--user", "disable", unit], commands)
+                self.assertIn(["systemctl", "--user", "stop", unit], commands)
+
+    def test_system_activation_partial_failure_persists_pending_runtime_and_recovers(self):
+        with tempfile.TemporaryDirectory() as td:
+            root, home, runtime = self._make_sandbox(td)
+            cfg = self.mod.load_config(EXAMPLE)
+            state_path = root / "var/lib/qs-desktop/multiroom/state.json"
+            fail_avahi = {"flag": True}
+            commands: list[list[str]] = []
+
+            def flaky_sys(cmd, check=True):
+                commands.append(list(cmd))
+                if cmd == ["systemctl", "restart", "avahi-daemon.service"] and fail_avahi["flag"]:
+                    fail_avahi["flag"] = False
+                    raise self.mod.SetupError("avahi restart failed")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with self.assertRaises(self.mod.SetupError):
+                self.mod.apply_system(cfg, root=root, dry_run=False, apply_runtime=True, runner=flaky_sys)
+            st_mid = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(st_mid["pending_runtime"])
+            self.assertEqual(
+                self.mod.check_status(cfg, home=home, root=root, runtime_dir=runtime, explicit_home=True, scope="system"),
+                1,
+            )
+
+            commands.clear()
+            self.mod.apply_system(cfg, root=root, dry_run=False, apply_runtime=True, runner=flaky_sys)
+            self.assertIn(["systemctl", "restart", "avahi-daemon.service"], commands)
+            self.assertIn(["systemctl", "restart", "nqptp.service"], commands)
+            st_ok = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(st_ok["pending_runtime"], [])
+            self.assertEqual(
+                self.mod.check_status(cfg, home=home, root=root, runtime_dir=runtime, explicit_home=True, scope="system"),
+                0,
+            )
+
+    def test_missing_config_cleanup_user_and_all_scopes_with_conflict_and_dangling_symlink(self):
+        with tempfile.TemporaryDirectory() as td:
+            root, home, runtime = self._make_sandbox(td)
+            cfg_path = Path(td) / "host.json"
+            shutil.copy2(EXAMPLE, cfg_path)
+            conflict = Path(td) / "multiroom-server.local"
+
+            # Install full config, delete config, create conflict file -> --user-only install cleans user state
+            r = self._run_cli(
+                "--config", str(cfg_path), "--conflict-file", str(conflict),
+                "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                "install",
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            cfg_path.unlink()
+            conflict.write_text("198.51.100.10\n", encoding="utf-8")
+
+            r_u = self._run_cli(
+                "--config", str(cfg_path), "--conflict-file", str(conflict),
+                "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                "--user-only", "install",
+            )
+            self.assertEqual(r_u.returncode, 0, r_u.stdout + r_u.stderr)
+            self.assertFalse((home / ".config/snapcast/snapserver.conf").exists())
+            self.assertFalse((home / ".local/state/qs-desktop/multiroom/state.json").exists())
+            # System state still present until system/all cleanup runs
+            self.assertTrue((root / "var/lib/qs-desktop/multiroom/state.json").exists())
+
+            # Re-install full config (remove conflict first), delete config, restore conflict -> full scope cleans both
+            conflict.unlink()
+            shutil.copy2(EXAMPLE, cfg_path)
+            r2 = self._run_cli(
+                "--config", str(cfg_path), "--conflict-file", str(conflict),
+                "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                "install",
+            )
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            cfg_path.unlink()
+            conflict.write_text("198.51.100.10\n", encoding="utf-8")
+
+            # Dangling symlink at cfg_path must NOT silently uninstall; must error instead
+            cfg_path.symlink_to(Path(td) / "missing-target.json")
+            r_broken = self._run_cli(
+                "--config", str(cfg_path), "--conflict-file", str(conflict),
+                "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                "install",
+            )
+            self.assertEqual(r_broken.returncode, 1)
+            self.assertTrue((home / ".local/state/qs-desktop/multiroom/state.json").exists())
+            cfg_path.unlink()
+
+            r_all = self._run_cli(
+                "--config", str(cfg_path), "--conflict-file", str(conflict),
+                "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                "install",
+            )
+            self.assertEqual(r_all.returncode, 0, r_all.stdout + r_all.stderr)
+            self.assertFalse((home / ".local/state/qs-desktop/multiroom/state.json").exists())
+            self.assertFalse((root / "var/lib/qs-desktop/multiroom/state.json").exists())
+            self.assertEqual((root / "etc/avahi/avahi-daemon.conf").read_text(), DEFAULT_AVAHI)
+
+    def test_avahi_socket_uninstall_and_nonfatal_daemon_reload(self):
+        # Case A: neither avahi-daemon.socket nor avahi-daemon.service enabled/active; daemon-reload fails on uninstall
+        with tempfile.TemporaryDirectory() as td:
+            root, home, runtime = self._make_sandbox(td)
+            proc_tcp = root / "proc/sys/net/ipv4/tcp_retries2"
+            proc_tcp.parent.mkdir(parents=True)
+            proc_tcp.write_text("15\n", encoding="utf-8")
+            cfg = self.mod.load_config(EXAMPLE)
+            commands: list[list[str]] = []
+
+            def run_all_off(cmd, check=True):
+                commands.append(list(cmd))
+                if cmd[:2] in (["systemctl", "is-enabled"], ["systemctl", "is-active"]):
+                    return subprocess.CompletedProcess(cmd, 1, "", "")
+                if cmd == ["systemctl", "daemon-reload"] and check:
+                    raise self.mod.SetupError("daemon-reload should be check=False in uninstall")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            # Install with working daemon-reload
+            self.mod.apply_system(
+                cfg, root=root, dry_run=False, apply_runtime=True,
+                runner=lambda cmd, check=True: subprocess.CompletedProcess(
+                    cmd, 1 if cmd[:2] in (["systemctl", "is-enabled"], ["systemctl", "is-active"]) else 0, "", ""
+                ),
+            )
+            commands.clear()
+            self.mod.uninstall_system(root=root, dry_run=False, apply_runtime=True, runner=run_all_off)
+            dis_sock = ["systemctl", "disable", "--now", "avahi-daemon.socket"]
+            dis_svc = ["systemctl", "disable", "--now", "avahi-daemon.service"]
+            self.assertIn(dis_sock, commands)
+            self.assertIn(dis_svc, commands)
+            self.assertLess(commands.index(dis_sock), commands.index(dis_svc))
+            self.assertIn(["sysctl", "-w", "net.ipv4.tcp_retries2=15"], commands)
+            self.assertFalse((root / "var/lib/qs-desktop/multiroom/state.json").exists())
+
+        # Case B: avahi-daemon.socket originally enabled & active, avahi-daemon.service disabled & inactive
+        with tempfile.TemporaryDirectory() as td:
+            root, home, runtime = self._make_sandbox(td)
+            cfg = self.mod.load_config(EXAMPLE)
+            commands = []
+
+            def run_socket_preexisting(cmd, check=True):
+                commands.append(list(cmd))
+                if cmd[:2] in (["systemctl", "is-enabled"], ["systemctl", "is-active"]):
+                    rc = 0 if cmd[-1] == "avahi-daemon.socket" else 1
+                    return subprocess.CompletedProcess(cmd, rc, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            self.mod.apply_system(cfg, root=root, dry_run=False, apply_runtime=True, runner=run_socket_preexisting)
+            commands.clear()
+            self.mod.uninstall_system(root=root, dry_run=False, apply_runtime=True, runner=run_socket_preexisting)
+            self.assertNotIn(["systemctl", "disable", "--now", "avahi-daemon.socket"], commands)
+            self.assertNotIn(["systemctl", "stop", "avahi-daemon.socket"], commands)
+            self.assertIn(["systemctl", "disable", "--now", "avahi-daemon.service"], commands)
+            self.assertIn(["systemctl", "enable", "avahi-daemon.socket"], commands)
+            self.assertLess(
+                commands.index(["systemctl", "disable", "--now", "avahi-daemon.service"]),
+                commands.index(["systemctl", "enable", "avahi-daemon.socket"]),
+            )
+
+    def test_cli_incompatible_flags_and_edge_hardening(self):
+        with tempfile.TemporaryDirectory() as td:
+            root, home, runtime = self._make_sandbox(td)
+            cfg_path = Path(td) / "host.json"
+            shutil.copy2(EXAMPLE, cfg_path)
+            conflict = Path(td) / "no-conflict.local"
+
+            bad_invocations = [
+                ("--no-start", "uninstall"),
+                ("--no-start", "status"),
+                ("--no-start", "install"),
+                ("--system-only", "--no-start", "install"),
+                ("--activate-only", "uninstall"),
+                ("--activate-only", "status"),
+                ("--activate-only", "install"),
+                ("--system-only", "--activate-only", "install"),
+            ]
+            for extra in bad_invocations:
+                with self.subTest(flags=extra):
+                    r = self._run_cli(
+                        "--config", str(cfg_path), "--conflict-file", str(conflict),
+                        "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                        *extra,
+                    )
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+            # _assert_no_symlink rejects '..' traversal segments
+            with self.assertRaises(self.mod.SetupError):
+                self.mod._assert_no_symlink(home / "../escape", home)
+
+            # Relative XDG_STATE_HOME is ignored per XDG spec
+            old_xdg = os.environ.get("XDG_STATE_HOME")
+            try:
+                os.environ["XDG_STATE_HOME"] = "relative/state"
+                st_dir, boundary = self.mod._user_state_paths(home, explicit_home=False)
+                self.assertEqual(st_dir, home / ".local/state/qs-desktop/multiroom")
+                self.assertEqual(boundary, home)
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_STATE_HOME", None)
+                else:
+                    os.environ["XDG_STATE_HOME"] = old_xdg
+
+            # Non-UTF-8 avahi-daemon.conf raises SetupError (not raw UnicodeDecodeError)
+            (root / "etc/avahi/avahi-daemon.conf").write_bytes(b"\xff\xfe[server]\n")
+            cfg = self.mod.load_config(cfg_path)
+            with self.assertRaises(self.mod.SetupError):
+                self.mod.apply_system(cfg, root=root, dry_run=False, apply_runtime=False)
 
 
 if __name__ == "__main__":

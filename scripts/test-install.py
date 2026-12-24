@@ -709,15 +709,53 @@ ai_statuslines
                            env=mh_env, capture_output=True, text=True)
         check(r.returncode == 0 and not mh_snap.exists() and "snapserver.conf" in r.stdout,
               "Multiroom hôte : fichiers prévus en simulation")
-        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_host_user\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
-                           env=mh_env, capture_output=True, text=True)
+        r = subprocess.run(
+            ["bash", "-c", prefix + '\nstep_multiroom_host_user\nprintf "LATER=%s\\n" "${pending[*]}"\n',
+             str(repo / "install.sh"), "--no-system", "--no-packages"],
+            env=mh_env, capture_output=True, text=True,
+        )
+        later_no_sys = [line for line in r.stdout.splitlines() if line.startswith("LATER=")]
         check(r.returncode == 0 and mh_snap.is_file() and mh_fifo.is_file() and mh_state.is_file()
-              and "198.51.100.10" in mh_snap.read_text(),
-              "Multiroom hôte : fichiers utilisateur générés")
+              and "198.51.100.10" in mh_snap.read_text()
+              and any("Multiroom" in line and "multiroom-setup.py" in line for line in later_no_sys),
+              "Multiroom hôte : fichiers utilisateur générés + rappel activation sous --no-system")
         r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_host_user\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
                            env=mh_env, capture_output=True, text=True)
         check(r.returncode == 0 and not any(line.startswith("+ ") for line in r.stdout.splitlines()),
               "Multiroom hôte : second passage idempotent")
+
+        # Bascule serveur hôte -> client : suppression de hosts/multiroom-host.local.json + ajout de hosts/multiroom-server.local
+        mh_src.unlink()
+        mt_src.write_text("198.51.100.10\n")
+        r = subprocess.run(
+            ["bash", "-c", prefix + "\nstep_multiroom_tunnel\nstep_multiroom_host_user\n",
+             str(repo / "install.sh"), "--no-system", "--no-packages"],
+            env=mh_env, capture_output=True, text=True,
+        )
+        check(r.returncode == 0 and mt_dst.is_file()
+              and not mh_snap.exists() and not mh_fifo.exists() and not mh_state.exists(),
+              "Multiroom : bascule hôte -> client nettoie l'état serveur utilisateur")
+        mt_src.unlink()
+        mt_dst.unlink(missing_ok=True)
+
+        # Ré-installation pour tester le retrait --uninstall (succès puis échec propagé sur lien symbolique)
+        mh_src.write_text(json.dumps({
+            "localSink": "alsa_output.usb-Example_DAC-00.iec958-stereo",
+            "hostId": "test-bureau",
+            "remoteIp": "198.51.100.10",
+            "airplay": {"enabled": False},
+        }))
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_host_user\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=mh_env, capture_output=True, text=True)
+        check(r.returncode == 0 and mh_snap.is_file(), "Multiroom hôte : ré-installé avant --uninstall")
+        mh_snap.unlink()
+        mh_snap.symlink_to(tmp / "rogue-target")
+        r = subprocess.run(["bash", str(repo / "install.sh"), "--uninstall", "--no-system"],
+                           env=mh_env, capture_output=True, text=True)
+        check(r.returncode != 0 and mh_state.is_file(),
+              "Multiroom hôte : échec du retrait utilisateur propagé dans le code retour de --uninstall")
+        mh_snap.unlink()
+        mh_snap.write_text("# clean\n")
         r = subprocess.run(["bash", str(repo / "install.sh"), "--uninstall", "--no-system"],
                            env=mh_env, capture_output=True, text=True)
         check(r.returncode == 0 and not mh_snap.exists() and not mh_fifo.exists() and not mh_state.exists(),

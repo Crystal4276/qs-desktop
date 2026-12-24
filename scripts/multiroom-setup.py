@@ -180,6 +180,8 @@ def load_config(path: Path) -> HostConfig:
     wait_service_raw = raw.get("waitService")
     if remote_ip_raw is None or remote_ip_raw == "":
         remote_ip = None
+        if wait_service_raw is not None and wait_service_raw != "":
+            _require_str(wait_service_raw, "waitService", SERVICE_RE)
         wait_service = None
     else:
         remote_ip = _validate_ipv4(remote_ip_raw, "remoteIp")
@@ -499,6 +501,8 @@ def _assert_no_symlink(path: Path, boundary: Path) -> None:
         rel = path.relative_to(boundary)
     except ValueError as exc:
         raise SetupError(f"Chemin hors périmètre {boundary} : {path}") from exc
+    if ".." in rel.parts:
+        raise SetupError(f"Chemin hors périmètre {boundary} : {path}")
     if boundary.is_symlink():
         raise SetupError(f"Lien symbolique refusé : {boundary}")
     cur = boundary
@@ -642,7 +646,7 @@ def _user_state_paths(home: Path, explicit_home: bool) -> tuple[Path, Path]:
     if explicit_home:
         return home / ".local/state/qs-desktop/multiroom", home
     xdg_state = os.environ.get("XDG_STATE_HOME")
-    if xdg_state:
+    if xdg_state and os.path.isabs(xdg_state):
         base = Path(os.path.abspath(xdg_state))
         if base.is_symlink():
             raise SetupError(f"Lien symbolique refusé : {base}")
@@ -720,7 +724,10 @@ def apply_system(
         print(f"+ {avahi_conf} (absent : use-ipv6=no, publish-aaaa-on-ipv4=no après installation d'avahi)")
         return True
 
-    cur_avahi = avahi_conf.read_text(encoding="utf-8")
+    try:
+        cur_avahi = avahi_conf.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SetupError(f"Impossible de lire {avahi_conf} : {exc}") from exc
     patched_avahi = patch_avahi_conf(cur_avahi)
     avahi_changed = patched_avahi != cur_avahi
     if avahi_changed:
@@ -763,12 +770,13 @@ def apply_system(
         avahi_state["patched"] = True
 
         if apply_runtime:
-            for unit in SYSTEM_UNITS:
+            for unit in ("avahi-daemon.socket", *SYSTEM_UNITS):
                 if unit not in units_state:
                     was_enabled = runner(["systemctl", "is-enabled", "--quiet", unit], check=False).returncode == 0
                     was_active = runner(["systemctl", "is-active", "--quiet", unit], check=False).returncode == 0
                     units_state[unit] = {"was_enabled": was_enabled, "was_active": was_active}
-                    newly_managed_units.append(unit)
+                    if unit in SYSTEM_UNITS:
+                        newly_managed_units.append(unit)
 
         new_state = {
             "version": 1,
@@ -853,19 +861,22 @@ def uninstall_system(
     if not dry_run:
         if apply_runtime:
             if "etc/systemd/system/nqptp.service.d/10-restart.conf" in removed:
-                runner(["systemctl", "daemon-reload"], check=True)
+                runner(["systemctl", "daemon-reload"], check=False)
             if "etc/sysctl.d/99-airplay-tcp.conf" in removed:
                 if type(orig_tcp) is int and 1 <= orig_tcp <= 100:
                     runner(["sysctl", "-w", f"net.ipv4.tcp_retries2={orig_tcp}"], check=False)
                 runner(["sysctl", "--system"], check=False)
             if "etc/systemd/resolved.conf.d/10-no-mdns.conf" in removed:
                 runner(["systemctl", "try-restart", "systemd-resolved.service"], check=False)
-            for unit in reversed(SYSTEM_UNITS):
+            avahi_service_disabled = False
+            for unit in ("nqptp.service", "avahi-daemon.socket", "avahi-daemon.service"):
                 meta = units_state.get(unit)
                 if not meta:
                     continue
                 if not meta.get("was_enabled", True):
                     runner(["systemctl", "disable", "--now", unit], check=False)
+                    if unit == "avahi-daemon.service":
+                        avahi_service_disabled = True
                 elif not meta.get("was_active", True):
                     runner(["systemctl", "stop", unit], check=False)
                 elif unit == "avahi-daemon.service" and (
@@ -874,12 +885,22 @@ def uninstall_system(
                     runner(["systemctl", "restart", unit], check=False)
                 elif unit == "nqptp.service" and "etc/systemd/system/nqptp.service.d/10-restart.conf" in removed:
                     runner(["systemctl", "restart", unit], check=False)
+            # `avahi-daemon.service` déclare `Also=avahi-daemon.socket` : si le socket était activé avant nous, le réactiver.
+            if avahi_service_disabled and (units_state.get("avahi-daemon.socket") or {}).get("was_enabled"):
+                runner(["systemctl", "enable", "avahi-daemon.socket"], check=False)
         shutil.rmtree(state_dir, ignore_errors=False)
 
     return bool(removed or avahi_restored)
 
 
 # --- Phase utilisateur (~/.config + systemd --user) ------------------------------------------------------------------
+
+
+def _ensure_user_systemd(runner: Callable[..., subprocess.CompletedProcess[str]]) -> None:
+    if runner(["systemctl", "--user", "show-environment"], check=False).returncode != 0:
+        raise SetupError(
+            "Session systemd utilisateur inactive ; lancer `scripts/multiroom-setup.py --user-only --activate-only install` une fois connecté."
+        )
 
 
 def _activate_user_units(
@@ -889,11 +910,6 @@ def _activate_user_units(
     activate_only: bool,
     runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    if runner(["systemctl", "--user", "show-environment"], check=False).returncode != 0:
-        raise SetupError(
-            "Session systemd utilisateur inactive ; lancer `scripts/multiroom-setup.py --user-only --activate-only install` une fois connecté."
-        )
-
     pw_prefixes = (".config/pipewire/", ".config/wireplumber/")
     pw_changed = any(r.startswith(pw_prefixes) for r in effective_changes)
     unit_changed = any(r.startswith(".config/systemd/user/") for r in effective_changes)
@@ -903,7 +919,9 @@ def _activate_user_units(
         runner(["systemctl", "--user", "daemon-reload"], check=True)
 
     for unit in obsolete_units:
-        runner(["systemctl", "--user", "disable", "--now", unit], check=False)
+        # Séparer disable et stop : si le fichier d'unité vient d'être supprimé, disable --now sauterait l'arrêt.
+        runner(["systemctl", "--user", "disable", unit], check=False)
+        runner(["systemctl", "--user", "stop", unit], check=False)
         if unit == "pipewire-pulse-multiroom.socket":
             runner(["systemctl", "--user", "stop", "pipewire-pulse-multiroom.service"], check=False)
 
@@ -964,6 +982,10 @@ def apply_user(
 
     if activate_only:
         if apply_runtime and not dry_run:
+            _ensure_user_systemd(runner)
+            # Persiste l'union prev ∪ want avant toute mutation systemd pour qu'un retrait après échec partiel coupe tout.
+            state["units"] = list(dict.fromkeys([*prev_units, *units_want]))
+            _save_state(state_path, state_boundary, state, mode=0o600, dir_mode=0o700)
             _activate_user_units(units_want, obsolete_units, prev_pending, True, runner)
             state["units"] = units_want
             state["pending_changed"] = []
@@ -989,11 +1011,20 @@ def apply_user(
                 dir_mode=0o700,
             )
         elif apply_runtime:
-            # Sauvegarde d'abord l'état fichiers + changements en attente pour permettre une reprise sûre en cas d'échec systemd.
+            # Sauvegarde fichiers + changements en attente (sans ajouter d'unité tant que la session systemd n'est pas joignable).
             _save_state(
                 state_path,
                 state_boundary,
                 {"version": 1, "files": new_files, "units": prev_units, "pending_changed": pending},
+                mode=0o600,
+                dir_mode=0o700,
+            )
+            _ensure_user_systemd(runner)
+            union_units = list(dict.fromkeys([*prev_units, *units_want]))
+            _save_state(
+                state_path,
+                state_boundary,
+                {"version": 1, "files": new_files, "units": union_units, "pending_changed": pending},
                 mode=0o600,
                 dir_mode=0o700,
             )
@@ -1050,7 +1081,8 @@ def uninstall_user(
     )
     if has_user_systemd:
         for unit in reversed(prev_units):
-            runner(["systemctl", "--user", "disable", "--now", unit], check=False)
+            runner(["systemctl", "--user", "disable", unit], check=False)
+            runner(["systemctl", "--user", "stop", unit], check=False)
             if unit == "pipewire-pulse-multiroom.socket":
                 runner(["systemctl", "--user", "stop", "pipewire-pulse-multiroom.service"], check=False)
 
@@ -1173,7 +1205,7 @@ def _resolve_runtime_dir(explicit: Path | None) -> Path:
     if explicit is not None:
         return explicit.resolve()
     env_rt = os.environ.get("XDG_RUNTIME_DIR")
-    if env_rt:
+    if env_rt and os.path.isabs(env_rt):
         return Path(os.path.abspath(env_rt))
     return Path(f"/run/user/{os.getuid()}")
 
@@ -1208,6 +1240,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("action", choices=("install", "uninstall", "status"))
     args = parser.parse_args(argv)
 
+    if args.no_start and (args.action != "install" or not args.user_only):
+        parser.error("--no-start nécessite --user-only avec l'action install")
+    if args.activate_only and (args.action != "install" or not args.user_only):
+        parser.error("--activate-only nécessite --user-only avec l'action install")
+
     staging_root = args.root is not None
     explicit_home = args.home is not None
     root = args.root.resolve() if staging_root else Path("/")
@@ -1236,16 +1273,24 @@ def main(argv: list[str] | None = None) -> int:
             uninstall_system(root=root, dry_run=args.dry_run, apply_runtime=run_sys_runtime)
         return EXIT_OK
 
-    if args.action == "install" and scope == "system" and not args.config.exists():
-        # Autorise le nettoyage système même si hosts/multiroom-host.local.json a été remplacé par multiroom-server.local.
+    if args.action == "install" and not args.activate_only and not os.path.lexists(args.config):
+        # Autorise le nettoyage complet (utilisateur + système) quand hosts/multiroom-host.local.json a été retiré
+        # (y compris lors d'une bascule vers le mode client hosts/multiroom-server.local).
+        user_state = _user_state_paths(home, explicit_home)[0] / "state.json"
         sys_state = _system_state_dir(root) / "state.json"
-        if sys_state.exists():
-            if not staging_root and not args.dry_run and os.geteuid() != 0:
-                return _elevate_system(args, args.config, conflict_path)
-            uninstall_system(root=root, dry_run=args.dry_run, apply_runtime=run_sys_runtime)
+        has_user = scope in ("all", "user") and user_state.exists()
+        has_sys = scope in ("all", "system") and sys_state.exists()
+        if has_user or has_sys:
+            if has_user:
+                uninstall_user(home=home, explicit_home=explicit_home, dry_run=args.dry_run, apply_runtime=run_user_runtime)
+            if has_sys:
+                if not staging_root and not args.dry_run and os.geteuid() != 0:
+                    return _elevate_system(args, args.config, conflict_path)
+                uninstall_system(root=root, dry_run=args.dry_run, apply_runtime=run_sys_runtime)
             return EXIT_OK
-        print("= système : aucun fichier de config ni état système")
-        return EXIT_OK
+        if scope == "system":
+            print("= système : aucun fichier de config ni état système")
+            return EXIT_OK
 
     if args.action == "install":
         _check_conflict(conflict_path)

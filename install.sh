@@ -569,15 +569,32 @@ step_multiroom_tunnel() {
 
 step_multiroom_host_user() {
     local src="$repo/hosts/multiroom-host.local.json" rc=0
-    [[ -e "$src" || -L "$src" ]] || return 0
+    local xdg_st="${XDG_STATE_HOME:-}"
+    [[ "$xdg_st" == /* ]] || xdg_st="$HOME/.local/state"
+    local user_state="$xdg_st/qs-desktop/multiroom/state.json"
+    [[ -e "$src" || -L "$src" || -f "$user_state" ]] || return 0
     if ! command -v python3 >/dev/null; then
         later "Serveur Multiroom : python3 absent ; relancer scripts/multiroom-setup.py install."
         return 0
     fi
+    if [[ ! -e "$src" && ! -L "$src" ]]; then
+        python3 -I "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
+            --user-only ${dry:+--dry-run} install || rc=$?
+        if [[ "$rc" -eq 0 && -z "$dry" && -f /var/lib/qs-desktop/multiroom/state.json ]] && { [[ -z "$system" ]] || ! is_arch; }; then
+            later "Serveur Multiroom : état système résiduel (/var/lib/qs-desktop/multiroom/state.json) ; lancer scripts/multiroom-setup.py --system-only uninstall."
+        fi
+        return "$rc"
+    fi
     python3 -I "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
         --user-only --no-start ${dry:+--dry-run} install || rc=$?
     case "$rc" in
-        0) ;;
+        0)
+            if [[ -z "$dry" ]] && { [[ -z "$system" ]] || ! is_arch; }; then
+                if [[ -f "$user_state" ]] && python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("pending_changed") else 1)' "$user_state" 2>/dev/null; then
+                    later "Serveur Multiroom : services utilisateur non activés (--no-system ou hors Arch) ; lancer scripts/multiroom-setup.py install (ou --user-only --activate-only install si AirPlay est désactivé)."
+                fi
+            fi
+            ;;
         3) later "Serveur Multiroom : paquets optionnels/AUR manquants (voir ci-dessus), puis relancer scripts/multiroom-setup.py install." ;;
         *) return "$rc" ;;
     esac
@@ -2239,10 +2256,14 @@ do_uninstall() {
     if command -v chromium >/dev/null; then
         python3 "$repo/scripts/browser-links-setup.py" ${dry:+--dry-run} uninstall 2>/dev/null || echo "= liens Chromium : rien à retirer"
     fi
-    local multiroom_user_state="${XDG_STATE_HOME:-$HOME/.local/state}/qs-desktop/multiroom/state.json"
+    local xdg_st="${XDG_STATE_HOME:-}"
+    [[ "$xdg_st" == /* ]] || xdg_st="$HOME/.local/state"
+    local multiroom_user_state="$xdg_st/qs-desktop/multiroom/state.json"
     if [[ -f "$multiroom_user_state" ]] && command -v python3 >/dev/null; then
-        python3 -I "$repo/scripts/multiroom-setup.py" --user-only ${dry:+--dry-run} uninstall \
-            || echo "! serveur Multiroom (utilisateur) : retrait incomplet" >&2
+        if ! python3 -I "$repo/scripts/multiroom-setup.py" --user-only ${dry:+--dry-run} uninstall; then
+            unresolved=$((unresolved + 1))
+            echo "! serveur Multiroom (utilisateur) : retrait incomplet" >&2
+        fi
     fi
     if [[ -n "$system" ]] && ask "Défaire aussi les étapes système (GPU Intel, sudo pacman, Reflector, greeter → ancien gestionnaire, écran de démarrage Plymouth, menu GRUB Horizon, sonde réseau, tunnel OpenConnect, recharge et arrêt critique batterie, capot/secteur, Samba, services, groupes, cache des clés USB, extensions Chromium, thème Thunderbird, serveur Multiroom) ?"; then
         [[ -f /var/lib/qs-desktop/multiroom/state.json ]] && sub python3 -I "$repo/scripts/multiroom-setup.py" --system-only ${dry:+--dry-run} uninstall
