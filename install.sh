@@ -329,6 +329,9 @@ ask_system() {
     echo "  extensions de Chromium, thème de Thunderbird, sonde de connectivité NetworkManager, mesures GPU Intel (s'il y en a un),"
     echo "  outil root, actions polkit et serveurs autorisés (ceux des profils) du tunnel OpenConnect du panneau VPN (si openconnect est installé)."
     [[ "$profile" == travail ]] && echo "  menu GRUB Horizon (UKI, délai 2 s) ; écran de démarrage Plymouth Core Lab (initramfs, ligne de commande du noyau, image de secours : docs/PLYMOUTH.md)."
+    if [[ -e "$repo/hosts/multiroom-host.local.json" || -L "$repo/hosts/multiroom-host.local.json" || -f /var/lib/qs-desktop/multiroom/state.json ]]; then
+        echo "  serveur Multiroom / AirPlay 2 (Avahi IPv4, nqptp, sysctl TCP, mDNS systemd-resolved)."
+    fi
     ask "Faire ces étapes système ?" oui || { system=""; echo "- étapes système non faites (relancer install.sh pour les faire)"; }
 }
 
@@ -571,7 +574,7 @@ step_multiroom_host_user() {
         later "Serveur Multiroom : python3 absent ; relancer scripts/multiroom-setup.py install."
         return 0
     fi
-    python3 "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
+    python3 -I "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
         --user-only --no-start ${dry:+--dry-run} install || rc=$?
     case "$rc" in
         0) ;;
@@ -1749,17 +1752,17 @@ step_multiroom_host_system() {
     [[ -e "$src" || -L "$src" || -f /var/lib/qs-desktop/multiroom/state.json ]] || return 0
     command -v python3 >/dev/null || return 0
     echo "Serveur Multiroom / AirPlay 2 (réglages système Avahi, nqptp, TCP et mDNS)"
-    python3 "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
+    python3 -I "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
         --system-only ${dry:+--dry-run} install || rc=$?
     case "$rc" in
         0) ;;
-        3) later "Serveur Multiroom (système) : paquets manquants (avahi, nqptp, shairport-sync), puis relancer scripts/multiroom-setup.py install."; return 0 ;;
-        *) return "$rc" ;;
+        3) later "Serveur Multiroom (système) : paquets manquants (avahi, nqptp, shairport-sync, snapcast), puis relancer scripts/multiroom-setup.py install."; return 0 ;;
+        *) later "Serveur Multiroom (système) : échec (code $rc) ; relancer scripts/multiroom-setup.py install."; return 0 ;;
     esac
     if [[ -e "$src" && -z "$dry" ]]; then
         if systemctl --user show-environment >/dev/null 2>&1; then
             rc=0
-            python3 "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
+            python3 -I "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
                 --user-only --activate-only install || rc=$?
             case "$rc" in
                 0) ;;
@@ -2238,11 +2241,11 @@ do_uninstall() {
     fi
     local multiroom_user_state="${XDG_STATE_HOME:-$HOME/.local/state}/qs-desktop/multiroom/state.json"
     if [[ -f "$multiroom_user_state" ]] && command -v python3 >/dev/null; then
-        python3 "$repo/scripts/multiroom-setup.py" --user-only ${dry:+--dry-run} uninstall \
+        python3 -I "$repo/scripts/multiroom-setup.py" --user-only ${dry:+--dry-run} uninstall \
             || echo "! serveur Multiroom (utilisateur) : retrait incomplet" >&2
     fi
     if [[ -n "$system" ]] && ask "Défaire aussi les étapes système (GPU Intel, sudo pacman, Reflector, greeter → ancien gestionnaire, écran de démarrage Plymouth, menu GRUB Horizon, sonde réseau, tunnel OpenConnect, recharge et arrêt critique batterie, capot/secteur, Samba, services, groupes, cache des clés USB, extensions Chromium, thème Thunderbird, serveur Multiroom) ?"; then
-        [[ -f /var/lib/qs-desktop/multiroom/state.json ]] && sub python3 "$repo/scripts/multiroom-setup.py" --system-only ${dry:+--dry-run} uninstall
+        [[ -f /var/lib/qs-desktop/multiroom/state.json ]] && sub python3 -I "$repo/scripts/multiroom-setup.py" --system-only ${dry:+--dry-run} uninstall
         [[ -f /var/lib/qs-desktop/grub-horizon/state.json ]] && sub grub_horizon_setup uninstall
         plymouth_installed && sub "$repo/scripts/plymouth-setup.sh" ${dry:+--dry-run} uninstall
         sub "$repo/scripts/system-setup.sh" ${dry:+--dry-run} uninstall

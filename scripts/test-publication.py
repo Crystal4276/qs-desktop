@@ -198,6 +198,7 @@ class PublicationCheckTest(unittest.TestCase):
             # Ajout forcé de hosts/multiroom-server.local et d'un hosts/custom.local non codé en dur : rejetés sans fuite.
             for rel, secret_value in (
                 ("hosts/multiroom-server.local", "198.51.100.42"),
+                ("hosts/multiroom-host.local.json", '{"remoteIp": "198.51.100.43"}'),
                 ("hosts/custom-box.local", "198.51.100.99"),
                 ("hosts/secret.local/config.json", "198.51.100.77"),
             ):

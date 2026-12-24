@@ -5,7 +5,7 @@ After=pipewire.service wireplumber.service snapserver.service
 PartOf=pipewire.service snapserver.service
 
 [Service]
-ExecStartPre=/bin/sh -c 'for i in $(seq 1 10); do pactl list short sinks 2>/dev/null | grep -Fq "@@LOCAL_SINK@@" && exit 0; sleep 0.5; done; exit 0'
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 10); do pactl list short sinks 2>/dev/null | awk -v s="@@LOCAL_SINK@@" '\''$2 == s { f = 1 } END { exit !f }'\'' && exit 0; sleep 0.5; done; exit 0'
 ExecStart=/usr/bin/snapclient --player pipewire -s @@LOCAL_SINK@@ --hostID @@HOST_ID@@ tcp://127.0.0.1:1704
 NoNewPrivileges=yes
 Restart=always

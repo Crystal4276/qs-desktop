@@ -35,12 +35,13 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_MISSING_PREREQS = 3
 
-SINK_RE = re.compile(r"^[A-Za-z0-9._:@+-]{1,128}$")
-HOST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-IFACE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,15}$")
-SERVICE_RE = re.compile(r"^[A-Za-z0-9_.@-]{1,128}\.service$")
+SINK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$")
+HOST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$")
+SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}\.service$")
 NAME_BAD_RE = re.compile(r'[\x00-\x1f\x7f"\\;]')
-PLACEHOLDER_RE = re.compile(r"@@[A-Z0-9_]+@@")
+PATH_BAD_RE = re.compile(r'[\x00-\x20\x7f"\\;?#&]')
+PLACEHOLDER_RE = re.compile(r"@@([A-Z0-9_]+)@@")
 
 TOP_KEYS = frozenset({"localSink", "hostId", "remoteIp", "waitService", "airplay"})
 AIRPLAY_KEYS = frozenset({
@@ -141,6 +142,13 @@ def _validate_ipv4(val: object, field: str) -> str:
     if addr.is_loopback or addr.is_unspecified or addr.is_multicast:
         raise ConfigError(f"{field} doit être une adresse IPv4 unicast non loopback")
     return str(addr)
+
+
+def _validate_render_path(path: Path, label: str) -> str:
+    text = str(path)
+    if not path.is_absolute() or PATH_BAD_RE.search(text):
+        raise SetupError(f"Chemin {label} invalide pour les gabarits : {text!r}")
+    return text
 
 
 def load_config(path: Path) -> HostConfig:
@@ -253,13 +261,15 @@ def _render_template(text: str, replacements: Mapping[str, str], flags: Mapping[
             out_lines.append(line)
     if stack:
         raise ConfigError(f"Balise @@IF_{stack[-1][0]}@@ non fermée")
-    rendered = "".join(out_lines)
-    for key, value in replacements.items():
-        rendered = rendered.replace(f"@@{key}@@", value)
-    leftover = PLACEHOLDER_RE.findall(rendered)
-    if leftover:
-        raise ConfigError(f"Marqueur(s) non remplacé(s) : {', '.join(sorted(set(leftover)))}")
-    return rendered
+
+    # Remplacement en passe unique : les valeurs utilisateur contenant `@@...@@` ne sont jamais réinterprétées.
+    def _sub(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in replacements:
+            raise ConfigError(f"Marqueur non remplacé : @@{key}@@")
+        return replacements[key]
+
+    return PLACEHOLDER_RE.sub(_sub, "".join(out_lines))
 
 
 def _read_tpl(templates_dir: Path, rel: str) -> str:
@@ -283,13 +293,15 @@ def render_user_files(
     runtime_dir: Path,
     templates_dir: Path = DEFAULT_TEMPLATES,
 ) -> dict[str, str]:
-    fifo_path = str(runtime_dir / "snapfifo")
-    data_dir = str(home / ".local/share/snapserver")
-    coverart_dir = str(home / ".cache/shairport-sync/coverart")
+    home_str = _validate_render_path(home, "HOME")
+    rt_str = _validate_render_path(runtime_dir, "XDG_RUNTIME_DIR")
+    fifo_path = f"{rt_str.rstrip('/')}/snapfifo"
+    data_dir = f"{home_str.rstrip('/')}/.local/share/snapserver"
+    coverart_dir = f"{home_str.rstrip('/')}/.cache/shairport-sync/coverart"
     wants_list = desired_user_units(cfg)[1:]
     wants_extra = (" " + " ".join(wants_list)) if wants_list else ""
     wait_guard = (
-        f"systemctl --system is-enabled --quiet {cfg.wait_service} || exit 0; "
+        f"systemctl --system is-enabled --quiet -- {cfg.wait_service} || exit 0; "
         if cfg.wait_service
         else ""
     )
@@ -411,10 +423,12 @@ def _set_ini_key(text: str, section: str, key: str, value: str) -> str:
         lines.append(target_line)
         return "".join(lines)
 
-    for idx in range(sec_start + 1, sec_end):
-        if active_re.match(lines[idx]):
-            lines[idx] = target_line
-            return "".join(lines)
+    active_indices = [idx for idx in range(sec_start + 1, sec_end) if active_re.match(lines[idx])]
+    if active_indices:
+        lines[active_indices[0]] = target_line
+        for dup in reversed(active_indices[1:]):
+            del lines[dup]
+        return "".join(lines)
 
     for idx in range(sec_start + 1, sec_end):
         if commented_re.match(lines[idx]):
@@ -445,6 +459,8 @@ def check_prereqs(
     scope: str = "all",
     which: Callable[[str], str | None] = shutil.which,
 ) -> list[str]:
+    """Vérifie de manière cohérente (tout-ou-rien) tous les prérequis activés par `cfg`."""
+    del scope  # Même contrat tout-ou-rien quel que soit l'appel (--user-only / --system-only / complet).
     missing: list[str] = []
 
     def need_bin(binary: str, hint: str) -> None:
@@ -455,27 +471,21 @@ def check_prereqs(
         if not (root / rel).is_file():
             missing.append(f"/{rel} ({hint})")
 
-    if scope in ("all", "user"):
-        need_bin("snapserver", "AUR : paru -S snapcast")
-        need_bin("pipewire", "pacman -S pipewire")
-        need_file("usr/lib/pipewire-0.3/libpipewire-module-pipe-tunnel.so", "pacman -S pipewire")
-        need_bin("wireplumber", "pacman -S wireplumber")
-        if cfg.local_sink:
-            need_bin("snapclient", "AUR : paru -S snapcast")
-        if cfg.remote_ip:
-            need_bin("pipewire-pulse", "pacman -S pipewire-pulse")
-            need_file("usr/lib/systemd/systemd-socket-proxyd", "systemd")
-        if cfg.airplay.enabled:
-            need_bin("shairport-sync", "pacman -S shairport-sync")
-            need_file("usr/lib/systemd/user/shairport-sync.service", "pacman -S shairport-sync")
-            need_bin("nqptp", "pacman -S nqptp")
-            need_bin("avahi-daemon", "pacman -S avahi")
-
-    if scope in ("all", "system") and cfg.airplay.enabled:
+    need_bin("snapserver", "AUR : paru -S snapcast")
+    need_bin("pipewire", "pacman -S pipewire")
+    need_file("usr/lib/pipewire-0.3/libpipewire-module-pipe-tunnel.so", "pacman -S pipewire")
+    need_bin("wireplumber", "pacman -S wireplumber")
+    if cfg.local_sink:
+        need_bin("snapclient", "AUR : paru -S snapcast")
+    if cfg.remote_ip:
+        need_bin("pipewire-pulse", "pacman -S pipewire-pulse")
+        need_file("usr/lib/systemd/systemd-socket-proxyd", "systemd")
+    if cfg.airplay.enabled:
+        need_bin("shairport-sync", "pacman -S shairport-sync")
+        need_file("usr/lib/systemd/user/shairport-sync.service", "pacman -S shairport-sync")
+        need_bin("nqptp", "pacman -S nqptp")
         need_bin("avahi-daemon", "pacman -S avahi")
         need_file("etc/avahi/avahi-daemon.conf", "pacman -S avahi")
-        need_bin("nqptp", "pacman -S nqptp")
-        need_bin("shairport-sync", "pacman -S shairport-sync")
 
     return list(dict.fromkeys(missing))
 
@@ -489,6 +499,8 @@ def _assert_no_symlink(path: Path, boundary: Path) -> None:
         rel = path.relative_to(boundary)
     except ValueError as exc:
         raise SetupError(f"Chemin hors périmètre {boundary} : {path}") from exc
+    if boundary.is_symlink():
+        raise SetupError(f"Lien symbolique refusé : {boundary}")
     cur = boundary
     for part in rel.parts:
         cur = cur / part
@@ -525,8 +537,10 @@ def _load_state(path: Path, boundary: Path, default: dict) -> dict:
     return data
 
 
-def _save_state(path: Path, boundary: Path, state: dict, mode: int = 0o600) -> None:
+def _save_state(path: Path, boundary: Path, state: dict, mode: int = 0o600, dir_mode: int = 0o700) -> None:
     _assert_no_symlink(path, boundary)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, dir_mode)
     _atomic_write(path, (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8"), mode)
 
 
@@ -548,9 +562,21 @@ def _remove_empty_dirs(start: Path, boundary: Path, keep: frozenset[str]) -> Non
 
 def _side_copy(target: Path, suffix: str, boundary: Path) -> Path:
     dest = target.with_name(f"{target.name}.{suffix}")
+    counter = 1
+    while os.path.lexists(dest):
+        counter += 1
+        dest = target.with_name(f"{target.name}.{suffix}-{counter}")
     _assert_no_symlink(dest, boundary)
     _atomic_write(dest, target.read_bytes(), target.stat().st_mode & 0o777)
     return dest
+
+
+def _precheck_targets(base: Path, rels: set[str]) -> None:
+    for rel in sorted(rels):
+        target = base / rel
+        _assert_no_symlink(target, base)
+        if target.exists() and not target.is_file():
+            raise SetupError(f"Cible non régulière refusée : {target}")
 
 
 def _sync_managed_files(
@@ -561,9 +587,7 @@ def _sync_managed_files(
     dry_run: bool,
     stamp: str,
 ) -> tuple[dict[str, str], set[str], set[str]]:
-    # Contrôle préalable de tous les chemins avant toute écriture ou suppression.
-    for rel in set(desired) | set(prev_files):
-        _assert_no_symlink(base / rel, base)
+    _precheck_targets(base, set(desired) | set(prev_files))
 
     new_files: dict[str, str] = {}
     changed: set[str] = set()
@@ -573,8 +597,6 @@ def _sync_managed_files(
         target = base / rel
         raw = desired[rel].encode("utf-8")
         digest = _sha256_bytes(raw)
-        if target.exists() and not target.is_file():
-            raise SetupError(f"Cible non régulière refusée : {target}")
         if target.is_file() and target.read_bytes() == raw:
             print(f"= {target}")
             new_files[rel] = digest
@@ -595,8 +617,6 @@ def _sync_managed_files(
         removed.add(rel)
         print(f"- {target}")
         if not dry_run and target.exists():
-            if not target.is_file():
-                raise SetupError(f"Cible non régulière refusée : {target}")
             cur_hash = _sha256_bytes(target.read_bytes())
             if cur_hash != prev_files[rel]:
                 saved = _side_copy(target, f"uninstall-{stamp}", base)
@@ -608,16 +628,28 @@ def _sync_managed_files(
 
 
 def _default_runner(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, check=check, capture_output=True, text=True)
+    try:
+        return subprocess.run(cmd, check=check, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        msg = f"Commande échouée ({exc.returncode}) : {' '.join(cmd)}"
+        if detail:
+            msg += f" — {detail}"
+        raise SetupError(msg) from exc
 
 
-def _user_state_dir(home: Path, explicit_home: bool) -> Path:
+def _user_state_paths(home: Path, explicit_home: bool) -> tuple[Path, Path]:
     if explicit_home:
-        return home / ".local/state/qs-desktop/multiroom"
+        return home / ".local/state/qs-desktop/multiroom", home
     xdg_state = os.environ.get("XDG_STATE_HOME")
     if xdg_state:
-        return Path(xdg_state) / "qs-desktop/multiroom"
-    return home / ".local/state/qs-desktop/multiroom"
+        base = Path(os.path.abspath(xdg_state))
+        if base.is_symlink():
+            raise SetupError(f"Lien symbolique refusé : {base}")
+        state_dir = base / "qs-desktop/multiroom"
+        boundary = home if state_dir.is_relative_to(home) else base
+        return state_dir, boundary
+    return home / ".local/state/qs-desktop/multiroom", home
 
 
 def _system_state_dir(root: Path) -> Path:
@@ -626,6 +658,17 @@ def _system_state_dir(root: Path) -> Path:
 
 def _stamp() -> str:
     return datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def _read_live_tcp_retries2(root: Path) -> int | None:
+    proc_file = root / "proc/sys/net/ipv4/tcp_retries2"
+    if not proc_file.is_file():
+        return None
+    try:
+        val = int(proc_file.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    return val if 1 <= val <= 100 else None
 
 
 # --- Phase système (/etc + avahi-daemon / nqptp / sysctl / systemd-resolved) -----------------------------------------
@@ -642,7 +685,11 @@ def apply_system(
     state_dir = _system_state_dir(root)
     state_path = state_dir / "state.json"
     _assert_no_symlink(state_dir, root)
-    state = _load_state(state_path, root, {"version": 1, "files": {}, "avahi": None, "units": {}})
+    state = _load_state(
+        state_path,
+        root,
+        {"version": 1, "files": {}, "avahi": None, "units": {}, "orig_tcp_retries2": None, "pending_runtime": []},
+    )
 
     if not cfg.airplay.enabled:
         if state_path.exists():
@@ -657,14 +704,21 @@ def apply_system(
     _assert_no_symlink(avahi_conf, root)
     _assert_no_symlink(backup_dir, root)
     _assert_no_symlink(backup_file, root)
-    if not avahi_conf.is_file():
-        raise SetupError(f"{avahi_conf} introuvable (paquet avahi requis)")
 
     desired = render_system_files(cfg, templates_dir)
     prev_files: dict[str, str] = dict(state.get("files") or {})
+
+    avahi_exists = avahi_conf.is_file()
+    if not avahi_exists and not dry_run:
+        raise SetupError(f"{avahi_conf} introuvable (paquet avahi requis)")
+
     new_files, changed, removed = _sync_managed_files(
         root, desired, prev_files, KEEP_EMPTY_SYSTEM_DIRS, dry_run, stamp
     )
+
+    if not avahi_exists:
+        print(f"+ {avahi_conf} (absent : use-ipv6=no, publish-aaaa-on-ipv4=no après installation d'avahi)")
+        return True
 
     cur_avahi = avahi_conf.read_text(encoding="utf-8")
     patched_avahi = patch_avahi_conf(cur_avahi)
@@ -676,17 +730,37 @@ def apply_system(
 
     avahi_state = dict(state.get("avahi") or {})
     units_state: dict[str, dict[str, bool]] = {k: dict(v) for k, v in (state.get("units") or {}).items()}
+    orig_tcp = state.get("orig_tcp_retries2")
+    pending_rt: set[str] = set(state.get("pending_runtime") or [])
     newly_managed_units: list[str] = []
 
+    if "etc/sysctl.d/99-airplay-tcp.conf" in changed:
+        pending_rt.add("sysctl")
+    if "etc/systemd/system/nqptp.service.d/10-restart.conf" in changed:
+        pending_rt.update({"daemon-reload", "nqptp"})
+    if "etc/systemd/resolved.conf.d/10-no-mdns.conf" in changed:
+        pending_rt.update({"resolved", "avahi"})
+    if avahi_changed:
+        pending_rt.add("avahi")
+
     if not dry_run:
+        if orig_tcp is None:
+            orig_tcp = _read_live_tcp_retries2(root)
         if not avahi_state.get("backup"):
             backup_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(backup_dir, 0o755)
             _atomic_write(backup_file, cur_avahi.encode("utf-8"), 0o644)
             avahi_state["backup"] = backup_file.name
         if avahi_changed:
+            prev_patched_hash = avahi_state.get("patched_sha256")
+            if prev_patched_hash and _sha256_bytes(cur_avahi.encode("utf-8")) != prev_patched_hash:
+                bak = _side_copy(avahi_conf, f"bak-{stamp}", root)
+                print(f"  sauvegarde : {bak}")
             _atomic_write(avahi_conf, patched_avahi.encode("utf-8"), 0o644)
+            avahi_state["patched_sha256"] = _sha256_bytes(patched_avahi.encode("utf-8"))
+        elif not avahi_state.get("patched"):
+            avahi_state["patched_sha256"] = _sha256_bytes(patched_avahi.encode("utf-8"))
         avahi_state["patched"] = True
-        avahi_state["patched_sha256"] = _sha256_bytes(patched_avahi.encode("utf-8"))
 
         if apply_runtime:
             for unit in SYSTEM_UNITS:
@@ -701,16 +775,18 @@ def apply_system(
             "files": new_files,
             "avahi": avahi_state,
             "units": units_state,
+            "orig_tcp_retries2": orig_tcp,
+            "pending_runtime": sorted(pending_rt) if apply_runtime else [],
         }
-        _save_state(state_path, root, new_state, mode=0o644)
+        _save_state(state_path, root, new_state, mode=0o644, dir_mode=0o755)
 
         if apply_runtime:
-            if "etc/sysctl.d/99-airplay-tcp.conf" in changed:
+            if "sysctl" in pending_rt:
                 runner(["sysctl", "-p", str(root / "etc/sysctl.d/99-airplay-tcp.conf")], check=True)
-            if "etc/systemd/system/nqptp.service.d/10-restart.conf" in changed:
+            if "daemon-reload" in pending_rt:
                 runner(["systemctl", "daemon-reload"], check=True)
-            if "etc/systemd/resolved.conf.d/10-no-mdns.conf" in changed:
-                runner(["systemctl", "restart", "systemd-resolved.service"], check=True)
+            if "resolved" in pending_rt:
+                runner(["systemctl", "try-restart", "systemd-resolved.service"], check=True)
             for unit in SYSTEM_UNITS:
                 needs_enable = unit in newly_managed_units or (
                     runner(["systemctl", "is-enabled", "--quiet", unit], check=False).returncode != 0
@@ -718,10 +794,12 @@ def apply_system(
                 )
                 if needs_enable:
                     runner(["systemctl", "enable", "--now", unit], check=True)
-            if avahi_changed or "etc/systemd/resolved.conf.d/10-no-mdns.conf" in changed:
+            if "avahi" in pending_rt:
                 runner(["systemctl", "restart", "avahi-daemon.service"], check=True)
-            if "etc/systemd/system/nqptp.service.d/10-restart.conf" in changed:
+            if "nqptp" in pending_rt:
                 runner(["systemctl", "restart", "nqptp.service"], check=True)
+            new_state["pending_runtime"] = []
+            _save_state(state_path, root, new_state, mode=0o644, dir_mode=0o755)
 
     return bool(changed or removed or avahi_changed)
 
@@ -740,14 +818,20 @@ def uninstall_system(
         return False
 
     stamp = _stamp()
-    state = _load_state(state_path, root, {"version": 1, "files": {}, "avahi": None, "units": {}})
+    state = _load_state(
+        state_path,
+        root,
+        {"version": 1, "files": {}, "avahi": None, "units": {}, "orig_tcp_retries2": None, "pending_runtime": []},
+    )
     prev_files: dict[str, str] = dict(state.get("files") or {})
     avahi_state = state.get("avahi") or {}
     units_state: dict[str, dict[str, bool]] = state.get("units") or {}
+    orig_tcp = state.get("orig_tcp_retries2")
     avahi_conf = root / "etc/avahi/avahi-daemon.conf"
     backup_file = state_dir / "backups" / str(avahi_state.get("backup") or "avahi-daemon.conf.orig")
     _assert_no_symlink(avahi_conf, root)
     _assert_no_symlink(backup_file, root)
+    _precheck_targets(root, set(prev_files))
 
     _, _, removed = _sync_managed_files(root, {}, prev_files, KEEP_EMPTY_SYSTEM_DIRS, dry_run, stamp)
 
@@ -771,9 +855,11 @@ def uninstall_system(
             if "etc/systemd/system/nqptp.service.d/10-restart.conf" in removed:
                 runner(["systemctl", "daemon-reload"], check=True)
             if "etc/sysctl.d/99-airplay-tcp.conf" in removed:
+                if type(orig_tcp) is int and 1 <= orig_tcp <= 100:
+                    runner(["sysctl", "-w", f"net.ipv4.tcp_retries2={orig_tcp}"], check=False)
                 runner(["sysctl", "--system"], check=False)
             if "etc/systemd/resolved.conf.d/10-no-mdns.conf" in removed:
-                runner(["systemctl", "restart", "systemd-resolved.service"], check=False)
+                runner(["systemctl", "try-restart", "systemd-resolved.service"], check=False)
             for unit in reversed(SYSTEM_UNITS):
                 meta = units_state.get(unit)
                 if not meta:
@@ -799,21 +885,20 @@ def uninstall_system(
 def _activate_user_units(
     desired_units: list[str],
     obsolete_units: list[str],
-    changed: set[str],
-    removed: set[str],
+    effective_changes: set[str],
     activate_only: bool,
     runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    pw_prefixes = (
-        ".config/pipewire/",
-        ".config/wireplumber/",
-    )
-    pw_changed = any(r.startswith(pw_prefixes) for r in changed | removed)
-    unit_changed = any(r.startswith(".config/systemd/user/") for r in changed | removed)
+    if runner(["systemctl", "--user", "show-environment"], check=False).returncode != 0:
+        raise SetupError(
+            "Session systemd utilisateur inactive ; lancer `scripts/multiroom-setup.py --user-only --activate-only install` une fois connecté."
+        )
 
-    if pw_changed:
-        runner(["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"], check=True)
+    pw_prefixes = (".config/pipewire/", ".config/wireplumber/")
+    pw_changed = any(r.startswith(pw_prefixes) for r in effective_changes)
+    unit_changed = any(r.startswith(".config/systemd/user/") for r in effective_changes)
 
+    # 1. Recharger systemd et couper les unités obsolètes AVANT de redémarrer PipeWire (évite de relancer d'anciennes dépendances).
     if unit_changed or obsolete_units or activate_only:
         runner(["systemctl", "--user", "daemon-reload"], check=True)
 
@@ -822,6 +907,11 @@ def _activate_user_units(
         if unit == "pipewire-pulse-multiroom.socket":
             runner(["systemctl", "--user", "stop", "pipewire-pulse-multiroom.service"], check=False)
 
+    # 2. Redémarrer PipeWire/WirePlumber seulement si leur config a changé.
+    if pw_changed:
+        runner(["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"], check=True)
+
+    # 3. Activer et démarrer/redémarrer les unités souhaitées.
     unit_triggers = {
         "snapserver.service": {".config/snapcast/snapserver.conf", ".config/systemd/user/snapserver.service"},
         "snapclient.service": {".config/systemd/user/snapclient.service", ".config/pipewire/client.conf.d/60-multiroom.conf"},
@@ -839,7 +929,7 @@ def _activate_user_units(
     for unit in desired_units:
         if runner(["systemctl", "--user", "is-enabled", "--quiet", unit], check=False).returncode != 0:
             runner(["systemctl", "--user", "enable", unit], check=True)
-        needs_restart = pw_changed or bool(unit_triggers.get(unit, set()) & (changed | removed))
+        needs_restart = pw_changed or bool(unit_triggers.get(unit, set()) & effective_changes)
         if needs_restart:
             runner(["systemctl", "--user", "restart", unit], check=True)
         elif runner(["systemctl", "--user", "is-active", "--quiet", unit], check=False).returncode != 0:
@@ -858,21 +948,26 @@ def apply_user(
     apply_runtime: bool = False,
     runner: Callable[..., subprocess.CompletedProcess[str]] = _default_runner,
 ) -> bool:
-    state_dir = _user_state_dir(home, explicit_home)
-    state_boundary = home if explicit_home or str(state_dir).startswith(str(home)) else state_dir.parent
+    state_dir, state_boundary = _user_state_paths(home, explicit_home)
     state_path = state_dir / "state.json"
     _assert_no_symlink(state_dir, state_boundary)
-    state = _load_state(state_path, state_boundary, {"version": 1, "files": {}, "units": []})
+    state = _load_state(
+        state_path,
+        state_boundary,
+        {"version": 1, "files": {}, "units": [], "pending_changed": []},
+    )
 
     units_want = desired_user_units(cfg)
     prev_units = list(state.get("units") or [])
     obsolete_units = [u for u in prev_units if u not in units_want]
+    prev_pending = set(state.get("pending_changed") or [])
 
     if activate_only:
         if apply_runtime and not dry_run:
-            _activate_user_units(units_want, obsolete_units, set(), set(), True, runner)
+            _activate_user_units(units_want, obsolete_units, prev_pending, True, runner)
             state["units"] = units_want
-            _save_state(state_path, state_boundary, state, mode=0o600)
+            state["pending_changed"] = []
+            _save_state(state_path, state_boundary, state, mode=0o600, dir_mode=0o700)
         return False
 
     stamp = _stamp()
@@ -883,10 +978,41 @@ def apply_user(
     )
 
     if not dry_run:
-        new_state = {"version": 1, "files": new_files, "units": units_want}
-        _save_state(state_path, state_boundary, new_state, mode=0o600)
-        if apply_runtime and not no_start:
-            _activate_user_units(units_want, obsolete_units, changed, removed, False, runner)
+        pending = sorted(prev_pending | changed | removed)
+        if no_start:
+            # Conserve `prev_units` et `pending_changed` jusqu'à la phase `--activate-only`.
+            _save_state(
+                state_path,
+                state_boundary,
+                {"version": 1, "files": new_files, "units": prev_units, "pending_changed": pending},
+                mode=0o600,
+                dir_mode=0o700,
+            )
+        elif apply_runtime:
+            # Sauvegarde d'abord l'état fichiers + changements en attente pour permettre une reprise sûre en cas d'échec systemd.
+            _save_state(
+                state_path,
+                state_boundary,
+                {"version": 1, "files": new_files, "units": prev_units, "pending_changed": pending},
+                mode=0o600,
+                dir_mode=0o700,
+            )
+            _activate_user_units(units_want, obsolete_units, set(pending), False, runner)
+            _save_state(
+                state_path,
+                state_boundary,
+                {"version": 1, "files": new_files, "units": units_want, "pending_changed": []},
+                mode=0o600,
+                dir_mode=0o700,
+            )
+        else:
+            _save_state(
+                state_path,
+                state_boundary,
+                {"version": 1, "files": new_files, "units": units_want, "pending_changed": []},
+                mode=0o600,
+                dir_mode=0o700,
+            )
 
     return bool(changed or removed)
 
@@ -898,8 +1024,7 @@ def uninstall_user(
     apply_runtime: bool = False,
     runner: Callable[..., subprocess.CompletedProcess[str]] = _default_runner,
 ) -> bool:
-    state_dir = _user_state_dir(home, explicit_home)
-    state_boundary = home if explicit_home or str(state_dir).startswith(str(home)) else state_dir.parent
+    state_dir, state_boundary = _user_state_paths(home, explicit_home)
     state_path = state_dir / "state.json"
     _assert_no_symlink(state_dir, state_boundary)
     if not state_path.exists():
@@ -907,9 +1032,16 @@ def uninstall_user(
         return False
 
     stamp = _stamp()
-    state = _load_state(state_path, state_boundary, {"version": 1, "files": {}, "units": []})
+    state = _load_state(
+        state_path,
+        state_boundary,
+        {"version": 1, "files": {}, "units": [], "pending_changed": []},
+    )
     prev_files: dict[str, str] = dict(state.get("files") or {})
     prev_units = list(state.get("units") or [])
+
+    # Vérifier tous les fichiers/symlinks AVANT d'arrêter la moindre unité systemd.
+    _precheck_targets(home, set(prev_files))
 
     has_user_systemd = (
         apply_runtime
@@ -937,49 +1069,89 @@ def uninstall_user(
 # --- Sous-commande status ---------------------------------------------------------------------------------------------
 
 
+def _check_file_status(target: Path, expected: str) -> bool:
+    if target.is_symlink():
+        print(f"SYMLINK  {target}")
+        return True
+    if not target.is_file():
+        print(f"MISSING  {target}")
+        return True
+    if target.read_bytes() != expected.encode("utf-8"):
+        print(f"DIFF     {target}")
+        return True
+    print(f"OK       {target}")
+    return False
+
+
 def check_status(
     cfg: HostConfig,
     home: Path,
     root: Path,
     runtime_dir: Path,
+    explicit_home: bool = False,
     scope: str = "all",
     templates_dir: Path = DEFAULT_TEMPLATES,
 ) -> int:
     drifted = False
     if scope in ("all", "user"):
-        for rel, expected in sorted(render_user_files(cfg, home, runtime_dir, templates_dir).items()):
-            target = home / rel
-            if not target.is_file():
-                print(f"MISSING  {target}")
+        desired_user = render_user_files(cfg, home, runtime_dir, templates_dir)
+        for rel, expected in sorted(desired_user.items()):
+            drifted = _check_file_status(home / rel, expected) or drifted
+        state_dir, state_boundary = _user_state_paths(home, explicit_home)
+        state_path = state_dir / "state.json"
+        if state_path.is_file() and not state_path.is_symlink():
+            st = _load_state(state_path, state_boundary, {"version": 1, "files": {}, "units": [], "pending_changed": []})
+            for rel in sorted(set(st.get("files") or {}) - set(desired_user)):
+                if os.path.lexists(home / rel):
+                    print(f"EXTRA    {home / rel}")
+                    drifted = True
+            if st.get("pending_changed"):
+                print("PENDING  activation des services utilisateur en attente")
                 drifted = True
-            elif target.read_text(encoding="utf-8") != expected:
-                print(f"DIFF     {target}")
-                drifted = True
-            else:
-                print(f"OK       {target}")
 
-    if scope in ("all", "system") and cfg.airplay.enabled:
-        for rel, expected in sorted(render_system_files(cfg, templates_dir).items()):
-            target = root / rel
-            if not target.is_file():
-                print(f"MISSING  {target}")
+    if scope in ("all", "system"):
+        desired_sys = render_system_files(cfg, templates_dir)
+        for rel, expected in sorted(desired_sys.items()):
+            drifted = _check_file_status(root / rel, expected) or drifted
+
+        sys_state_path = _system_state_dir(root) / "state.json"
+        sys_state = (
+            _load_state(sys_state_path, root, {"version": 1, "files": {}, "avahi": None, "units": {}})
+            if sys_state_path.is_file() and not sys_state_path.is_symlink()
+            else None
+        )
+        if sys_state:
+            for rel in sorted(set(sys_state.get("files") or {}) - set(desired_sys)):
+                if os.path.lexists(root / rel):
+                    print(f"EXTRA    {root / rel}")
+                    drifted = True
+            if sys_state.get("pending_runtime"):
+                print("PENDING  rechargement des services système en attente")
                 drifted = True
-            elif target.read_text(encoding="utf-8") != expected:
-                print(f"DIFF     {target}")
-                drifted = True
-            else:
-                print(f"OK       {target}")
+
         avahi_conf = root / "etc/avahi/avahi-daemon.conf"
-        if not avahi_conf.is_file():
-            print(f"MISSING  {avahi_conf}")
-            drifted = True
-        else:
-            cur = avahi_conf.read_text(encoding="utf-8")
-            if patch_avahi_conf(cur) != cur:
-                print(f"DIFF     {avahi_conf}")
+        if cfg.airplay.enabled:
+            if avahi_conf.is_symlink():
+                print(f"SYMLINK  {avahi_conf}")
+                drifted = True
+            elif not avahi_conf.is_file():
+                print(f"MISSING  {avahi_conf}")
                 drifted = True
             else:
-                print(f"OK       {avahi_conf}")
+                try:
+                    cur = avahi_conf.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    print(f"DIFF     {avahi_conf}")
+                    drifted = True
+                else:
+                    if patch_avahi_conf(cur) != cur:
+                        print(f"DIFF     {avahi_conf}")
+                        drifted = True
+                    else:
+                        print(f"OK       {avahi_conf}")
+        elif sys_state and (sys_state.get("avahi") or {}).get("patched"):
+            print(f"EXTRA    {avahi_conf} (patch AirPlay à restaurer)")
+            drifted = True
 
     return EXIT_ERROR if drifted else EXIT_OK
 
@@ -1002,15 +1174,15 @@ def _resolve_runtime_dir(explicit: Path | None) -> Path:
         return explicit.resolve()
     env_rt = os.environ.get("XDG_RUNTIME_DIR")
     if env_rt:
-        return Path(env_rt)
+        return Path(os.path.abspath(env_rt))
     return Path(f"/run/user/{os.getuid()}")
 
 
 def _elevate_system(args: argparse.Namespace, config_path: Path, conflict_path: Path | None) -> int:
     cmd = [
         "sudo", "--", sys.executable, "-I", str(Path(__file__).resolve()),
-        "--config", str(config_path.resolve()),
-        "--conflict-file", str(conflict_path.resolve()) if conflict_path else "",
+        "--config", os.path.abspath(config_path),
+        "--conflict-file", os.path.abspath(conflict_path) if conflict_path else "",
         "--system-only",
     ]
     if args.dry_run:
@@ -1048,6 +1220,9 @@ def main(argv: list[str] | None = None) -> int:
     run_sys_runtime = not staging_root
     run_user_runtime = not explicit_home and not staging_root
 
+    if scope in ("all", "user") and not staging_root and not explicit_home and os.geteuid() == 0:
+        raise SetupError("À lancer en utilisateur sans sudo (seule la phase --system-only élève les droits).")
+
     if args.action == "uninstall":
         if scope in ("all", "user"):
             uninstall_user(home=home, explicit_home=explicit_home, dry_run=args.dry_run, apply_runtime=run_user_runtime)
@@ -1061,11 +1236,8 @@ def main(argv: list[str] | None = None) -> int:
             uninstall_system(root=root, dry_run=args.dry_run, apply_runtime=run_sys_runtime)
         return EXIT_OK
 
-    if args.action == "install":
-        _check_conflict(conflict_path)
-
     if args.action == "install" and scope == "system" and not args.config.exists():
-        # Autorise le nettoyage système si le fichier local a été supprimé mais l'état /etc subsiste.
+        # Autorise le nettoyage système même si hosts/multiroom-host.local.json a été remplacé par multiroom-server.local.
         sys_state = _system_state_dir(root) / "state.json"
         if sys_state.exists():
             if not staging_root and not args.dry_run and os.geteuid() != 0:
@@ -1075,12 +1247,17 @@ def main(argv: list[str] | None = None) -> int:
         print("= système : aucun fichier de config ni état système")
         return EXIT_OK
 
+    if args.action == "install":
+        _check_conflict(conflict_path)
+
     cfg = load_config(args.config)
 
     if args.action == "status":
-        return check_status(cfg, home=home, root=root, runtime_dir=runtime_dir, scope=scope)
+        return check_status(
+            cfg, home=home, root=root, runtime_dir=runtime_dir, explicit_home=explicit_home, scope=scope
+        )
 
-    # Preflight tout-ou-rien hors bac à sable --root.
+    # Preflight tout-ou-rien hors bac à sable --root (cohérent sur --user-only, --system-only et install complet).
     if not staging_root:
         missing = check_prereqs(cfg, root=root, scope=scope)
         if missing:

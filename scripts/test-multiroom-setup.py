@@ -106,12 +106,16 @@ class ConfigAndRenderTest(unittest.TestCase):
             ("sessionTimeout-bool", {"airplay": {"enabled": True, "interface": "eth0", "sessionTimeout": False}}),
             ("logVerbosity-high", {"airplay": {"enabled": True, "interface": "eth0", "logVerbosity": 4}}),
             ("sink-injection", {"localSink": 'dac"; rm -rf /', "hostId": "ok-id"}),
+            ("sink-leading-dash", {"localSink": "-v", "hostId": "ok-id"}),
             ("hostId-space", {"localSink": "alsa_output.dac", "hostId": "bad id"}),
+            ("hostId-leading-dash", {"localSink": "alsa_output.dac", "hostId": "-bad"}),
             ("interface-too-long", {"airplay": {"enabled": True, "interface": "a" * 16}}),
+            ("interface-leading-dash", {"airplay": {"enabled": True, "interface": "-eth0"}}),
             ("interface-slash", {"airplay": {"enabled": True, "interface": "eth0/1"}}),
             ("name-quote", {"airplay": {"enabled": True, "interface": "eth0", "name": 'Bad"Name'}}),
             ("name-newline", {"airplay": {"enabled": True, "interface": "eth0", "name": "Bad\nName"}}),
             ("waitService-bad", {"remoteIp": "198.51.100.10", "waitService": "bad;rm -rf /"}),
+            ("waitService-leading-dash", {"remoteIp": "198.51.100.10", "waitService": "-q.service"}),
         ]
         with tempfile.TemporaryDirectory() as td:
             for label, payload in invalid_cases:
@@ -211,6 +215,27 @@ class ConfigAndRenderTest(unittest.TestCase):
         self.assertIn("[publish]\npublish-aaaa-on-ipv4=no\n", patched2)
         self.assertEqual(self.mod.patch_avahi_conf(patched2), patched2)
 
+        # Clés actives dupliquées : la dernière ne doit pas contredire le patch
+        dups = "[server]\nuse-ipv6=no\nuse-ipv6=yes\n[publish]\npublish-aaaa-on-ipv4=no\npublish-aaaa-on-ipv4=yes\n"
+        patched3 = self.mod.patch_avahi_conf(dups)
+        self.assertEqual(patched3.count("use-ipv6="), 1)
+        self.assertIn("use-ipv6=no\n", patched3)
+        self.assertEqual(patched3.count("publish-aaaa-on-ipv4="), 1)
+        self.assertIn("publish-aaaa-on-ipv4=no\n", patched3)
+
+    def test_single_pass_template_and_path_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = self.mod.load_config(self._write_cfg(td, {
+                "airplay": {"enabled": True, "interface": "eth0", "name": "Salon @@AIRPLAY_PORT@@"},
+            }))
+            rendered = self.mod.render_user_files(cfg, Path("/srv/test-home"), Path("/run/user/1234"), TEMPLATES)
+            self.assertIn('name = "Salon @@AIRPLAY_PORT@@";', rendered[".config/shairport-sync/shairport-sync.conf"])
+
+            with self.assertRaises(self.mod.SetupError):
+                self.mod.render_user_files(cfg, Path("/srv/bad home"), Path("/run/user/1234"), TEMPLATES)
+            with self.assertRaises(self.mod.SetupError):
+                self.mod.render_user_files(cfg, Path("/srv/test-home"), Path("/run/user/1?x=1"), TEMPLATES)
+
 
 DEFAULT_AVAHI = (
     "[server]\n"
@@ -252,15 +277,6 @@ class InstallEngineTest(unittest.TestCase):
             text=True,
             env=run_env,
         )
-
-    def _make_stub_bin(self, base: Path, names: tuple[str, ...]) -> Path:
-        bindir = base / "bin"
-        bindir.mkdir(exist_ok=True)
-        for name in names:
-            p = bindir / name
-            p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            p.chmod(0o755)
-        return bindir
 
     def test_full_install_idempotent_status_and_uninstall(self):
         with tempfile.TemporaryDirectory() as td:
@@ -464,12 +480,13 @@ class InstallEngineTest(unittest.TestCase):
             self.assertIn(["systemctl", "enable", "--now", "avahi-daemon.service"], commands)
             self.assertIn(["systemctl", "enable", "--now", "nqptp.service"], commands)
             self.assertIn(["sysctl", "-p", str(root / "etc/sysctl.d/99-airplay-tcp.conf")], commands)
-            self.assertIn(["systemctl", "restart", "systemd-resolved.service"], commands)
+            self.assertIn(["systemctl", "try-restart", "systemd-resolved.service"], commands)
+            self.assertNotIn(["systemctl", "restart", "systemd-resolved.service"], commands)
 
             # Second run with no changes must not restart daemons
             commands.clear()
             self.mod.apply_system(cfg, root=root, dry_run=False, apply_runtime=True, runner=fake_run)
-            self.assertNotIn(["systemctl", "restart", "systemd-resolved.service"], commands)
+            self.assertNotIn(["systemctl", "try-restart", "systemd-resolved.service"], commands)
             self.assertNotIn(["systemctl", "restart", "avahi-daemon.service"], commands)
 
             # Uninstall disables ONLY nqptp (which we enabled) and preserves avahi-daemon enabled
@@ -478,9 +495,10 @@ class InstallEngineTest(unittest.TestCase):
             self.assertIn(["systemctl", "disable", "--now", "nqptp.service"], commands)
             self.assertNotIn(["systemctl", "disable", "--now", "avahi-daemon.service"], commands)
             self.assertIn(["systemctl", "restart", "avahi-daemon.service"], commands)
+            self.assertIn(["systemctl", "try-restart", "systemd-resolved.service"], commands)
             self.assertEqual((root / "etc/avahi/avahi-daemon.conf").read_text(), DEFAULT_AVAHI)
 
-    def test_user_activation_no_start_idempotent_and_disable_obsolete(self):
+    def test_user_activation_two_step_order_idempotent_and_disable_obsolete(self):
         with tempfile.TemporaryDirectory() as td:
             root, home, runtime = self._make_sandbox(td)
             cfg = self.mod.load_config(EXAMPLE)
@@ -490,6 +508,8 @@ class InstallEngineTest(unittest.TestCase):
 
             def fake_run(cmd, check=True):
                 commands.append(list(cmd))
+                if cmd[:3] == ["systemctl", "--user", "show-environment"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
                 if cmd[:3] == ["systemctl", "--user", "is-enabled"]:
                     return subprocess.CompletedProcess(cmd, 0 if cmd[-1] in enabled_units else 1, "", "")
                 if cmd[:3] == ["systemctl", "--user", "is-active"]:
@@ -504,7 +524,7 @@ class InstallEngineTest(unittest.TestCase):
                     active_units.discard(cmd[-1])
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
-            # --no-start writes files without invoking systemctl --user
+            # Step 2 (--no-start): writes files without invoking systemctl --user
             self.mod.apply_user(
                 cfg, home=home, runtime_dir=runtime, explicit_home=True,
                 dry_run=False, no_start=True, apply_runtime=True, runner=fake_run,
@@ -512,15 +532,18 @@ class InstallEngineTest(unittest.TestCase):
             self.assertEqual(commands, [])
             self.assertTrue((home / ".config/snapcast/snapserver.conf").is_file())
 
-            # --activate-only activates units without touching files
+            # Step 6 (--activate-only): replays pending changes -> restarts PipeWire and enables/restarts units
             self.mod.apply_user(
                 cfg, home=home, runtime_dir=runtime, explicit_home=True,
                 dry_run=False, activate_only=True, apply_runtime=True, runner=fake_run,
             )
+            pw_restart = ["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"]
             self.assertIn(["systemctl", "--user", "daemon-reload"], commands)
+            self.assertIn(pw_restart, commands)
+            self.assertLess(commands.index(["systemctl", "--user", "daemon-reload"]), commands.index(pw_restart))
             self.assertIn(["systemctl", "--user", "enable", "snapserver.service"], commands)
             self.assertIn(["systemctl", "--user", "enable", "shairport-sync.service"], commands)
-            self.assertIn(["systemctl", "--user", "start", "snapserver.service"], commands)
+            self.assertIn(["systemctl", "--user", "restart", "snapserver.service"], commands)
 
             # Second full apply_user with no file changes performs ZERO restarts
             commands.clear()
@@ -530,16 +553,189 @@ class InstallEngineTest(unittest.TestCase):
             )
             self.assertFalse(any("restart" in c for c in commands), commands)
 
-            # Toggling AirPlay and remoteIp off disables & stops their units
+            # Two-step config edit (--no-start -> --activate-only) restarts affected unit
+            commands.clear()
+            edited = self.mod.HostConfig(
+                local_sink=cfg.local_sink,
+                host_id=cfg.host_id,
+                remote_ip=cfg.remote_ip,
+                wait_service=cfg.wait_service,
+                airplay=self.mod.AirplayConfig(enabled=True, interface="eth0", name="Salon"),
+            )
+            self.mod.apply_user(
+                edited, home=home, runtime_dir=runtime, explicit_home=True,
+                dry_run=False, no_start=True, apply_runtime=True, runner=fake_run,
+            )
+            self.assertEqual(commands, [])
+            self.mod.apply_user(
+                edited, home=home, runtime_dir=runtime, explicit_home=True,
+                dry_run=False, activate_only=True, apply_runtime=True, runner=fake_run,
+            )
+            self.assertIn(["systemctl", "--user", "restart", "shairport-sync.service"], commands)
+            self.assertNotIn(pw_restart, commands)
+
+            # Two-step toggle-off (--no-start -> --activate-only) disables obsolete units BEFORE restarting PipeWire
             commands.clear()
             minimal = self.mod.HostConfig()
             self.mod.apply_user(
                 minimal, home=home, runtime_dir=runtime, explicit_home=True,
-                dry_run=False, apply_runtime=True, runner=fake_run,
+                dry_run=False, no_start=True, apply_runtime=True, runner=fake_run,
             )
-            self.assertIn(["systemctl", "--user", "disable", "--now", "shairport-sync.service"], commands)
-            self.assertIn(["systemctl", "--user", "disable", "--now", "pipewire-pulse-multiroom.socket"], commands)
+            self.mod.apply_user(
+                minimal, home=home, runtime_dir=runtime, explicit_home=True,
+                dry_run=False, activate_only=True, apply_runtime=True, runner=fake_run,
+            )
+            dis_ap = ["systemctl", "--user", "disable", "--now", "shairport-sync.service"]
+            dis_sock = ["systemctl", "--user", "disable", "--now", "pipewire-pulse-multiroom.socket"]
+            self.assertIn(dis_ap, commands)
+            self.assertIn(dis_sock, commands)
             self.assertIn(["systemctl", "--user", "stop", "pipewire-pulse-multiroom.service"], commands)
+            self.assertIn(pw_restart, commands)
+            self.assertLess(commands.index(["systemctl", "--user", "daemon-reload"]), commands.index(dis_ap))
+            self.assertLess(commands.index(dis_ap), commands.index(pw_restart))
+            self.assertLess(commands.index(dis_sock), commands.index(pw_restart))
+
+    def test_dry_run_without_avahi_conf_and_all_or_nothing_prereqs(self):
+        with tempfile.TemporaryDirectory() as td:
+            root, home, runtime = self._make_sandbox(td, avahi_text=None)
+            cfg_path = Path(td) / "host.json"
+            shutil.copy2(EXAMPLE, cfg_path)
+            conflict = Path(td) / "no-conflict.local"
+
+            # --dry-run succeeds even when /etc/avahi/avahi-daemon.conf does not exist yet
+            r = self._run_cli(
+                "--config", str(cfg_path), "--conflict-file", str(conflict),
+                "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                "--dry-run", "install",
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("avahi-daemon.conf", r.stdout)
+
+            # All-or-nothing preflight: system scope still flags missing snapserver, user scope flags missing avahi conf
+            cfg = self.mod.load_config(cfg_path)
+            sys_missing = self.mod.check_prereqs(
+                cfg, root=root, scope="system",
+                which=lambda c: None if c == "snapserver" else f"/usr/bin/{c}",
+            )
+            self.assertTrue(any("snapserver" in m for m in sys_missing), sys_missing)
+            user_missing = self.mod.check_prereqs(
+                cfg, root=root, scope="user", which=lambda c: f"/usr/bin/{c}",
+            )
+            self.assertTrue(any("avahi-daemon.conf" in m for m in user_missing), user_missing)
+
+    def test_avahi_admin_edit_preserved_after_rerun_and_tcp_retries_restored(self):
+        with tempfile.TemporaryDirectory() as td:
+            root, home, runtime = self._make_sandbox(td)
+            proc_tcp = root / "proc/sys/net/ipv4/tcp_retries2"
+            proc_tcp.parent.mkdir(parents=True)
+            proc_tcp.write_text("15\n", encoding="utf-8")
+            cfg = self.mod.load_config(EXAMPLE)
+            commands: list[list[str]] = []
+
+            def fake_run(cmd, check=True):
+                commands.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            self.mod.apply_system(cfg, root=root, dry_run=False, apply_runtime=True, runner=fake_run)
+            avahi = root / "etc/avahi/avahi-daemon.conf"
+            # Admin adds custom key after install, then re-runs install (idempotent on patched keys)
+            avahi.write_text(avahi.read_text() + "host-name=custom-box\n", encoding="utf-8")
+            self.mod.apply_system(cfg, root=root, dry_run=False, apply_runtime=True, runner=fake_run)
+
+            # Uninstall must save admin's edit as .uninstall-* AND restore tcp_retries2=15 live
+            commands.clear()
+            self.mod.uninstall_system(root=root, dry_run=False, apply_runtime=True, runner=fake_run)
+            self.assertEqual(avahi.read_text(), DEFAULT_AVAHI)
+            saved = list(avahi.parent.glob("avahi-daemon.conf.uninstall-*"))
+            self.assertEqual(len(saved), 1)
+            self.assertIn("host-name=custom-box", saved[0].read_text())
+            self.assertIn(["sysctl", "-w", "net.ipv4.tcp_retries2=15"], commands)
+            self.assertIn(["sysctl", "--system"], commands)
+            self.assertLess(commands.index(["sysctl", "-w", "net.ipv4.tcp_retries2=15"]), commands.index(["sysctl", "--system"]))
+
+    def test_xdg_state_home_prefix_collision_and_system_cleanup_with_conflict_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "root"
+            home = base / "home"
+            home2_state = base / "home2/state"
+            runtime = base / "run"
+            root.mkdir()
+            home.mkdir()
+            home2_state.mkdir(parents=True)
+            runtime.mkdir(mode=0o700)
+            avahi = root / "etc/avahi/avahi-daemon.conf"
+            avahi.parent.mkdir(parents=True)
+            avahi.write_text(DEFAULT_AVAHI, encoding="utf-8")
+
+            # Prefix collision /tmp/.../home vs /tmp/.../home2/state must not fail boundary check
+            old_xdg = os.environ.get("XDG_STATE_HOME")
+            try:
+                os.environ["XDG_STATE_HOME"] = str(home2_state)
+                state_dir, boundary = self.mod._user_state_paths(home, explicit_home=False)
+                self.assertEqual(boundary, home2_state)
+                self.mod._assert_no_symlink(state_dir / "state.json", boundary)
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_STATE_HOME", None)
+                else:
+                    os.environ["XDG_STATE_HOME"] = old_xdg
+
+            # Repurposing host -> client: host config deleted, conflict file exists, --system-only install cleans state
+            cfg_path = base / "host.json"
+            shutil.copy2(EXAMPLE, cfg_path)
+            conflict = base / "multiroom-server.local"
+            r = self._run_cli(
+                "--config", str(cfg_path), "--conflict-file", str(conflict),
+                "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                "--system-only", "install",
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            cfg_path.unlink()
+            conflict.write_text("198.51.100.10\n", encoding="utf-8")
+            r_clean = self._run_cli(
+                "--config", str(cfg_path), "--conflict-file", str(conflict),
+                "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                "--system-only", "install",
+            )
+            self.assertEqual(r_clean.returncode, 0, r_clean.stdout + r_clean.stderr)
+            self.assertEqual(avahi.read_text(), DEFAULT_AVAHI)
+            self.assertFalse((root / "var/lib/qs-desktop/multiroom/state.json").exists())
+
+    def test_uninstall_user_checks_symlinks_before_stopping_units_and_status_checks_extra(self):
+        with tempfile.TemporaryDirectory() as td:
+            root, home, runtime = self._make_sandbox(td)
+            cfg_path = Path(td) / "host.json"
+            shutil.copy2(EXAMPLE, cfg_path)
+            conflict = Path(td) / "no-conflict.local"
+            r_ok = self._run_cli(
+                "--config", str(cfg_path), "--conflict-file", str(conflict),
+                "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                "install",
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+
+            # Disabling AirPlay in config without re-running install -> status reports EXTRA
+            cfg_path.write_text(json.dumps({"airplay": {"enabled": False}}), encoding="utf-8")
+            r_extra = self._run_cli(
+                "--config", str(cfg_path), "--conflict-file", str(conflict),
+                "--root", str(root), "--home", str(home), "--runtime-dir", str(runtime),
+                "status",
+            )
+            self.assertEqual(r_extra.returncode, 1)
+            self.assertIn("EXTRA", r_extra.stdout)
+
+            # Replace managed file with symlink -> uninstall_user refuses BEFORE calling systemctl
+            snap = home / ".config/snapcast/snapserver.conf"
+            snap.unlink()
+            snap.symlink_to(Path(td) / "other")
+            commands: list[list[str]] = []
+            with self.assertRaises(self.mod.SetupError):
+                self.mod.uninstall_user(
+                    home=home, explicit_home=True, dry_run=False, apply_runtime=True,
+                    runner=lambda cmd, check=True: commands.append(list(cmd)) or subprocess.CompletedProcess(cmd, 0, "", ""),
+                )
+            self.assertEqual(commands, [], "no systemctl command may run before symlink precheck")
 
     def test_avahi_symlink_refused_and_status_detects_drift(self):
         with tempfile.TemporaryDirectory() as td:

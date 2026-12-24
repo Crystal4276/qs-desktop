@@ -732,11 +732,13 @@ ai_statuslines
                 (min_bin / tool).symlink_to(found)
         min_env = dict(env, PATH=str(min_bin))
         r = subprocess.run(
-            ["bash", "-c", prefix + '\nstep_multiroom_host_user\nprintf "LATER=%s\\n" "${todo[*]}"\n',
+            ["bash", "-c", prefix + '\nstep_multiroom_host_user\nprintf "LATER=%s\\n" "${pending[*]}"\n',
              str(repo / "install.sh"), "--no-system", "--no-packages"],
             env=min_env, capture_output=True, text=True,
         )
-        check(r.returncode == 0 and not mh_snap.exists() and "LATER=" in r.stdout and "Multiroom" in r.stdout,
+        later_lines = [line for line in r.stdout.splitlines() if line.startswith("LATER=")]
+        check(r.returncode == 0 and not mh_snap.exists()
+              and any("Multiroom" in line for line in later_lines),
               "Multiroom hôte : prérequis manquants enregistrés en rappel sans échec")
         mh_src.unlink()
     finally:
