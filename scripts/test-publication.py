@@ -42,6 +42,10 @@ class PublicationCheckTest(unittest.TestCase):
     def test_private_paths_blocked(self):
         private_samples = (
             "hosts/multiroom-server.local",
+            "hosts/multiroom-host.local.json",
+            "hosts/multiroom-host.local",
+            "hosts/multiroom-host",
+            "hosts/multiroom-host.json",
             "hosts/zerotier-network.local",
             "hosts/custom-box.local",
             "hosts/custom-box.local.json",
@@ -80,6 +84,7 @@ class PublicationCheckTest(unittest.TestCase):
     def test_public_paths_allowed(self):
         public_samples = (
             "hosts/default.json",
+            "hosts/multiroom-host.example.json",
             "hosts/terrier.json",
             "hosts/corelabs-laptop.json",
             "hosts/laptop-bios.md",

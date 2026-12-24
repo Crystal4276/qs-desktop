@@ -1,0 +1,40 @@
+stream.rules = [
+@@IF_LOCAL_SINK@@
+  {
+    # Épingle Snapclient sur le DAC matériel local pour empêcher toute boucle
+    # de rétroaction (écho infini) si « Multiroom » est choisi comme sortie par défaut.
+    matches = [
+      { application.id = "snapcast", media.class = "Stream/Output/Audio" }
+      { application.name = "Snapclient", media.class = "Stream/Output/Audio" }
+      { node.name = "Snapcast", media.class = "Stream/Output/Audio" }
+    ]
+    actions = {
+      update-props = {
+        target.object = "@@LOCAL_SINK@@"
+        node.linger = true
+        node.dont-fallback = true
+        node.dont-move = true
+        state.restore-props = false
+      }
+    }
+  }
+@@ENDIF_LOCAL_SINK@@
+@@IF_AIRPLAY@@
+  {
+    # Épingle AirPlay (shairport-sync) sur Multiroom pour qu'il ne bascule jamais
+    # vers le DAC local ou le casque même si la sortie par défaut change.
+    matches = [
+      { node.name = "AirPlayMultiroom", media.class = "Stream/Output/Audio" }
+      { application.name = "AirPlay Multiroom", media.class = "Stream/Output/Audio" }
+    ]
+    actions = {
+      update-props = {
+        target.object = "SnapcastMultiroom"
+        node.dont-fallback = true
+        node.dont-move = true
+        state.restore-props = false
+      }
+    }
+  }
+@@ENDIF_AIRPLAY@@
+]

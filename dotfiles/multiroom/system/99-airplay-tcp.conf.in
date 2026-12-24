@@ -1,0 +1,3 @@
+# Libère une connexion TCP morte (ex. client AirPlay 2 disparu avec Send-Q > 0)
+# plus rapidement que les ~15 min 30 s par défaut (tcp_retries2 = 15).
+net.ipv4.tcp_retries2 = @@TCP_RETRIES2@@

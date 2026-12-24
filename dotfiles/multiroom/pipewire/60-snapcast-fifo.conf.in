@@ -1,0 +1,32 @@
+# Remplace la source `pipewire://` de snapserver 0.35.0 (dont `pipewire_stream.cpp` ne recale
+# jamais `tvEncodedChunk_` après un xrun -> dérive permanente jusqu'au vidage du buffer).
+# `libpipewire-module-pipe-tunnel` + `pipe://` hérite du resync natif de `PosixStream`
+# (âge des paquets verrouillé à ~20 ms même après un gel CPU/PipeWire), se suspend proprement
+# au silence (`session.suspend-timeout-seconds = 1` + `dryout_ms = 500` -> `idle`), et reste
+# verrouillé à `960/48000` (20 ms = 1:1 avec `chunk_ms = 20`) sur `Dummy-Driver`.
+context.modules = [
+  {
+    name = libpipewire-module-pipe-tunnel
+    flags = [ ifexists nofail ]
+    args = {
+      tunnel.mode = sink
+      pipe.filename = "@@FIFO_PATH@@"
+      audio.format = S16LE
+      audio.rate = 48000
+      audio.channels = 2
+      audio.position = [ FL FR ]
+      stream.props = {
+        node.name = "SnapcastMultiroom"
+        node.description = "Multiroom"
+        application.name = "Snapcast"
+        media.class = "Audio/Sink"
+        node.group = "pipewire.dummy"
+        node.force-quantum = 960
+        node.lock-quantum = true
+        session.suspend-timeout-seconds = 1
+        priority.session = 0
+        priority.driver = 0
+      }
+    }
+  }
+]

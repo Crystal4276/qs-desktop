@@ -1,0 +1,16 @@
+{
+  "localSink": "alsa_output.usb-Example_DAC-00.iec958-stereo",
+  "hostId": "host-bureau",
+  "remoteIp": "198.51.100.10",
+  "waitService": "zerotier-one.service",
+  "airplay": {
+    "enabled": true,
+    "name": "Multiroom",
+    "interface": "eth0",
+    "port": 7002,
+    "allowSessionInterruption": false,
+    "sessionTimeout": 60,
+    "logVerbosity": 1,
+    "tcpRetries2": 7
+  }
+}

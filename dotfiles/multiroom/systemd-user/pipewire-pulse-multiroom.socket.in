@@ -1,0 +1,14 @@
+[Unit]
+Description=PipeWire PulseAudio multiroom TCP socket
+DefaultDependencies=no
+BindsTo=snapserver.service
+After=snapserver.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Socket]
+ListenStream=@@REMOTE_IP@@:4713
+FreeBind=yes
+
+[Install]
+WantedBy=snapserver.service

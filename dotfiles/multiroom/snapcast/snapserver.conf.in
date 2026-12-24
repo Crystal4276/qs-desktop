@@ -1,0 +1,41 @@
+[server]
+datadir = @@DATA_DIR@@
+mdns_enabled = false
+
+[http]
+enabled = true
+bind_to_address = 127.0.0.1
+@@IF_REMOTE_IP@@
+bind_to_address = @@REMOTE_IP@@
+@@ENDIF_REMOTE_IP@@
+port = 1780
+publish_http = false
+doc_root = /usr/share/snapserver/snapweb
+@@IF_REMOTE_IP@@
+host = @@REMOTE_IP@@
+@@ENDIF_REMOTE_IP@@
+
+[tcp-control]
+enabled = false
+
+[tcp-streaming]
+enabled = true
+bind_to_address = 127.0.0.1
+@@IF_REMOTE_IP@@
+bind_to_address = @@REMOTE_IP@@
+@@ENDIF_REMOTE_IP@@
+port = 1704
+publish = false
+
+[stream]
+source = pipe://@@FIFO_PATH@@?name=SnapcastMultiroom&mode=read&dryout_ms=500
+sampleformat = 48000:16:2
+codec = pcm
+chunk_ms = 20
+buffer = 200
+
+[streaming_client]
+initial_volume = 100
+
+[logging]
+filter = *:info

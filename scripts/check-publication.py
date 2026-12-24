@@ -40,6 +40,8 @@ def private_path(path):
             or name in {
                 'zerotier-network', 'zerotier-network.local',
                 'multiroom-server', 'multiroom-server.local',
+                'multiroom-host', 'multiroom-host.local',
+                'multiroom-host.json', 'multiroom-host.local.json',
                 'authtoken.secret', 'identity.secret',
             }
             or (in_hosts and any(p.endswith('.local') or '.local.' in p for p in lower[1:]))

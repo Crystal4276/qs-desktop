@@ -1,0 +1,20 @@
+[Unit]
+Description=Snapcast server (PipeWire multiroom)
+Wants=pipewire.service pipewire-pulse.service wireplumber.service@@WANTS_EXTRA@@
+After=pipewire.service pipewire-pulse.service wireplumber.service
+PartOf=pipewire.service
+StartLimitIntervalSec=0
+
+[Service]
+@@IF_REMOTE_IP@@
+ExecStartPre=/bin/sh -c '@@WAIT_SERVICE_GUARD@@for i in $(seq 1 20); do ip -o -4 addr show | grep -Fq " @@REMOTE_IP@@/" && exit 0; sleep 1; done; echo "snapserver: @@REMOTE_IP@@ not ready after 20s" >&2; exit 1'
+@@ENDIF_REMOTE_IP@@
+ExecStart=/usr/bin/snapserver -c %h/.config/snapcast/snapserver.conf --logging.sink=system
+UMask=0077
+NoNewPrivileges=yes
+Restart=always
+RestartSec=3
+TimeoutStopSec=3
+
+[Install]
+WantedBy=default.target

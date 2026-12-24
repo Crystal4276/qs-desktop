@@ -1,0 +1,10 @@
+[Unit]
+Description=PipeWire PulseAudio multiroom TCP proxy (restricted)
+Requires=pipewire-pulse.service pipewire-pulse-multiroom.socket
+BindsTo=snapserver.service
+After=pipewire-pulse.service pipewire-pulse-multiroom.socket snapserver.service
+PartOf=pipewire-pulse.service
+
+[Service]
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 50); do pactl list short sinks 2>/dev/null | awk '\''$2 == "SnapcastMultiroom" { f = 1 } END { exit !f }'\'' && exit 0; sleep 0.2; done; echo "pipewire-pulse-multiroom: SnapcastMultiroom not ready after 10s" >&2; exit 1'
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=60 %t/pulse/multiroom-restricted
