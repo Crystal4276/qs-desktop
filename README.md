@@ -265,13 +265,30 @@ Le profil travail prépare aussi le **menu GRUB Horizon**, sur les installations
 et variantes identifiés, menu deux secondes, adaptation au mode vidéo de démarrage. Installation système réversible ; aucun
 chargeur installé sur une machine qui n'utilise pas GRUB. Aperçu VM, limites et déploiement : [GRUB Horizon](docs/GRUB-HORIZON.md).
 
-## Multiroom distant (laptop)
+## Multiroom (serveur hôte et laptop)
+
+### Serveur hôte Arch Linux (Snapcast + AirPlay 2)
+
+Les 15 configurations du serveur multiroom (PipeWire `pipe-tunnel` + `Dummy-Driver` `960/48000`, épinglage DAC/`AirPlayMultiroom`, proxy Pulse restreint + règles WirePlumber, `snapserver`, `snapclient`, `shairport-sync`, unités systemd utilisateur et réglages `/etc` Avahi/`nqptp`/`tcp_retries2`/`resolved`) sont versionnées dans `dotfiles/multiroom/` et déployées par `scripts/multiroom-setup.py` (Python 3 stdlib, idempotent et réversible).
+
+1. Installer les paquets optionnels requis selon les fonctions voulues :
+   - Snapcast (AUR) : `paru -S snapcast`
+   - AirPlay 2 (facultatif, dépôts officiels) : `sudo pacman -S shairport-sync nqptp avahi`
+2. Copier `hosts/multiroom-host.example.json` vers `hosts/multiroom-host.local.json` (ignoré par Git et bloqué par `scripts/check-publication.py`) et renseigner les paramètres de la machine (`localSink`, `hostId`, `remoteIp` facultative pour les pièces distantes / laptop, bloc `airplay` facultatif).
+3. Déployer (seul ou via `./install.sh`, qui détecte automatiquement `hosts/multiroom-host.local.json`) :
+   - Simulation : `python3 scripts/multiroom-setup.py --dry-run install`
+   - Installation : `python3 scripts/multiroom-setup.py install`
+   - Vérification : `python3 scripts/multiroom-setup.py status`
+   - Retrait : `python3 scripts/multiroom-setup.py uninstall`
+
+### Multiroom distant (laptop)
 
 Aucun paquet supplémentaire n'est requis sur le laptop (`pipewire-pulse` de `deps/arch-pacman.txt` fournit déjà
 `libpipewire-module-pulse-tunnel`). Pour exposer automatiquement la sortie `Multiroom` sur le laptop dès que le serveur
 est joignable sur ZeroTier, créer `hosts/multiroom-server.local` (ignoré par Git) contenant l'IP ZeroTier du serveur
 Snapcast sur une ligne, puis lancer `./install.sh` (qui génère `~/.config/pipewire/pipewire.conf.d/60-multiroom-tunnel.conf`).
 Hors réseau, la sortie `Multiroom` se masque automatiquement ; aucune IP privée n'est versionnée.
+`hosts/multiroom-host.local.json` et `hosts/multiroom-server.local` sont mutuellement exclusifs (conflit bloqué avant écriture).
 
 ## Publier sur GitHub
 

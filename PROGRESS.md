@@ -7,12 +7,19 @@
 
 ## Révision et machines
 
-- **Dépôt** : branche `master` (consolidation 2026-12-19 en cours de validation locale, non encore poussée vers `origin/master`).
+- **Dépôt** : branche `master` (consolidation 2026-12-19 poussée sur `origin/master`, évolution serveur Multiroom reproductible en cours de validation locale).
 - **Socle cible** : Arch Linux · Quickshell 0.3.2 (Qt 6.12) · Sway · Hyprland 0.57 (config Lua).
 - **`terrier`** (desktop de référence) : 3 écrans actifs (`DP-2` 3440×1440 scale 1 central, `DP-3` et `DP-1` 3840×2160 scale 1.5), 9 espaces `1–3 / 4–6 / 7–9`, GPU NVIDIA, bureau Quickshell vivant.
 - **Laptop** (`corelabs-laptop`) : installé par `install.sh` (Intel Arrow Lake-U / i915, GRUB + UKI + LUKS, Plymouth, rétroéclairage eDP-1, `suspend-then-hibernate`).
 
 ## Dernière modification validée
+
+- **Déploiement reproductible du serveur Multiroom & AirPlay 2 + diagnostic coupure AirPlay (2026-12-24)** :
+  - **Diagnostic & correctifs sur `terrier`** : capture en direct d'une session AirPlay 2 bloquée 15 min 30 s après changement d'IP du client sur réseau partagé (`Send-Q = 90` court-circuitant `SO_KEEPALIVE` / `session_timeout = 60` jusqu'à expiration de `net.ipv4.tcp_retries2 = 15`, combiné avec `allow_session_interruption = "no"` et le doublon mDNS `systemd-resolved` + `avahi-daemon`). Corrigé par `net.ipv4.tcp_retries2 = 7` (~51 s, `/etc/sysctl.d/99-airplay-tcp.conf`), `MulticastDNS=no` dans `/etc/systemd/resolved.conf.d/10-no-mdns.conf`, et `sessioncontrol` explicite + `log_verbosity = 1` dans `shairport-sync.conf`.
+  - **Consolidation versionnée (`dotfiles/multiroom/` + `scripts/multiroom-setup.py` + `install.sh`)** : 14 fichiers/gabarits + patch ciblé `/etc/avahi/avahi-daemon.conf` (15 configs au total) pilotés par `hosts/multiroom-host.local.json` (exemple `hosts/multiroom-host.example.json`, bloqué dans `scripts/check-publication.py`), validation stricte, prérequis tout-ou-rien (code `3`), sauvegardes/adoption `.bak-*` + préservation `.uninstall-*`, restauration sélective des unités système, garde de conflit avec `hosts/multiroom-server.local`, et intégration opt-in dans `install.sh` (`step_configs` `--user-only --no-start`, `step_system` `--system-only` + `--activate-only`, `--uninstall`).
+  - **Validation** : `scripts/test-multiroom-setup.py` (**13/13 PASS**), `scripts/test-publication.py` (**4/4 PASS**), `scripts/test-install.py` (**0 échec**), `scripts/test-uninstall.py` (**17/17 PASS**), contrôle de parité en lecture seule contre les 15 fichiers de `terrier`, et `scripts/check-publication.py` (0 alerte).
+
+## Historique précédent
 
 - **Robustesse d'ouverture de l'outil de capture face aux échecs EGL/VRAM (2026-12-20)** :
   - `services/Screenshot.qml` + `modules/screenshot/ScreenshotTool.qml` : suivi explicite de la session (`activeSessionId` figé par fenêtre, `ready`), surveillance de la `QQuickWindow` sous-jacente (`sceneGraphError` + `Window.active` / `wl_keyboard.enter`, seul signal fiable lorsque Qt émet `frameSwapped` malgré un `eglSwapBuffers` échoué), garde-fous bornés (`renderTimeoutMs: 800`, `openTimeoutMs: 3000` + marge curseur côté service), refus propre sans écran actif, fermeture garantie (`failOpen`) + notification « Screenshot unavailable » sur l'écran de départ (sans bloquer `Print`), `stalled` seul sur écran secondaire, et détachement de `ShaderEffectSource` (`crop`) hors `grabToImage`.
@@ -53,7 +60,7 @@
 
 ## Décisions en attente
 
-- **Publication Git** : pousser les commits locaux de consolidation sur `origin/master` après validation finale.
+- **Publication Git** : pousser la consolidation du serveur Multiroom sur `origin/master` après validation.
 - **Jauges d'usage des agents (`AgentUsageCard`)** : valider à l'œil la disposition à 2 jauges par ligne et les seuils de couleur (`peach` ≥ 80 %, `red` ≥ 95 %, marqués `proposés, à valider` dans `config/Theme.qml`).
 - **Signalement amont** : ouvrir ou non un ticket Quickshell pour le bogue `I3.focusedMonitor` (`docs/DEVELOPMENT.md`, pièges).
 - **Expiration jeton Claude** : observer à l'usage si l'expiration gêne avant d'ajouter un renouvellement automatique (`AgentUsage`).
