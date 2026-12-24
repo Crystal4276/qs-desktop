@@ -911,7 +911,12 @@ def uninstall_user(
     prev_files: dict[str, str] = dict(state.get("files") or {})
     prev_units = list(state.get("units") or [])
 
-    if apply_runtime and not dry_run:
+    has_user_systemd = (
+        apply_runtime
+        and not dry_run
+        and runner(["systemctl", "--user", "show-environment"], check=False).returncode == 0
+    )
+    if has_user_systemd:
         for unit in reversed(prev_units):
             runner(["systemctl", "--user", "disable", "--now", unit], check=False)
             if unit == "pipewire-pulse-multiroom.socket":
@@ -920,7 +925,7 @@ def uninstall_user(
     _, _, removed = _sync_managed_files(home, {}, prev_files, KEEP_EMPTY_USER_DIRS, dry_run, stamp)
 
     if not dry_run:
-        if apply_runtime:
+        if has_user_systemd:
             runner(["systemctl", "--user", "daemon-reload"], check=False)
             if any(r.startswith((".config/pipewire/", ".config/wireplumber/")) for r in removed):
                 runner(["systemctl", "--user", "restart", "pipewire.service", "pipewire-pulse.service", "wireplumber.service"], check=False)

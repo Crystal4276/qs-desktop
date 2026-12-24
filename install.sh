@@ -528,6 +528,10 @@ step_multiroom_tunnel() {
     local src="$repo/hosts/multiroom-server.local" dst="$config/pipewire/pipewire.conf.d/60-multiroom-tunnel.conf" server content
     local re=$'^[ \t\r]*([[:alnum:]]([[:alnum:].-]*[[:alnum:]])?)[ \t\r]*$'
     [[ -e "$src" || -L "$src" ]] || return 0
+    if [[ -e "$repo/hosts/multiroom-host.local.json" || -L "$repo/hosts/multiroom-host.local.json" ]]; then
+        echo '! Multiroom : conflit entre hosts/multiroom-host.local.json (serveur) et hosts/multiroom-server.local (tunnel client).' >&2
+        return 1
+    fi
     if [[ ! -f "$src" ]] || ! server="$(cat -- "$src")" || [[ ! "$server" =~ $re ]]; then
         echo '! Multiroom : adresse serveur invalide ou illisible dans hosts/multiroom-server.local.' >&2
         return 1
@@ -560,6 +564,22 @@ step_multiroom_tunnel() {
     write_setting "$dst" "$content" "tunnel PipeWire Multiroom ($server)"
 }
 
+step_multiroom_host_user() {
+    local src="$repo/hosts/multiroom-host.local.json" rc=0
+    [[ -e "$src" || -L "$src" ]] || return 0
+    if ! command -v python3 >/dev/null; then
+        later "Serveur Multiroom : python3 absent ; relancer scripts/multiroom-setup.py install."
+        return 0
+    fi
+    python3 "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
+        --user-only --no-start ${dry:+--dry-run} install || rc=$?
+    case "$rc" in
+        0) ;;
+        3) later "Serveur Multiroom : paquets optionnels/AUR manquants (voir ci-dessus), puis relancer scripts/multiroom-setup.py install." ;;
+        *) return "$rc" ;;
+    esac
+}
+
 step_configs() {
     section "2. Configs du compte"
     link . "$config/quickshell/desktop"
@@ -589,6 +609,7 @@ step_configs() {
         link dotfiles/wireplumber/wireplumber.conf.d/50-dnd-no-restore.conf "$config/wireplumber/wireplumber.conf.d/50-dnd-no-restore.conf"
     fi
     step_multiroom_tunnel
+    step_multiroom_host_user
     seed dotfiles/viewnior/viewnior.conf "$config/viewnior/viewnior.conf"
     touch_bashrc
     git_identity
@@ -1720,6 +1741,35 @@ step_system() {
     else
         sub "$repo/scripts/network-setup.sh" ${dry:+--dry-run} install
     fi
+    step_multiroom_host_system
+}
+
+step_multiroom_host_system() {
+    local src="$repo/hosts/multiroom-host.local.json" rc=0
+    [[ -e "$src" || -L "$src" || -f /var/lib/qs-desktop/multiroom/state.json ]] || return 0
+    command -v python3 >/dev/null || return 0
+    echo "Serveur Multiroom / AirPlay 2 (réglages système Avahi, nqptp, TCP et mDNS)"
+    python3 "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
+        --system-only ${dry:+--dry-run} install || rc=$?
+    case "$rc" in
+        0) ;;
+        3) later "Serveur Multiroom (système) : paquets manquants (avahi, nqptp, shairport-sync), puis relancer scripts/multiroom-setup.py install."; return 0 ;;
+        *) return "$rc" ;;
+    esac
+    if [[ -e "$src" && -z "$dry" ]]; then
+        if systemctl --user show-environment >/dev/null 2>&1; then
+            rc=0
+            python3 "$repo/scripts/multiroom-setup.py" --config "$src" --conflict-file "$repo/hosts/multiroom-server.local" \
+                --user-only --activate-only install || rc=$?
+            case "$rc" in
+                0) ;;
+                3) later "Serveur Multiroom : installer les paquets manquants puis relancer scripts/multiroom-setup.py install." ;;
+                *) later "Serveur Multiroom : activation des services utilisateur échouée (code $rc) ; relancer scripts/multiroom-setup.py install." ;;
+            esac
+        else
+            later "Serveur Multiroom : session systemd utilisateur inactive ; lancer scripts/multiroom-setup.py --user-only --activate-only install une fois connecté."
+        fi
+    fi
 }
 
 # --- Retrait -----------------------------------------------------------------------------------------------------------
@@ -2186,7 +2236,13 @@ do_uninstall() {
     if command -v chromium >/dev/null; then
         python3 "$repo/scripts/browser-links-setup.py" ${dry:+--dry-run} uninstall 2>/dev/null || echo "= liens Chromium : rien à retirer"
     fi
-    if [[ -n "$system" ]] && ask "Défaire aussi les étapes système (GPU Intel, sudo pacman, Reflector, greeter → ancien gestionnaire, écran de démarrage Plymouth, menu GRUB Horizon, sonde réseau, tunnel OpenConnect, recharge et arrêt critique batterie, capot/secteur, Samba, services, groupes, cache des clés USB, extensions Chromium, thème Thunderbird) ?"; then
+    local multiroom_user_state="${XDG_STATE_HOME:-$HOME/.local/state}/qs-desktop/multiroom/state.json"
+    if [[ -f "$multiroom_user_state" ]] && command -v python3 >/dev/null; then
+        python3 "$repo/scripts/multiroom-setup.py" --user-only ${dry:+--dry-run} uninstall \
+            || echo "! serveur Multiroom (utilisateur) : retrait incomplet" >&2
+    fi
+    if [[ -n "$system" ]] && ask "Défaire aussi les étapes système (GPU Intel, sudo pacman, Reflector, greeter → ancien gestionnaire, écran de démarrage Plymouth, menu GRUB Horizon, sonde réseau, tunnel OpenConnect, recharge et arrêt critique batterie, capot/secteur, Samba, services, groupes, cache des clés USB, extensions Chromium, thème Thunderbird, serveur Multiroom) ?"; then
+        [[ -f /var/lib/qs-desktop/multiroom/state.json ]] && sub python3 "$repo/scripts/multiroom-setup.py" --system-only ${dry:+--dry-run} uninstall
         [[ -f /var/lib/qs-desktop/grub-horizon/state.json ]] && sub grub_horizon_setup uninstall
         plymouth_installed && sub "$repo/scripts/plymouth-setup.sh" ${dry:+--dry-run} uninstall
         sub "$repo/scripts/system-setup.sh" ${dry:+--dry-run} uninstall

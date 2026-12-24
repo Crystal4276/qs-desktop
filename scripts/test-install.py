@@ -254,6 +254,7 @@ def main():
         host_json.write_text(json.dumps(host_config))
         (repo / "dotfiles/mpv/host.conf").unlink(missing_ok=True)
         (repo / "hosts/multiroom-server.local").unlink(missing_ok=True)
+        (repo / "hosts/multiroom-host.local.json").unlink(missing_ok=True)
         home, run = tmp / "home", tmp / "run"
         run.mkdir(mode=0o700)
         # Dossier personnel déjà habité : réglages à garder, fichiers à sauvegarder.
@@ -664,6 +665,80 @@ ai_statuslines
               and 'snapcast.url = "http://router.example:1780/jsonrpc"' in mt_host_text,
               "Multiroom : espaces/tab/CR rognés sans altérer les lettres")
         mt_src.unlink()
+        mt_dst.unlink(missing_ok=True)
+
+        # Serveur Multiroom hôte (hosts/multiroom-host.local.json) : absent = inerte, conflit, dry-run, install, idempotence, retrait, prérequis manquants.
+        mh_src = repo / "hosts/multiroom-host.local.json"
+        mh_snap = cfg / "snapcast/snapserver.conf"
+        mh_fifo = cfg / "pipewire/pipewire.conf.d/60-snapcast-fifo.conf"
+        mh_state = home / ".local/state/qs-desktop/multiroom/state.json"
+        check(not mh_snap.exists() and not mh_fifo.exists() and not mh_state.exists(),
+              "Multiroom hôte : absent par défaut sans hosts/multiroom-host.local.json")
+
+        # Environnement avec binaires stubs multiroom (indépendant de la machine qui lance le test).
+        mh_stubs = tmp / "mh-stubs"
+        mh_stubs.mkdir()
+        for tool in ("snapserver", "snapclient", "pipewire", "wireplumber", "pipewire-pulse", "shairport-sync", "nqptp", "avahi-daemon"):
+            p = mh_stubs / tool
+            p.write_text("#!/bin/sh\nexit 0\n")
+            p.chmod(0o755)
+        mh_env = dict(env, PATH=f"{mh_stubs}:{env['PATH']}")
+
+        mh_src.write_text(json.dumps({
+            "localSink": "alsa_output.usb-Example_DAC-00.iec958-stereo",
+            "hostId": "test-bureau",
+            "remoteIp": "198.51.100.10",
+            "airplay": {"enabled": False},
+        }))
+
+        # Conflit avec hosts/multiroom-server.local
+        mt_src.write_text("198.51.100.10\n")
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_tunnel\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=mh_env, capture_output=True, text=True)
+        check(r.returncode != 0 and not mt_dst.exists() and "conflit" in r.stderr.lower(),
+              "Multiroom : conflit hôte/tunnel bloqué par step_multiroom_tunnel")
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_host_user\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=mh_env, capture_output=True, text=True)
+        check(r.returncode != 0 and not mh_snap.exists() and "conflit" in r.stderr.lower(),
+              "Multiroom : conflit hôte/tunnel bloqué par step_multiroom_host_user")
+        mt_src.unlink()
+        mt_dst.unlink(missing_ok=True)
+
+        # Simulation, pose utilisateur (--no-start), idempotence, retrait
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_host_user\n", str(repo / "install.sh"), "--dry-run", "--no-system", "--no-packages"],
+                           env=mh_env, capture_output=True, text=True)
+        check(r.returncode == 0 and not mh_snap.exists() and "snapserver.conf" in r.stdout,
+              "Multiroom hôte : fichiers prévus en simulation")
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_host_user\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=mh_env, capture_output=True, text=True)
+        check(r.returncode == 0 and mh_snap.is_file() and mh_fifo.is_file() and mh_state.is_file()
+              and "198.51.100.10" in mh_snap.read_text(),
+              "Multiroom hôte : fichiers utilisateur générés")
+        r = subprocess.run(["bash", "-c", prefix + "\nstep_multiroom_host_user\n", str(repo / "install.sh"), "--no-system", "--no-packages"],
+                           env=mh_env, capture_output=True, text=True)
+        check(r.returncode == 0 and not any(line.startswith("+ ") for line in r.stdout.splitlines()),
+              "Multiroom hôte : second passage idempotent")
+        r = subprocess.run(["bash", str(repo / "install.sh"), "--uninstall", "--no-system"],
+                           env=mh_env, capture_output=True, text=True)
+        check(r.returncode == 0 and not mh_snap.exists() and not mh_fifo.exists() and not mh_state.exists(),
+              "Multiroom hôte : fichiers utilisateur retirés au --uninstall")
+
+        # Prérequis manquant (snapserver absent du PATH) -> code 3 converti en rappel later sans échouer
+        min_bin = tmp / "min-bin"
+        min_bin.mkdir()
+        for tool in ("bash", "python3", "sh", "cat", "rm", "mkdir", "dirname", "basename", "readlink", "date", "env", "tr", "awk", "sed", "grep"):
+            found = shutil.which(tool)
+            if found:
+                (min_bin / tool).symlink_to(found)
+        min_env = dict(env, PATH=str(min_bin))
+        r = subprocess.run(
+            ["bash", "-c", prefix + '\nstep_multiroom_host_user\nprintf "LATER=%s\\n" "${todo[*]}"\n',
+             str(repo / "install.sh"), "--no-system", "--no-packages"],
+            env=min_env, capture_output=True, text=True,
+        )
+        check(r.returncode == 0 and not mh_snap.exists() and "LATER=" in r.stdout and "Multiroom" in r.stdout,
+              "Multiroom hôte : prérequis manquants enregistrés en rappel sans échec")
+        mh_src.unlink()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{len(failures)} échec(s)")
